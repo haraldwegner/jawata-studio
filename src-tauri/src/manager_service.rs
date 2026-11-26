@@ -19250,6 +19250,24 @@ judge was never told to give"
         }
     }
 
+    /// 28h z137: the chief engineer judges each return of its developer, and hires the senior developer after the second useless one; the
+    /// engine hires nobody by itself, so the rule stands in the seat or nowhere.
+    #[test]
+    fn the_chief_engineer_hires_the_senior_developer_after_two_useless_returns() {
+        let (_, body) = crate::conductor::EMBEDDED_SEATS
+            .iter()
+            .find(|(file, _)| file.ends_with("chief-engineer.md"))
+            .expect("the chief engineer seat ships");
+        let said = body.split_whitespace().collect::<Vec<_>>().join(" ");
+        for rule in [
+            "TWO USELESS RETURNS, THEN THE SENIOR DEVELOPER",
+            "after the second useless return you hire the senior developer",
+            "name `fixes` in every hire of the same task",
+        ] {
+            assert!(said.contains(rule), "the chief engineer's seat does not say: {rule}");
+        }
+    }
+
     /// 28h z63: main hired the test manager itself and was refused; its seat says the pm is the one that hires it.
     #[test]
     fn main_never_hires_the_test_manager_itself() {
