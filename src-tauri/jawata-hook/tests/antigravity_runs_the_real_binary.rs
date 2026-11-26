@@ -346,6 +346,32 @@ fn the_stop_gate_holds_a_granted_turn_and_names_the_transcript_it_can_be_judged_
 }
 
 #[test]
+fn the_conversation_copy_is_the_persons_alone_and_old_copies_go_when_a_turn_ends() {
+    let machine = Machine::new("stop-copies");
+    granted(&machine, "c-p");
+    machine.transcript("c-p", &[typed("/autocontinue"), says("I will do the next part later.")]);
+    let out = machine.stops("c-p", true);
+    let v: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not agy's stop decision ({e}): {out:?}"));
+    let copy = PathBuf::from(
+        v["reason"].as_str().unwrap().lines().find_map(|l| l.trim().strip_prefix("TRANSCRIPT: ")).expect("a transcript is named"),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(0o600, std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, "readable by others");
+    }
+    let old = copy.with_file_name("an-earlier-conversation.jsonl");
+    std::fs::write(&old, "x\n").unwrap();
+    let eight_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(eight_days_ago).unwrap();
+
+    machine.stops("c-p", true);
+
+    assert!(!old.exists(), "a copy eight days old outlived the end of a turn");
+    assert!(copy.exists(), "CONTROL: this turn's copy stays");
+}
+
+#[test]
 fn the_stop_gate_waits_for_background_work_and_leaves_a_subagent_alone() {
     let machine = Machine::new("stop-wait");
     granted(&machine, "c-w");
