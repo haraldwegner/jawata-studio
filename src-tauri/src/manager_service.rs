@@ -19235,6 +19235,21 @@ judge was never told to give"
         assert!(listed.contains(&"files"), "the chief engineer cannot call files: {tools}");
     }
 
+    /// 28h z136: a lead stops a hire of its own through `hire_wait`, so every seat that hires may call it.
+    #[test]
+    fn every_lead_may_stop_its_own_hire() {
+        for seat in ["pm.md", "chief-engineer.md", "test-manager.md"] {
+            let (_, body) = crate::conductor::EMBEDDED_SEATS
+                .iter()
+                .find(|(file, _)| file.ends_with(seat))
+                .expect("the lead seat ships");
+            let tools = body.lines().find(|l| l.starts_with("tools:")).expect("a tools line");
+            let listed: Vec<&str> = tools.split(['[', ']', ',']).map(str::trim).collect();
+            assert!(listed.contains(&"hire_wait"), "{seat} cannot call hire_wait: {tools}");
+            assert!(body.contains("hire_wait(hireId=<its id>, action=\"stop\")"), "{seat} does not say how to stop a hire");
+        }
+    }
+
     /// 28h z63: main hired the test manager itself and was refused; its seat says the pm is the one that hires it.
     #[test]
     fn main_never_hires_the_test_manager_itself() {
