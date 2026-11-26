@@ -18,10 +18,10 @@
   // part of a deploy runs at once, so a toggle never waits on a second button somewhere else (C11-4: only the seat commands, not every
   // client's MCP configuration).
   import { createEventDispatcher, onMount } from "svelte";
-  import { listen } from "@tauri-apps/api/event";
   import { adapterNotice } from "../adapterNotice";
   import { brainNote, canConnect, selectedValue } from "../seatBrainChoice";
   import { brainCheckError } from "../seatErrors";
+  import { loginFailures, type LoginFailure } from "../loginFailures";
   import {
     brainConnect,
     brainProbe,
@@ -85,6 +85,7 @@
    * cannot do that step and does not see its result, so "Check again" asks the program whether it is logged in now. */
   async function connect(brain: BrainStatus) {
     actionError = "";
+    failedLogins = failedLogins.filter((f) => f.brain !== brain.id);
     try {
       await brainConnect(brain.id);
       connecting = { ...connecting, [brain.id]: true };
@@ -94,15 +95,16 @@
   }
 
   /** A login started from here that ended in failure is said on the page, and the Connect button comes back. */
+  let failedLogins: LoginFailure[] = [];
+
   onMount(() => {
-    const stop = listen<{ brain: string; why: string }>("jawata://brain-login-failed", ({ payload }) => {
-      connecting = { ...connecting, [payload.brain]: false };
-      const label = brains.find((b) => b.id === payload.brain)?.label ?? payload.brain;
-      actionError = `${label}: its login failed. ${payload.why}`;
-    });
-    return () => {
-      void stop.then((off) => off()).catch(() => {});
+    const show = () => {
+      const taken = loginFailures.take();
+      for (const failure of taken) connecting = { ...connecting, [failure.brain]: false };
+      failedLogins = [...failedLogins.filter((f) => !taken.some((t) => t.brain === f.brain)), ...taken];
     };
+    show();
+    return loginFailures.onFailure(show);
   });
 
   async function checkAgain(brain: BrainStatus) {
@@ -320,6 +322,9 @@
   {#if loadError}
     <p class="project-error">{loadError}</p>
   {/if}
+  {#each failedLogins as failure (failure.brain)}
+    <p class="project-error">{brains.find((b) => b.id === failure.brain)?.label ?? failure.brain}: its login failed. {failure.why}</p>
+  {/each}
   {#if actionError}
     <p class="project-error">{actionError}</p>
   {/if}

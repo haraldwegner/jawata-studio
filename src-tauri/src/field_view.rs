@@ -1610,6 +1610,8 @@ pub fn silence_log_paths() -> Vec<PathBuf> {
             .join("jawata-studio")
             .join("hook_silence.log"),
         home.join(".cursor").join("hooks").join("hook_silence.log"),
+        // Antigravity's hooks run from the folder the deploy puts beside its MCP configuration (review 2026-11-26).
+        home.join(".gemini").join("config").join("jawata-antigravity").join("hook_silence.log"),
     ]
 }
 

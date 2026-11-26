@@ -15864,6 +15864,15 @@ judge was never told to give"
         assert_eq!("---\nname: autocontinue\n---\nmine\n", std::fs::read_to_string(&judge).unwrap(), "the person's own agent is left alone");
     }
 
+    /// Review 2026-11-26: the field view said Antigravity was covered and never read its silence log.
+    #[test]
+    fn the_field_view_reads_the_silence_log_beside_antigravitys_hooks() {
+        let home = dirs::home_dir().expect("a home");
+        let config = home.join(".gemini").join("config").join("mcp_config.json");
+        let (_, hooks_dir) = derive_antigravity_hooks("antigravity", &config.to_string_lossy()).expect("Antigravity has hooks");
+        assert!(crate::field_view::silence_log_paths().contains(&hooks_dir.join("hook_silence.log")));
+    }
+
     #[test]
     fn antigravity_undeploy_retires_our_hook_alone() {
         let (_dir, config, mcp, source) = antigravity_config("agy-hooks-remove");

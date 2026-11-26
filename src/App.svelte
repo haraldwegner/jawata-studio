@@ -22,6 +22,7 @@
   } from "./lib/api/tauri";
   import { formatManagerVersionForUi, getManagerAppVersion } from "./lib/appVersion";
   import { confirmDestructive } from "./lib/dialog";
+  import { LOGIN_FAILED_EVENT, loginFailures, type LoginFailure } from "./lib/loginFailures";
   import { loadPinned, savePinned } from "./lib/pinnedWorkspaces";
 
   const appStore = createAppStore();
@@ -230,6 +231,13 @@
       : runtimeSubtitle;
 
   onMount(followEditorTheme);
+  // A login can fail long after the Seats page was left: the app hears it, the page shows it.
+  onMount(() => {
+    const stop = listen<LoginFailure>(LOGIN_FAILED_EVENT, ({ payload }) => loginFailures.failed(payload));
+    return () => {
+      void stop.then((off) => off()).catch(() => {});
+    };
+  });
   onMount(() => {
     void getManagerAppVersion().then((v) => {
       managerAppVersion = v;
