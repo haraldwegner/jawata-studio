@@ -246,6 +246,16 @@ mod tests {
         }
     }
 
+    /// 28h z139: both seats that write a plan are told that a change request is written only after the person signed it off.
+    #[test]
+    fn the_seats_that_write_a_plan_do_not_write_a_change_request_unsigned() {
+        let seats = embedded();
+        for seat in ["pm.md", "main.md"] {
+            let text = seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+            assert!(text.contains("A CHANGE REQUEST IS NOT YOURS TO WRITE (28h z139)"), "{seat} does not carry the rule");
+        }
+    }
+
     /// Additions this slice made beyond the spec's eleven, said plainly and held to the same reading.
     #[test]
     fn the_additions_are_driven_too_and_are_not_the_contract() {
