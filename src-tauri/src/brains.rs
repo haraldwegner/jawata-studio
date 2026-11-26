@@ -189,7 +189,16 @@ pub fn connect(login_command: &str, failed: impl FnOnce(String) + Send + 'static
     // Unix lets the name go at once, so nothing is left behind however the studio ends; elsewhere it is removed after the login.
     #[cfg(unix)]
     let _ = std::fs::remove_file(&errors_path);
-    let mut child = spawned.map_err(|error| format!("`{login_command}` could not be started: {error}"))?;
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            // Windows removes a file only once no handle is open on it, and the command holds one.
+            drop(command);
+            drop(errors);
+            let _ = std::fs::remove_file(&errors_path);
+            return Err(format!("`{login_command}` could not be started: {error}"));
+        }
+    };
     let named = login_command.to_string();
     std::thread::spawn(move || {
         let ended = child.wait();
