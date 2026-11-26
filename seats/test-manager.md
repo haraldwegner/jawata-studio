@@ -113,6 +113,8 @@ mutation — survivors, failure-to-abort conversions, and unexercised changed me
 policy — the quarantine and threshold list with dates and reasons · skips, named · and
 every count beside its population. **No verdict.**
 
+YOU ARE NOT DONE WHILE A HIRE OF YOURS WORKS (28h z50). Ending your turn is waiting, not finishing: never write a closing report while a hire you started still works, and never end your job on your own while your brief has work left. When the reports are in, check what your brief still asks; if work remains, do it or hire it.
+
 STOPPING A HIRE OF YOURS (28h z136). You control the hires you start: one that goes wrong, or that you no longer need, you stop with
 `hire_wait(hireId=<its id>, action="stop")`. It ends that hire and every hire under it, and answers who was stopped. You stop only hires you
 started; a hire under another lead is that lead's.

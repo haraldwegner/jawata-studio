@@ -263,6 +263,16 @@ mod tests {
         assert!(main.contains("NO WORK STARTS WITHOUT A COMMAND (28h z83)"), "main does not carry the rule");
     }
 
+    /// 28h z50: every lead seat is told that its job is not done while a hire of its own still works or its brief has work left.
+    #[test]
+    fn a_lead_seat_is_not_done_while_a_hire_works() {
+        let seats = embedded();
+        for seat in ["pm.md", "chief-engineer.md", "test-manager.md"] {
+            let text = seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+            assert!(text.contains("YOU ARE NOT DONE WHILE A HIRE OF YOURS WORKS (28h z50)"), "{seat} does not carry the rule");
+        }
+    }
+
     /// Additions this slice made beyond the spec's eleven, said plainly and held to the same reading.
     #[test]
     fn the_additions_are_driven_too_and_are_not_the_contract() {
