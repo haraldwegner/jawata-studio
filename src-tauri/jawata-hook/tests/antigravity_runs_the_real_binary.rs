@@ -413,8 +413,10 @@ fn a_reserved_verdict_from_agys_judge_subagent_lets_the_stop_through() {
     };
     machine.transcript("c-j", &judged("VERDICT: RESERVED"));
     passes(&machine.stops("c-j", true), "the plan reserves this for him");
-    machine.transcript("c-j", &judged("VERDICT: RESOLVABLE — run the tests"));
-    let out = machine.stops("c-j", true);
+    // The first verdict of an attempt governs (stop.rs), so the other verdict is judged in a conversation of its own.
+    granted(&machine, "c-k");
+    machine.transcript("c-k", &judged("VERDICT: RESOLVABLE — run the tests"));
+    let out = machine.stops("c-k", true);
     assert!(out.contains("run the tests") && out.contains("\"continue\""), "CONTROL: {out}");
 }
 
