@@ -504,6 +504,13 @@ mod tests {
         );
     }
 
+    /// 28h z40: the 4.6.16 notes said the rules go to Claude Desktop, which is no client of this Linux machine.
+    #[test]
+    fn the_4_6_16_notes_do_not_list_claude_desktop() {
+        let notes = include_str!("../../docs/release-notes/v4.6.16.md");
+        assert!(!notes.contains("Claude Desktop"), "the 4.6.16 notes still list Claude Desktop");
+    }
+
     /// IntelliJ is an IDE like VS Code: its only place in the code is an IDE row,
     /// not a command-line client.
     #[test]
