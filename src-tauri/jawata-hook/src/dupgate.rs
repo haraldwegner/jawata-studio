@@ -296,6 +296,27 @@ pub fn draft_text(payload: &str) -> Option<String> {
     None
 }
 
+/// The text an `Edit` or `MultiEdit` replaces, so the engine can tell a method the write adds
+/// from one the replaced text already held (28h z106). None for a `Write`.
+pub fn replaced_text(payload: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    for scope in [value.get("tool_input"), Some(&value)].into_iter().flatten() {
+        if let Some(old_string) = scope.get("old_string").and_then(Value::as_str) {
+            return Some(old_string.to_string());
+        }
+        if let Some(edits) = scope.get("edits").and_then(Value::as_array) {
+            let joined: Vec<&str> = edits
+                .iter()
+                .filter_map(|e| e.get("old_string").and_then(Value::as_str))
+                .collect();
+            if !joined.is_empty() {
+                return Some(joined.join("\n"));
+            }
+        }
+    }
+    None
+}
+
 /// THE PURE CORE: the first nominee the engine returned that can be OPENED.
 ///
 /// Structured, because a rendered line carries prose and no addresses. Reading a

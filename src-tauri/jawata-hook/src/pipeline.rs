@@ -1032,6 +1032,7 @@ fn dup_gate_in(
             "kind": "duplicate_check",
             "filePath": file,
             "draft": draft,
+            "replacing": crate::dupgate::replaced_text(payload),
         }))
     });
 
@@ -4474,6 +4475,24 @@ mod payload_parsing_tests {
             ),
             other => panic!("expected the refusal, got {other:?}"),
         }
+    }
+
+    /// 28h z106: an edit carries the text it replaces, and the engine is given it, so a method
+    /// that text already held is not asked about as new.
+    #[test]
+    fn an_edit_sends_the_text_it_replaces_with_the_draft() {
+        let store = Recording::new(Ok(Answer::Nothing)).answering_duplicate_check_with(nominee_answer());
+        let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/p/src/ReaderTest.java",
+            "old_string":"void reads() { assertEquals(1, 1); }",
+            "new_string":"void reads() { assertEquals(1, 2); }"}}"#;
+        run(Role::ToolRecall, &gate_config("claude-code"), edit, &store);
+
+        let asked = store.requests().into_iter().find(|r| r["kind"].as_str() == Some("duplicate_check"));
+        assert_eq!(
+            Some("void reads() { assertEquals(1, 1); }"),
+            asked.as_ref().and_then(|r| r["replacing"].as_str()),
+            "{asked:?}"
+        );
     }
 
     /// (f) A WRITE THAT ADDS A METHOD, WITH A NOMINEE AND NO DECLARATION, IS REFUSED — by
