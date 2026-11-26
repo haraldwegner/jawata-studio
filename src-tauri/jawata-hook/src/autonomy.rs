@@ -480,6 +480,14 @@ pub fn note_turn(base: &Path, session: &str, did_work: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// 28h-C26-16: the engine writes these names in Java and this binary reads them; each side holds the spelling, so neither moves alone.
+    /// The engine's half: AutonomyFileTest and AcpBrainSessionTest.
+    #[test]
+    fn the_variables_the_engine_sets_are_spelled_as_the_engine_spells_them() {
+        assert_eq!("JAWATA_AUTONOMY_FILE", super::ENGINE_STATE_VARIABLE);
+        assert_eq!("JAWATA_MACHINE_SESSION", crate::transcript::MACHINE_SESSION_VARIABLE);
+    }
+
     use super::*;
 
     /// The tests below judge this hook's own grant; the engine's file, which a test run inside a jawata chat
