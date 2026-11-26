@@ -557,19 +557,30 @@ pub fn unbracketed_gate(command: &str) -> Option<Verdict> {
         let how = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "<this hook binary>".to_string());
+        // 28h z116: the refusal offers the refused command itself, without its redirect (the
+        // bracket keeps the output), so that following it needs no filling in.
+        let run = [" >", " 1>", " 2>", " &>"]
+            .iter()
+            .filter_map(|redirect| seg.text.find(redirect))
+            .min()
+            .map_or(seg.text.as_str(), |at| &seg.text[..at])
+            .trim();
         return Some(Verdict::Deny {
             reason: format!(
                 "LONG RUN OUTSIDE THE BRACKET. A multi-minute gate whose output is not kept \
                  costs a second run the moment any detail is wanted, and a run that does not \
                  say WHERE it runs can pass about the wrong repository. Run it through the \
                  bracket, which needs an absolute directory and keeps the output:\n\n    \
-                 {how} {sub} --cd <absolute dir> --out /tmp/<name>.txt -- <program> [args...]\n\n\
+                 {how} {sub} --cd {dir} --out /tmp/gate-output.txt -- {run}\n\n\
                  It prints one line with the exit status, and writes the output to the file and \
-                 a summary to <name>.txt.summary (exit status, seconds, line count, last lines). \
+                 a summary to <file>.summary (exit status, seconds, line count, last lines). \
                  Read either as much as you like. A command that only MENTIONS a gate is not \
                  refused; if this is one that does run it and must stay as written, add \
                  `gate-output-ok: <why>` — the declaration is logged.",
                 sub = crate::bracket::SUBCOMMAND,
+                dir = Some(seg.dir.display().to_string())
+                    .map(|d| if d.contains(char::is_whitespace) { format!("\"{d}\"") } else { d })
+                    .unwrap_or_default(),
             ),
         });
     }
@@ -956,6 +967,14 @@ mod tests {
             panic!("a redirected but unbracketed gate must still be refused");
         };
         assert!(reason.contains("bracket") && reason.contains("--cd"), "{reason}");
+        // 28h z116: the refusal carries the command itself, in a form that passes.
+        let ready = reason
+            .lines()
+            .map(str::trim)
+            .find(|line| line.contains(" bracket --cd "))
+            .unwrap_or_else(|| panic!("no bracket line: {reason}"));
+        assert!(ready.contains(&format!("--cd {dir} ")) && ready.ends_with(&format!("-- ./{name} 4")), "{ready}");
+        assert!(unbracketed_gate(ready).is_none(), "the offered command is refused too: {ready}");
     }
 
     #[test]
