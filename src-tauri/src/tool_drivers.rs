@@ -235,6 +235,17 @@ mod tests {
         }
     }
 
+    /// 28h z107 and z110: a seat is told to do a thing and must hold the tool that does it. The two writers of code are told to record
+    /// what each new member is for, and the pm is ordered to check the plan's pending steps before it touches the engine.
+    #[test]
+    fn a_seat_holds_the_tool_of_what_it_is_told_to_do() {
+        let seats = embedded();
+        for (seat, tool) in [("developer.md", "experience"), ("senior-developer.md", "experience"), ("pm.md", "plan_steps")] {
+            let text = seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+            assert!(reaches(text, tool), "{seat} must hold {tool}");
+        }
+    }
+
     /// Additions this slice made beyond the spec's eleven, said plainly and held to the same reading.
     #[test]
     fn the_additions_are_driven_too_and_are_not_the_contract() {

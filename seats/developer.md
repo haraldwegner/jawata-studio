@@ -12,7 +12,7 @@ effort: low
 # editor where a BUILD instruction asks (28h Stage 27 (z5)), and changes a file no jawata tool can change
 # only where an instruction names `TOOL: Edit` (28h D57 (k)).
 changes_code: true
-tools: [rename_symbol, extract, inline, move, hierarchy, dependency, change_method_signature, data, generate, organize_imports, apply_cleanup, apply_null_annotations, refactor_to_pattern, delete_anonymous_implementation, format, quick_fix, refactoring, compile_workspace, get_diagnostics, search_symbols, find_references, inspect, analyze, run_tests, find_tests, validate_syntax]
+tools: [rename_symbol, extract, inline, move, hierarchy, dependency, change_method_signature, data, generate, organize_imports, apply_cleanup, apply_null_annotations, refactor_to_pattern, delete_anonymous_implementation, format, quick_fix, refactoring, compile_workspace, get_diagnostics, search_symbols, find_references, inspect, analyze, run_tests, find_tests, validate_syntax, experience]
 gates: []
 max_iterations: 1
 ---
