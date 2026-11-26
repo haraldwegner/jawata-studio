@@ -19223,6 +19223,18 @@ judge was never told to give"
         assert!(tools.contains("search_symbols"), "the test manager cannot call search_symbols: {tools}");
     }
 
+    /// 28h z115: the chief engineer's own checks run through `files`, and its seat did not list the tool, so it read with its brain's Grep.
+    #[test]
+    fn the_chief_engineer_may_read_and_search_with_files() {
+        let (_, body) = crate::conductor::EMBEDDED_SEATS
+            .iter()
+            .find(|(file, _)| file.ends_with("chief-engineer.md"))
+            .expect("the chief engineer ships");
+        let tools = body.lines().find(|l| l.starts_with("tools:")).expect("a tools line");
+        let listed: Vec<&str> = tools.split(['[', ']', ',']).map(str::trim).collect();
+        assert!(listed.contains(&"files"), "the chief engineer cannot call files: {tools}");
+    }
+
     /// 28h z63: main hired the test manager itself and was refused; its seat says the pm is the one that hires it.
     #[test]
     fn main_never_hires_the_test_manager_itself() {
