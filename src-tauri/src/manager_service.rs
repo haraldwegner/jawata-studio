@@ -19212,6 +19212,17 @@ judge was never told to give"
         );
     }
 
+    /// 28h z119: briefs tell the test manager to find a class by name, and its seat did not list the tool.
+    #[test]
+    fn the_test_manager_may_search_symbols() {
+        let (_, body) = crate::conductor::EMBEDDED_SEATS
+            .iter()
+            .find(|(file, _)| file.ends_with("test-manager.md"))
+            .expect("the test manager ships");
+        let tools = body.lines().find(|l| l.starts_with("tools:")).expect("a tools line");
+        assert!(tools.contains("search_symbols"), "the test manager cannot call search_symbols: {tools}");
+    }
+
     /// 28h z63: main hired the test manager itself and was refused; its seat says the pm is the one that hires it.
     #[test]
     fn main_never_hires_the_test_manager_itself() {
