@@ -3964,6 +3964,17 @@ impl ManagerService {
             }
         }
 
+        // 28h-C27-55. A file of Grok's that cannot be read is said in the log and does not fail the deploy of another agent.
+        #[cfg(test)]
+        let grok_home = Some(test_home());
+        #[cfg(not(test))]
+        let grok_home = dirs::home_dir();
+        match grok_home.map(|home| retire_grok_entry(&home, &self.config_store.paths().config_dir, backup_before_write)) {
+            Some(Ok(true)) => changed_sections.push("retiredGrokEntry".into()),
+            Some(Err(error)) => eprintln!("[jawata-studio] WARN: Grok's old entry was left in place: {error}"),
+            Some(Ok(false)) | None => {}
+        }
+
         // 28h z68, z61: Antigravity's hook roles, merged into the person's `hooks.json` beside its MCP config.
         if let (Some((hooks_json, hooks_dir)), Some(server)) = (derive_antigravity_hooks(client, &path), servers.first()) {
             match write_managed_antigravity_hooks(
@@ -11463,6 +11474,21 @@ fn remove_managed_antigravity_hooks(hooks_json: &Path, hooks_dir: &Path, backup_
     Ok(changed)
 }
 
+/// 28h-C27-55: takes back the entry an earlier deploy wrote into Grok's config, which no roster row owns any more. Once, marked in the
+/// studio's own folder, so that what the person puts there afterwards stays theirs. `Ok(true)` when an entry was removed.
+fn retire_grok_entry(home: &Path, studio_config_dir: &Path, backup_before_write: bool) -> Result<bool, String> {
+    let done = studio_config_dir.join("grok-retired");
+    if done.exists() {
+        return Ok(false);
+    }
+    let config = home.join(".grok").join("config.toml");
+    let removed = remove_managed_toml_block(&display_path(&config), "mcp_servers", backup_before_write)?;
+    fs::create_dir_all(studio_config_dir)
+        .and_then(|()| fs::write(&done, "The entry jawata studio once wrote into Grok's config was taken back.\n"))
+        .map_err(|e| format!("cannot write {}: {e}", done.display()))?;
+    Ok(removed)
+}
+
 /// Why a workspace whose projects are in `member_phases` cannot be deleted from, or `None` when it
 /// may be: a running or a starting service is live, and his rule (2026-10-22) is that it is stopped
 /// first.
@@ -15894,6 +15920,52 @@ judge was never told to give"
         assert!(after.contains("<!-- jawata-studio:antigravity:start -->") && after.contains("hire_wait"), "the managed block: {after}");
         assert!(retired.changed_sections.iter().any(|s| s == "rules"), "{retired:?}");
         assert_eq!("my own rule\n", left);
+    }
+
+    /// 28h-C27-55: Grok left the roster and its jawata entry stayed in its config. It is taken back once; the person's own stays.
+    #[test]
+    fn the_entry_grok_was_given_is_taken_back_once_and_the_persons_own_stays() {
+        let home = unique_tempdir("grok-retire");
+        let studio = home.join("studio");
+        let config = home.join(".grok").join("config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let given = "[mcp_servers.jawata-ws-a]\nurl = \"u\"\n\n[mcp_servers.mine]\nurl = \"m\"\n";
+        std::fs::write(&config, given).unwrap();
+
+        assert!(retire_grok_entry(&home, &studio, false).unwrap());
+
+        let left = std::fs::read_to_string(&config).unwrap();
+        assert!(!left.contains("jawata-ws-a") && left.contains("[mcp_servers.mine]"), "{left}");
+        // once: what is there afterwards is the person's, whatever it is called
+        std::fs::write(&config, given).unwrap();
+        assert!(!retire_grok_entry(&home, &studio, false).unwrap());
+        assert_eq!(given, std::fs::read_to_string(&config).unwrap());
+    }
+
+    /// The wiring: a deploy of any agent takes Grok's entry back.
+    #[test]
+    fn a_deploy_takes_grok_s_old_entry_back() {
+        let (dir, _config, mcp, source) = antigravity_config("grok-retire-deploy");
+        let service = service_over(&dir);
+        let settings = service.config_store.get_settings();
+        let grok = test_home().join(".grok").join("config.toml");
+        std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+        std::fs::write(&grok, "[mcp_servers.jawata-ws-a]\nurl = \"u\"\n").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(source.clone()));
+
+        let result = service.deploy_to_client(
+            "antigravity",
+            Some(mcp.to_string_lossy().into_owned()),
+            &vec![url_server("jawata-ws-a", 8800, "tok", false)],
+            &settings.mcp_merge_mode,
+            false,
+            &DeployMode::Deploy,
+            false,
+        );
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+
+        assert!(result.changed_sections.iter().any(|s| s == "retiredGrokEntry"), "{result:?}");
+        assert!(!std::fs::read_to_string(&grok).unwrap().contains("jawata-ws-a"));
     }
 
     #[test]
