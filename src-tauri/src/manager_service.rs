@@ -5326,6 +5326,8 @@ fn derive_rule_path(client: &str, mcp_target_path: &str) -> Option<String> {
     match client {
         "cursor" => Some(display_path(&parent.join("rules").join("jawata-studio.mdc"))),
         "claude" => Some(display_path(&parent.join("CLAUDE.md"))),
+        // 28h z61: agy 1.5.17 was measured to obey `AGENTS.md` in `~/.gemini/config`, the folder of its MCP config.
+        "antigravity" => Some(display_path(&parent.join("AGENTS.md"))),
         _ => None,
     }
 }
@@ -5340,8 +5342,9 @@ fn derive_rule_path(client: &str, mcp_target_path: &str) -> Option<String> {
 ///   is. This is the gap the rebrand left stale.
 /// - `cursor` → `None`: the default Cursor sibling is already `~/.cursor/rules/
 ///   jawata-studio.mdc` (a global rules dir), so the sibling already covers it.
-/// - `antigravity` / others → `None`: no confirmed always-loaded global file;
-///   don't guess a path. Revisit if/when one is confirmed.
+/// - `antigravity` → `None`: its sibling (`~/.gemini/config/AGENTS.md`) is itself
+///   always loaded.
+/// - others → `None`: no confirmed always-loaded global file; don't guess a path.
 fn derive_global_rule_path(client: &str) -> Option<String> {
     let home = dirs::home_dir()?;
     match client {
@@ -14863,7 +14866,8 @@ judge was never told to give"
         let cfg = "/home/u/.client/config.json";
         assert!(derive_rule_path("cursor", cfg).is_some(), "cursor reads .mdc rules");
         assert!(derive_rule_path("claude", cfg).is_some(), "claude reads CLAUDE.md");
-        for client in ["codex", "copilot_cli", "vscode", "antigravity", "unknown"] {
+        assert!(derive_rule_path("antigravity", cfg).is_some(), "agy reads AGENTS.md beside its config (28h z61, measured)");
+        for client in ["codex", "copilot_cli", "vscode", "unknown"] {
             assert!(
                 derive_rule_path(client, cfg).is_none(),
                 "{client} reads no config-sibling rule file — its steering is in-band \
@@ -15750,6 +15754,32 @@ judge was never told to give"
         assert!(after_deploy.unwrap().contains("jawata-studio-guard"));
         assert!(retired.changed_sections.iter().any(|s| s == "antigravityHooks"), "{:?}", retired);
         assert!(!hooks_json.exists(), "it held only ours");
+    }
+
+    /// 28h z61: agy was measured to obey `AGENTS.md` beside its MCP config, so the deploy writes the rule block there and the undeploy
+    /// takes only the block.
+    #[test]
+    fn antigravity_gets_the_rule_block_beside_its_config_and_the_undeploy_takes_only_the_block() {
+        let (dir, config, mcp, _source) = antigravity_config("agy-rules");
+        let service = service_over(&dir);
+        let settings = service.config_store.get_settings();
+        let rules = config.join("AGENTS.md");
+        std::fs::write(&rules, "my own rule\n").unwrap();
+        let servers = vec![url_server("jawata-ws-a", 8800, "tok", false)];
+        let deploy = |mode: DeployMode| {
+            service.deploy_to_client("antigravity", Some(mcp.to_string_lossy().into_owned()), &servers, &settings.mcp_merge_mode, false, &mode, false)
+        };
+
+        let installed = deploy(DeployMode::Deploy);
+        let after = std::fs::read_to_string(&rules).unwrap();
+        let retired = deploy(DeployMode::Delete);
+        let left = std::fs::read_to_string(&rules).unwrap();
+
+        assert!(installed.changed_sections.iter().any(|s| s == "rules"), "{installed:?}");
+        assert!(after.starts_with("my own rule"), "the person's own text stays first: {after}");
+        assert!(after.contains("<!-- jawata-studio:antigravity:start -->") && after.contains("hire_wait"), "the managed block: {after}");
+        assert!(retired.changed_sections.iter().any(|s| s == "rules"), "{retired:?}");
+        assert_eq!("my own rule\n", left);
     }
 
     #[test]
