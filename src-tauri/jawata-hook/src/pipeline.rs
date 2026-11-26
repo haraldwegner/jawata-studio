@@ -149,14 +149,19 @@ fn with_budget(arguments: &mut serde_json::Value, timeout: std::time::Duration) 
 
 /// Run one hook invocation.
 pub fn run(role: Role, config: &HookConfig, payload: &str, store: &dyn Store) -> Outcome {
-    // 28h z68: agy speaks its own hook shape and has the guard alone; the adapter restates it for the same rules.
-    if config.client.trim() == crate::antigravity::CLIENT {
-        return crate::antigravity::run(role, payload);
-    }
     let client = match config.client() {
         Ok(c) => c,
         Err(reason) => return Outcome::Silent(reason),
     };
+    // 28h z68, z61: agy speaks its own hook shapes; the adapter restates them and comes back through `run_for`.
+    if client == Client::Antigravity {
+        return crate::antigravity::run(role, config, payload, store);
+    }
+    run_for(client, role, config, payload, store)
+}
+
+/// One role for one client, on a payload in the shape the rules read.
+pub(crate) fn run_for(client: Client, role: Role, config: &HookConfig, payload: &str, store: &dyn Store) -> Outcome {
     let Some(spec) = crate::roles::spec(role, client) else {
         return Outcome::Silent(SilenceReason::RoleAbsentOnClient);
     };
@@ -168,7 +173,7 @@ pub fn run(role: Role, config: &HookConfig, payload: &str, store: &dyn Store) ->
         // The guard decides locally and never asks: it must answer while the
         // resident is down, and a guard that asked and failed open would leak
         // exactly the calls it exists to deny.
-        Role::Guard => guard(client, payload, &[]),
+        Role::Guard => guard(client, payload),
         // Sprint 28g S21 — a session that starts AFTER A COMPACTION also gets the discussion back:
         // every window the transcript still holds is stored, and the last things he said ride on
         // top of the primer. Any other start asks the engine nothing extra.
@@ -395,16 +400,14 @@ fn answering_then_working(payload: &str) -> Option<String> {
 /// guard's own rules decide; and WHAT WAS DECIDED is recorded against the call afterwards. No
 /// model is hired for the person's own conversation (28h D57 (d)): watching hired workers is the
 /// engine's, against the instructions each was given.
-///
-/// `own_folders` are the client's own folders under the home beyond the ones every client has: agy keeps its skills in `.gemini`.
-pub(crate) fn guard(client: Client, payload: &str, own_folders: &[&str]) -> Outcome {
+fn guard(client: Client, payload: &str) -> Outcome {
     let watched = watch_begin(payload);
     let outcome = match watched.as_ref().and_then(|w| w.halt.as_ref()) {
         Some(finding) => {
             emit_observer_signal("observer-halt", finding.class.name());
             emit_permission(client, false, finding.correction.clone())
         }
-        None => guard_rules(client, payload, own_folders),
+        None => guard_rules(client, payload),
     };
     if let Some(w) = &watched {
         crate::watch::end(&w.ticket, is_denial(&outcome));
@@ -416,13 +419,13 @@ pub(crate) fn guard(client: Client, payload: &str, own_folders: &[&str]) -> Outc
 fn is_denial(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::Emitted(s) => serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| {
-            v["hookSpecificOutput"]["permissionDecision"] == "deny" || v["permission"] == "deny"
+            v["hookSpecificOutput"]["permissionDecision"] == "deny" || v["permission"] == "deny" || v["decision"] == "deny"
         }),
         Outcome::Silent(_) => false,
     }
 }
 
-fn guard_rules(client: Client, payload: &str, own_folders: &[&str]) -> Outcome {
+fn guard_rules(client: Client, payload: &str) -> Outcome {
     // THE EDIT HALF, FIRST. Sprint 28's binary read only a shell command and
     // never looked at which tool fired, so a front-door `Edit` of a `.java`
     // file went through unblocked — caught by the 3.7.3 dogfood, and the reason
@@ -582,6 +585,8 @@ fn guard_rules(client: Client, payload: &str, own_folders: &[&str]) -> Outcome {
         scan.push(' ');
         scan.push_str(&path);
     }
+    // agy keeps its own skills, rules and subagents in a folder under the home, as the other clients keep theirs in one the rule knows.
+    let own_folders: &[&str] = if client == Client::Antigravity { &[crate::antigravity::OWN_FOLDER] } else { &[] };
     if let crate::guard::Verdict::Deny { reason } = crate::local::judge_payload(&scan, own_folders) {
         return emit_permission(client, false, reason);
     }
@@ -613,8 +618,14 @@ fn guard_rules(client: Client, payload: &str, own_folders: &[&str]) -> Outcome {
         },
         crate::guard::Verdict::Deny { reason } => Emission::Permission { allowed: false, reason },
     };
-    match emit::render(client, &emission) {
+    permission_outcome(client, &emission)
+}
+
+/// A permission as this client is told it. agy is told nothing for a pass, which is not a channel that failed.
+fn permission_outcome(client: Client, emission: &Emission) -> Outcome {
+    match emit::render(client, emission) {
         Some(rendered) => Outcome::Emitted(rendered),
+        None if matches!(emission, Emission::Permission { allowed: true, .. }) => Outcome::Silent(SilenceReason::PassedThrough),
         None => Outcome::Silent(SilenceReason::CannotInject),
     }
 }
@@ -674,10 +685,7 @@ fn watch_begin(payload: &str) -> Option<Watched> {
 /// Render one permission decision. Shared by the edit half and the shell half
 /// so both speak the client's dialect through exactly one code path.
 fn emit_permission(client: Client, allowed: bool, reason: String) -> Outcome {
-    match emit::render(client, &Emission::Permission { allowed, reason }) {
-        Some(rendered) => Outcome::Emitted(rendered),
-        None => Outcome::Silent(SilenceReason::CannotInject),
-    }
+    permission_outcome(client, &Emission::Permission { allowed, reason })
 }
 
 /// The autocontinue command a Skill call names, if it names one. The skill's name arrives under
@@ -1742,6 +1750,7 @@ fn prepend_context(client: Client, rendered: &str, line: &str) -> String {
             .get_mut("hookSpecificOutput")
             .and_then(|o| o.get_mut("additionalContext")),
         Client::Cursor => v.get_mut("additional_context"),
+        Client::Antigravity => v.pointer_mut("/injectSteps/0/systemMessage/systemMessage"),
     };
     match slot {
         Some(serde_json::Value::String(body)) => {

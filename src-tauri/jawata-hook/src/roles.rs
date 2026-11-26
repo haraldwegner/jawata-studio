@@ -18,6 +18,14 @@
 pub enum Client {
     ClaudeCode,
     Cursor,
+    /// Antigravity's `agy` (28h z61): every role, through the adapter in [`crate::antigravity`].
+    Antigravity,
+}
+
+/// One of agy's rows. Every role can reach the model there; the tool recall and the observer reach it at the next model call, because agy
+/// takes no text on a tool event.
+const fn agy(role: Role, event: &'static str, concerns: Concerns, binary_name: &'static str) -> RoleSpec {
+    RoleSpec { role, client: Client::Antigravity, availability: Availability::Handled { event }, concerns, can_inject: true, binary_name }
 }
 
 /// What this binary is being asked to do, taken from `argv[0]`.
@@ -186,6 +194,13 @@ pub const ROLES: &[RoleSpec] = &[
         can_inject: false,
         binary_name: "jawata-hook-observer",
     },
+    // ---- Antigravity (agy 1.5.17) ----
+    agy(Role::Primer, "SessionStart", c(false, true, true), "jawata-hook-primer"),
+    agy(Role::UserPrompt, "PreInvocation", c(true, true, true), "jawata-hook-userprompt"),
+    agy(Role::ToolRecall, "PreToolUse", c(true, true, true), "jawata-hook-recall"),
+    agy(Role::Guard, "PreToolUse", c(false, false, true), "jawata-hook-guard"),
+    agy(Role::Observer, "PostToolUse", c(false, true, true), "jawata-hook-observer"),
+    agy(Role::Stop, "Stop", c(false, false, true), "jawata-hook-stop"),
     // ---- Cursor's two empty cells, written down ----
     RoleSpec {
         role: Role::ToolRecall,
@@ -277,6 +292,7 @@ mod tests {
         };
         assert_eq!(6, handled(Client::ClaudeCode), "Claude Code entries");
         assert_eq!(4, handled(Client::Cursor), "Cursor entries");
+        assert_eq!(6, handled(Client::Antigravity), "Antigravity entries");
     }
 
     #[test]
@@ -291,7 +307,7 @@ mod tests {
             Role::Observer,
             Role::Stop,
         ] {
-            for client in [Client::ClaudeCode, Client::Cursor] {
+            for client in [Client::ClaudeCode, Client::Cursor, Client::Antigravity] {
                 assert!(
                     spec(role, client).is_some(),
                     "no row for {role:?} on {client:?} — an unwritten cell is how a gap \

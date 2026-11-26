@@ -85,6 +85,7 @@ impl HookConfig {
         match self.client.trim() {
             "claude-code" => Ok(crate::roles::Client::ClaudeCode),
             "cursor" => Ok(crate::roles::Client::Cursor),
+            crate::antigravity::CLIENT => Ok(crate::roles::Client::Antigravity),
             other => Err(SilenceReason::PayloadUnreadable(format!(
                 "hook_config names client {other:?}, which this binary does not know; \
                  guessing would emit one client's dialect at the other, which is ignored \

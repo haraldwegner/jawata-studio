@@ -14,6 +14,7 @@ mod testdir;
 
 pub mod access;
 pub mod antigravity;
+mod antigravity_log;
 pub mod autonomy;
 pub mod bracket;
 pub mod cadence;

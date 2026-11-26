@@ -105,6 +105,7 @@ fn client_name(client: Client) -> &'static str {
     match client {
         Client::ClaudeCode => "claude-code",
         Client::Cursor => "cursor",
+        Client::Antigravity => "antigravity",
     }
 }
 

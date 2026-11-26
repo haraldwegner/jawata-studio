@@ -1,19 +1,28 @@
-//! THE GUARD IN ANTIGRAVITY'S DIALECT, through the REAL binary under its deployed role name (28h z68).
+//! EVERY ROLE IN ANTIGRAVITY'S DIALECT, through the REAL binary under its deployed role names (28h z68, z61).
 //!
 //! `agy`'s `PreToolUse` hook sends `{"toolCall":{"name","args"},"conversationId","cwd","workspacePaths",…}`. Measured against agy 1.5.17
 //! (2026-11-26): `{"decision":"deny","reason":…}` refuses the call; NOTHING on stdout leaves it to agy's own permission rules; `{}` or an
 //! empty decision REFUSES it; `"allow"` approves it past those rules; a non-zero exit refuses it. So the one thing this adapter may print is
 //! a refusal. Every case below spawns the built executable.
+//!
+//! The other events, measured the same day: `SessionStart`, `PreInvocation` (before every model call) and `PostInvocation` take
+//! `{"injectSteps":[{"systemMessage":{"systemMessage":…}}]}` and the model reads it; `PreToolUse` and `PostToolUse` can add NOTHING to a call
+//! they let through, so their text is held for the next `PreInvocation`; `Stop` takes `{"decision":"continue","reason":…}`.
 
 use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use serde_json::{json, Value};
 
 const HOOK: &str = env!("CARGO_BIN_EXE_jawata-hook");
 
 /// A home of the person's, NOT under the platform temp folder (which the containment rule allows as scratch).
 struct Machine {
     home: PathBuf,
+    /// The engine the deployed config names; nothing listens there unless a test starts one.
+    url: String,
 }
 
 impl Drop for Machine {
@@ -29,11 +38,28 @@ impl Machine {
         for dir in ["project", "private", "bin", ".gemini/config/skills/refactor"] {
             std::fs::create_dir_all(home.join(dir)).expect("scratch home");
         }
-        let exe = home.join("bin").join(if cfg!(windows) { "jawata-hook-guard.exe" } else { "jawata-hook-guard" });
-        std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
-        std::fs::write(home.join("bin/hook_config.json"), r#"{"url":"http://127.0.0.1:1/mcp","token":"t","client":"antigravity"}"#)
-            .expect("write the hook config");
-        Self { home }
+        let machine = Self { home, url: "http://127.0.0.1:1/mcp".into() };
+        for role in ["guard", "primer", "userprompt", "recall", "observer", "stop"] {
+            std::fs::copy(HOOK, machine.binary(role)).expect("copy the built binary to its role name");
+        }
+        machine.configure();
+        machine
+    }
+
+    fn with_engine(name: &str) -> Self {
+        let mut machine = Self::new(name);
+        machine.url = engine();
+        machine.configure();
+        machine
+    }
+
+    fn binary(&self, role: &str) -> PathBuf {
+        self.home.join("bin").join(format!("jawata-hook-{role}{}", if cfg!(windows) { ".exe" } else { "" }))
+    }
+
+    fn configure(&self) {
+        let config = json!({ "url": self.url, "token": "t", "client": "antigravity" });
+        std::fs::write(self.home.join("bin/hook_config.json"), config.to_string()).expect("write the hook config");
     }
 
     /// One call, as agy puts it to the hook. The hook is started in the folder of `hooks.json`, never in the agent's own.
@@ -52,12 +78,16 @@ impl Machine {
     }
 
     fn raw(&self, payload: &str) -> String {
-        let exe = self.home.join("bin").join(if cfg!(windows) { "jawata-hook-guard.exe" } else { "jawata-hook-guard" });
+        self.runs("guard", payload)
+    }
+
+    fn runs(&self, role: &str, payload: &str) -> String {
+        let exe = self.binary(role);
         let mut attempt = 0;
         let mut child = loop {
             let mut command = Command::new(&exe);
             command.current_dir(self.home.join("bin")).env("HOME", &self.home).env("USERPROFILE", &self.home);
-            for variable in ["CLAUDE_PROJECT_DIR", "JAWATA_ACCESS_FOLDERS", "JAWATA_ACCESS_FOLDERS_FILE", "JAWATA_EDITOR_FOLDERS_DIR", "JAWATA_ACCESS_FROM_ENGINE"] {
+            for variable in ["CLAUDE_PROJECT_DIR", "JAWATA_ACCESS_FOLDERS", "JAWATA_ACCESS_FOLDERS_FILE", "JAWATA_EDITOR_FOLDERS_DIR", "JAWATA_ACCESS_FROM_ENGINE", "JAWATA_AUTONOMY_FILE", "JAWATA_MACHINE_SESSION"] {
                 command.env_remove(variable);
             }
             match command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
@@ -66,11 +96,11 @@ impl Machine {
                     attempt += 1;
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                Err(e) => panic!("the guard binary must be executable: {e}"),
+                Err(e) => panic!("the hook binary must be executable: {e}"),
             }
         };
         child.stdin.take().expect("piped").write_all(payload.as_bytes()).expect("write");
-        let status = child.wait().expect("the guard must terminate");
+        let status = child.wait().expect("the hook must terminate");
         assert_eq!(Some(0), status.code(), "agy refuses the call of a hook that exits non-zero");
         let mut out = String::new();
         if let Some(mut o) = child.stdout.take() {
@@ -79,9 +109,114 @@ impl Machine {
         out
     }
 
+    /// agy's own transcript of one conversation, in the records measured.
+    fn transcript(&self, conversation: &str, records: &[Value]) {
+        let path = self.transcript_path(conversation);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines: Vec<String> = records
+            .iter()
+            .enumerate()
+            .map(|(step, record)| {
+                let mut record = record.clone();
+                record["step_index"] = json!(step);
+                record["created_at"] = json!("2026-11-26T03:14:42Z");
+                record["status"] = record.get("status").cloned().unwrap_or(json!("DONE"));
+                record.to_string()
+            })
+            .collect();
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    }
+
+    fn transcript_path(&self, conversation: &str) -> PathBuf {
+        self.home.join(".gemini/antigravity-cli/brain").join(conversation).join(".system_generated/logs/transcript_full.jsonl")
+    }
+
+    /// One event of `conversation`, with the fields every agy payload carries and `more` on top.
+    fn event(&self, role: &str, event: &str, conversation: &str, typed: &str, more: Value) -> String {
+        let project = self.home.join("project");
+        let mut payload = json!({
+            "hookEventName": event,
+            "conversationId": conversation,
+            "cwd": project,
+            "workspacePaths": [project],
+            "lastUserInput": typed,
+            "transcriptPath": self.transcript_path(conversation),
+        });
+        for (key, value) in more.as_object().expect("an object") {
+            payload[key] = value.clone();
+        }
+        self.runs(role, &payload.to_string())
+    }
+
+    fn before_the_model(&self, conversation: &str, typed: &str) -> String {
+        self.event("userprompt", "PreInvocation", conversation, typed, json!({ "invocationNum": 0 }))
+    }
+
+    fn stops(&self, conversation: &str, fully_idle: bool) -> String {
+        self.event("stop", "Stop", conversation, "go", json!({ "executionNum": 0, "fullyIdle": fully_idle, "terminationReason": "NO_TOOL_CALL" }))
+    }
+
     fn path(&self, inside: &str) -> String {
         self.home.join(inside).to_string_lossy().into_owned()
     }
+}
+
+fn typed(text: &str) -> Value {
+    json!({ "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>") })
+}
+
+fn says(text: &str) -> Value {
+    json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "content": text })
+}
+
+fn calls(name: &str, args: Value) -> Value {
+    json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{ "name": name, "args": args }] })
+}
+
+fn result(content: &str) -> Value {
+    json!({ "source": "MODEL", "type": "GENERIC", "content": content })
+}
+
+fn system(inner: &str) -> Value {
+    json!({ "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": format!("The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n{inner}\n</SYSTEM_MESSAGE>") })
+}
+
+/// What the model is given to read, from agy's injection shape and nothing else.
+fn injected(out: &str) -> String {
+    let v: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not agy's injection ({e}): {out:?}"));
+    assert_eq!(1, v.as_object().expect("an object").len(), "agy reads this strictly: {out}");
+    v["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().unwrap_or_else(|| panic!("no system message: {out}")).to_string()
+}
+
+/// An engine that answers every question with one line, saying whether it was asked about a symbol.
+fn engine() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut data = Vec::new();
+            let mut buffer = [0u8; 8192];
+            while let Ok(n) = stream.read(&mut buffer) {
+                data.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&data);
+                let whole = text.find("\r\n\r\n").is_some_and(|head| {
+                    let length = text[..head].to_lowercase().split("content-length:").nth(1).and_then(|s| s.split_whitespace().next()?.parse::<usize>().ok()).unwrap_or(0);
+                    data.len() >= head + 4 + length
+                });
+                if whole || n == 0 {
+                    break;
+                }
+            }
+            let asked = String::from_utf8_lossy(&data).to_string();
+            let line = if asked.contains("\"symbol\"") { "[lesson] CANNED about the member" } else { "[domain_fact] CANNED primer line" };
+            let inner = json!({ "success": true, "data": line }).to_string();
+            let envelope = json!({ "result": { "content": [{ "type": "text", "text": inner }] } }).to_string();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{envelope}", envelope.len());
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{address}/mcp")
 }
 
 /// The reason of a refusal, which must be agy's shape and nothing else.
@@ -142,8 +277,124 @@ fn a_tool_server_call_an_unknown_tool_and_an_unreadable_payload_pass() {
 }
 
 #[test]
-fn the_shared_contract_names_the_event_the_adapter_answers() {
-    let doc: serde_json::Value = serde_json::from_str(include_str!("../../hook-events.json")).unwrap();
-    assert_eq!(jawata_hook::antigravity::EVENT, doc["antigravity"]["guard"].as_str().unwrap_or_default());
+fn the_primer_reaches_a_new_conversation_and_not_a_subagent() {
+    let machine = Machine::with_engine("primer");
+    machine.transcript("c-p", &[typed("hello")]);
+    let text = injected(&machine.event("primer", "SessionStart", "c-p", "hello", json!({})));
+    assert!(text.contains("CANNED primer line"), "{text}");
+    machine.transcript("c-sub", &[system("[Message] timestamp=x sender=c-p content=do it")]);
+    passes(&machine.event("primer", "SessionStart", "c-sub", "", json!({})), "a subagent, whose conversation agy starts with no typed words");
+}
+
+#[test]
+fn his_typed_command_reaches_the_prompt_role_once_per_message() {
+    let machine = Machine::new("prompt");
+    machine.transcript("c-m", &[typed("/autocontinue")]);
+    let text = injected(&machine.before_the_model("c-m", "/autocontinue"));
+    assert!(text.contains("AUTOCONTINUE: ON"), "{text}");
+    machine.transcript("c-m", &[typed("/autocontinue"), says("ARMED")]);
+    passes(&machine.before_the_model("c-m", "/autocontinue"), "the same message, before a later model call");
+    machine.transcript("c-m", &[typed("/autocontinue"), says("ARMED"), typed("/autocontinue-off")]);
+    let off = injected(&machine.before_the_model("c-m", "/autocontinue-off"));
+    assert!(off.contains("AUTOCONTINUE: OFF"), "{off}");
+}
+
+#[test]
+fn what_the_observer_would_say_after_a_call_is_read_before_the_next_model_call() {
+    let machine = Machine::new("observer");
+    machine.transcript("c-o", &[typed("look"), says("ok")]);
+    machine.before_the_model("c-o", "look");
+    let call = json!({ "toolCall": { "id": "1", "name": "run_command", "args": { "CommandLine": "grep x Main.java # jawata-fallback: a comment search" } } });
+    passes(&machine.event("observer", "PostToolUse", "c-o", "look", call), "agy takes no text after a call");
+    let text = injected(&machine.before_the_model("c-o", "look"));
+    assert!(text.contains("jawata-fallback recorded"), "{text}");
+    passes(&machine.before_the_model("c-o", "look"), "held text is given once");
+}
+
+#[test]
+fn a_recall_before_a_jawata_call_is_read_before_the_next_model_call() {
+    let machine = Machine::with_engine("recall");
+    machine.transcript("c-r", &[typed("look")]);
+    let call = |server: &str| json!({ "toolCall": { "id": "1", "name": "call_mcp_tool", "args": { "ServerName": server, "ToolName": "find_references", "Arguments": { "symbol": "demo.A#b" } } } });
+    let next = || machine.event("userprompt", "PreInvocation", "c-r", "", json!({ "invocationNum": 1 }));
+    passes(&machine.event("recall", "PreToolUse", "c-r", "look", call("someone-else")), "a foreign server's call");
+    passes(&next(), "CONTROL: nothing was held for it");
+    passes(&machine.event("recall", "PreToolUse", "c-r", "look", call("jawata-ws")), "the call itself goes on");
+    let text = injected(&next());
+    assert!(text.contains("CANNED about the member"), "{text}");
+}
+
+/// The grant, as his typed command gives it.
+fn granted(machine: &Machine, conversation: &str) {
+    machine.transcript(conversation, &[typed("/autocontinue")]);
+    assert!(injected(&machine.before_the_model(conversation, "/autocontinue")).contains("AUTOCONTINUE: ON"));
+}
+
+#[test]
+fn the_stop_gate_holds_a_granted_turn_and_names_the_transcript_it_can_be_judged_from() {
+    let machine = Machine::new("stop");
+    granted(&machine, "c-s");
+    machine.transcript("c-s", &[typed("/autocontinue"), says("I will do the next part later.")]);
+    let out = machine.stops("c-s", true);
+    let v: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not agy's stop decision ({e}): {out:?}"));
+    assert_eq!("continue", v["decision"], "{out}");
+    let reason = v["reason"].as_str().unwrap();
+    assert!(reason.contains("RULE B"), "{reason}");
+    let named = reason.lines().find_map(|l| l.trim().strip_prefix("TRANSCRIPT: ")).unwrap_or_else(|| panic!("no transcript named: {reason}"));
+    let read = std::fs::read_to_string(named).unwrap_or_else(|e| panic!("{named}: {e}"));
+    assert!(read.contains("I will do the next part later."), "the judge reads this file: {read}");
+}
+
+#[test]
+fn the_stop_gate_waits_for_background_work_and_leaves_a_subagent_alone() {
+    let machine = Machine::new("stop-wait");
+    granted(&machine, "c-w");
+    machine.transcript("c-w", &[typed("/autocontinue"), says("Started it.")]);
+    passes(&machine.stops("c-w", false), "agy says something of this conversation is still running");
+    passes(
+        &machine.event("stop", "Stop", "c-w", "", json!({ "executionNum": 0, "fullyIdle": true })),
+        "a subagent's stop is not a turn of his session",
+    );
+}
+
+#[test]
+fn a_reserved_verdict_from_agys_judge_subagent_lets_the_stop_through() {
+    let machine = Machine::new("stop-judged");
+    granted(&machine, "c-j");
+    let judged = |verdict: &str| {
+        [
+            typed("/autocontinue"),
+            calls("invoke_subagent", json!({ "TypeName": "autocontinue", "Role": "judge", "Prompt": "TRANSCRIPT: x" })),
+            result("Created the following subagent:\n{\n  \"conversationId\":  \"c-judge\"\n}"),
+            says("Waiting for the judge."),
+            system(&format!("[Message] timestamp=2026-11-26T03:18:52Z sender=c-judge priority=MESSAGE_PRIORITY_HIGH content={verdict}")),
+            says("It answered."),
+        ]
+    };
+    machine.transcript("c-j", &judged("VERDICT: RESERVED"));
+    passes(&machine.stops("c-j", true), "the plan reserves this for him");
+    machine.transcript("c-j", &judged("VERDICT: RESOLVABLE — run the tests"));
+    let out = machine.stops("c-j", true);
+    assert!(out.contains("run the tests") && out.contains("\"continue\""), "CONTROL: {out}");
+}
+
+#[test]
+fn the_guard_reads_agys_transcript_and_refuses_the_turn_around() {
+    let machine = Machine::new("turn-around");
+    let answer = "Here is the answer to your question. ".repeat(30);
+    machine.transcript("c-t", &[typed("what is the state?"), says(&answer), calls("run_command", json!({ "CommandLine": "touch x" }))]);
+    let call = json!({ "toolCall": { "id": "1", "name": "run_command", "args": { "CommandLine": "touch x" } } });
+    let reason = refusal(&machine.event("guard", "PreToolUse", "c-t", "what is the state?", call.clone()));
+    assert!(reason.contains("NOT ANSWER THEN WORK"), "{reason}");
+    machine.transcript("c-u", &[typed("do it"), says("On it."), calls("run_command", json!({ "CommandLine": "touch x" }))]);
+    passes(&machine.event("guard", "PreToolUse", "c-u", "do it", call), "CONTROL: no answer came first");
+}
+
+#[test]
+fn the_shared_contract_names_every_event_the_adapter_answers() {
+    let doc: Value = serde_json::from_str(include_str!("../../hook-events.json")).unwrap();
+    for (role, event) in [("primer", "SessionStart"), ("userprompt", "PreInvocation"), ("recall", "PreToolUse"), ("guard", "PreToolUse"), ("observer", "PostToolUse"), ("stop", "Stop")] {
+        assert_eq!(Some(event), doc["antigravity"][role].as_str(), "{role}");
+    }
     assert!(Path::new(HOOK).exists());
 }

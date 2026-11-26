@@ -80,7 +80,7 @@ pub const DEAD_CHANNEL_WINDOW_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// R1, shown beside the number and never only in a sprint document: the
 /// denominator is hook-scoped.
 pub const UTILIZATION_CAVEAT: &str = "Hook-scoped number: jawata only sees shell fallbacks \
-in clients where its hooks run (Claude Code, Cursor). The real share is at least this high, \
+in clients where its hooks run (Claude Code, Cursor, Antigravity). The real share is at least this high, \
 never lower.";
 
 // ---------------------------------------------------------------------------

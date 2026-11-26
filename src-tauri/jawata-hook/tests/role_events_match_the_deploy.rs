@@ -32,6 +32,7 @@ fn client_key(client: Client) -> &'static str {
     match client {
         Client::ClaudeCode => "claude-code",
         Client::Cursor => "cursor",
+        Client::Antigravity => "antigravity",
     }
 }
 
@@ -60,7 +61,7 @@ fn every_handled_role_uses_the_event_the_shared_contract_names() {
         );
         checked += 1;
     }
-    assert_eq!(10, checked, "six Claude + four Cursor entries must all be checked");
+    assert_eq!(16, checked, "six Claude, four Cursor and six Antigravity entries must all be checked");
 }
 
 #[test]
@@ -68,9 +69,9 @@ fn the_contract_lists_nothing_the_table_does_not_handle() {
     // The other direction: an event added to the shared file and forgotten in
     // the table is the same drift, mirrored.
     let doc = table();
-    for client in ["claude-code", "cursor"] {
+    for client in ["claude-code", "cursor", "antigravity"] {
         let entries = doc[client].as_object().expect("a client object");
-        for role_key in entries.keys() {
+        for role_key in entries.keys().filter(|key| !key.starts_with('_')) {
             let found = ROLES.iter().any(|s| {
                 client_key(s.client) == client
                     && key_of(s.binary_name) == role_key

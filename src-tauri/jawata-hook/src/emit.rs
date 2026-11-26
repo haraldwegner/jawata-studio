@@ -41,6 +41,8 @@ pub fn render(client: Client, emission: &Emission) -> Option<String> {
             .to_string(),
             // Cursor's own shape: no hookSpecificOutput wrapper, no event echo.
             Client::Cursor => serde_json::json!({ "additional_context": body }).to_string(),
+            // agy 1.5.17, measured; `SessionStart` and `PreInvocation` take this and nothing beside it.
+            Client::Antigravity => serde_json::json!({ "injectSteps": [{ "systemMessage": { "systemMessage": body } }] }).to_string(),
         }),
         Emission::StopDecision { reason } => match client {
             Client::ClaudeCode => Some(
@@ -49,8 +51,13 @@ pub fn render(client: Client, emission: &Emission) -> Option<String> {
             // Cursor has no Stop event at all (roles::spec reports it Absent),
             // so there is nothing to say rather than something to say quietly.
             Client::Cursor => None,
+            Client::Antigravity => Some(serde_json::json!({ "decision": "continue", "reason": reason }).to_string()),
         },
+        // agy reads ANY object as a decision: `{}` refuses and `allow` approves past its own permission rules. A pass is said by saying
+        // nothing at all.
+        Emission::Permission { allowed: true, .. } if client == Client::Antigravity => None,
         Emission::Permission { allowed, reason } => Some(match client {
+            Client::Antigravity => serde_json::json!({ "decision": "deny", "reason": reason }).to_string(),
             Client::ClaudeCode => serde_json::json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -156,6 +163,16 @@ mod tests {
     }
 
     #[test]
+    fn agy_is_told_a_refusal_or_nothing_and_never_an_empty_object_or_an_approval() {
+        let allow = Emission::Permission { allowed: true, reason: String::new() };
+        assert_eq!(None, render(Client::Antigravity, &allow));
+        let deny = parse(&render(Client::Antigravity, &Emission::Permission { allowed: false, reason: "no".into() }).unwrap());
+        assert_eq!(serde_json::json!({ "decision": "deny", "reason": "no" }), deny);
+        let stop = parse(&render(Client::Antigravity, &Emission::StopDecision { reason: "go on".into() }).unwrap());
+        assert_eq!(serde_json::json!({ "decision": "continue", "reason": "go on" }), stop);
+    }
+
+    #[test]
     fn hostile_text_cannot_break_the_json() {
         // THE reason this is serde_json and not printf: the scripts
         // hand-escaped a format string, so one quote in a recalled line
@@ -169,6 +186,7 @@ mod tests {
             let back = match client {
                 Client::ClaudeCode => v["hookSpecificOutput"]["additionalContext"].as_str(),
                 Client::Cursor => v["additional_context"].as_str(),
+                Client::Antigravity => v["injectSteps"][0]["systemMessage"]["systemMessage"].as_str(),
             };
             assert_eq!(Some(nasty), back, "the text must survive the round trip intact");
             assert!(!rendered.contains('\n'), "the emission must be ONE line for the client");

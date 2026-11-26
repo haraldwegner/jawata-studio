@@ -3511,7 +3511,7 @@ impl ManagerService {
                 }
             }
 
-            // 28h z68: strip Antigravity's guard hook. The person's own hooks stay.
+            // 28h z68, z61: strip Antigravity's hook roles. The person's own hooks stay.
             if let Some((hooks_json, hooks_dir)) = derive_antigravity_hooks(client, &path) {
                 match remove_managed_antigravity_hooks(&hooks_json, &hooks_dir, backup_before_write) {
                     Ok(true) => changed_sections.push("antigravityHooks".into()),
@@ -3964,14 +3964,14 @@ impl ManagerService {
             }
         }
 
-        // 28h z68: Antigravity's guard hook, merged into the person's `hooks.json` beside its MCP config.
+        // 28h z68, z61: Antigravity's hook roles, merged into the person's `hooks.json` beside its MCP config.
         if let (Some((hooks_json, hooks_dir)), Some(server)) = (derive_antigravity_hooks(client, &path), servers.first()) {
             match write_managed_antigravity_hooks(
                 &hooks_json,
                 &hooks_dir,
                 hook_binary_source().as_deref(),
-                &server.url,
-                &server.token,
+                server,
+                Some(self.seats_dir().to_string_lossy().as_ref()),
                 backup_before_write,
                 matches!(mode, DeployMode::Regenerate),
             ) {
@@ -7161,7 +7161,7 @@ const JAWATA_POSTHOOK_SENTINEL: &str = "jawata-studio/posttooluse-observer.sh";
 
 /// The client whose `settings.json` receives the enforcement hook. Claude Code only:
 /// the schema here is its own. Cursor's hooks are written by `write_managed_cursor_hooks`
-/// and Antigravity's guard by `write_managed_antigravity_hooks`, each into its own `hooks.json`.
+/// and Antigravity's by `write_managed_antigravity_hooks`, each into its own `hooks.json`.
 /// The stand-in home of every test build of the studio (see `claude_scripts_dir`): one per test thread, removed when
 /// the test ends.
 #[cfg(test)]
@@ -11262,14 +11262,15 @@ fn remove_managed_cursor_hooks(
 }
 
 // ---------------------------------------------------------------------------
-// Antigravity (`agy`), 28h z68: the guard hook, in agy's own `hooks.json`.
+// Antigravity (`agy`), 28h z68 and z61: the hook roles, in agy's own `hooks.json`.
 //
 // Measured against agy 1.5.17 (2026-11-26): a `PreToolUse` command hook of the `hooks.json` in agy's config folder runs before a call and
 // refuses it, in the terminal run and in `agy acp`. The file is a map of NAMED hooks, so ours is one key and every other key is the person's.
 // agy refuses the call of a hook that exits non-zero (a missing binary included) and reads `{}` as a refusal; the adapter in the hook crate
-// prints a refusal or nothing, and the command below passes when the binary is gone.
+// writes only what agy takes, and the command below passes when the binary is gone.
 //
-// Only the guard: the other roles have no adapter for agy's event shapes.
+// All six roles. agy takes no text on a tool event, so what the tool recall and the observer say reaches the model at its next call
+// (jawata-hook/src/antigravity.rs). The key still says `guard`: it is the one 4.6.20 wrote, and a second key would run both.
 // ---------------------------------------------------------------------------
 
 /// Our key in agy's `hooks.json`, and so the whole of what a redeploy replaces and an undeploy removes.
@@ -11278,10 +11279,41 @@ const ANTIGRAVITY_HOOK_NAME: &str = "jawata-studio-guard";
 /// The folder of the guard binary and its `hook_config.json`, beside agy's own configuration. Its name says whose it is.
 const ANTIGRAVITY_HOOKS_DIR: &str = "jawata-antigravity";
 
-const ANTIGRAVITY_GUARD_ROLE: &str = "jawata-hook-guard";
-
-/// The tools of agy's the guard has a rule for, as measured. agy matches the tool's name against this.
+/// agy's tools the guard and the observer have rules for, as measured; agy matches the tool's name against this.
 const ANTIGRAVITY_GUARDED_TOOLS: &str = "run_command|read_file|write_file|edit_file|call_mcp_tool";
+
+/// The ones the tool recall is asked about, as its Claude Code matcher names them: edits and tool-server calls.
+const ANTIGRAVITY_RECALLED_TOOLS: &str = "write_file|edit_file|call_mcp_tool";
+
+/// The stop judge for agy: the same stance, with agy's name for the one tool it has, marked as ours so that a person's own agent of the
+/// same name is neither written over nor removed.
+fn antigravity_judge() -> String {
+    let stance = AUTOCONTINUE_AGENT.replacen("\ntools: [Grep, Bash]\n", "\ntools: [run_command]\n", 1);
+    format!("{stance}\n<!-- {GENERATED_MARKER} -->\n")
+}
+
+fn antigravity_judge_path(hooks_json: &Path) -> PathBuf {
+    hooks_json.with_file_name("agents").join("autocontinue.md")
+}
+
+/// agy's named hook: every role on its event, each run by its own binary.
+fn antigravity_hook_entry(platform: HostPlatform, hooks_dir: &Path) -> serde_json::Value {
+    let handler = |role: &str, timeout: u64| {
+        let binary = hooks_dir.join(role_binary_file_name_on(platform, role));
+        serde_json::json!({ "type": "command", "command": antigravity_hook_command(platform, &binary), "timeout": timeout })
+    };
+    let group = |matcher: &str, role: &str| serde_json::json!({ "matcher": matcher, "hooks": [handler(role, HOOK_TIMEOUT_SECS)] });
+    serde_json::json!({
+        "SessionStart": [handler("jawata-hook-primer", PRIMER_TIMEOUT_SECS)],
+        "PreInvocation": [handler("jawata-hook-userprompt", HOOK_TIMEOUT_SECS)],
+        "PreToolUse": [
+            group(ANTIGRAVITY_GUARDED_TOOLS, "jawata-hook-guard"),
+            group(ANTIGRAVITY_RECALLED_TOOLS, "jawata-hook-recall"),
+        ],
+        "PostToolUse": [group(ANTIGRAVITY_GUARDED_TOOLS, "jawata-hook-observer")],
+        "Stop": [handler("jawata-hook-stop", HOOK_TIMEOUT_SECS)],
+    })
+}
 
 /// agy's `hooks.json` and our folder, both beside the MCP config the studio deploys to.
 fn derive_antigravity_hooks(client: &str, mcp_target_path: &str) -> Option<(PathBuf, PathBuf)> {
@@ -11342,7 +11374,8 @@ fn write_antigravity_hooks_file(
     fs::write(hooks_json, format!("{next}\n")).map_err(|e| format!("failed writing {}: {e}", hooks_json.display()))
 }
 
-/// Installs the guard binary and its config, and merges our named hook into agy's `hooks.json`. `Ok(true)` when anything changed.
+/// Installs the role binaries, their config and the stop judge, and merges our named hook into agy's `hooks.json`. `Ok(true)` when
+/// anything changed.
 ///
 /// No `source` means no entry: agy has no script generation to fall back to. An installed build without its binary is reported by the
 /// deploy's own binary step, which every client's deploy runs.
@@ -11350,34 +11383,40 @@ fn write_managed_antigravity_hooks(
     hooks_json: &Path,
     hooks_dir: &Path,
     source: Option<&Path>,
-    mcp_url: &str,
-    token: &str,
+    server: &ManagedDeployServer,
+    seats_dir: Option<&str>,
     backup_before_write: bool,
     force_rewrite: bool,
 ) -> Result<bool, String> {
     let Some(source) = source else { return Ok(false) };
-    // Read FIRST: a file we will not touch means no binary is laid down either.
+    // Read FIRST: a file we will not touch means nothing is laid down either.
     let mut object = read_antigravity_hooks(hooks_json)?.unwrap_or_default();
     let platform = HostPlatform::host();
-    let config_changed = write_hook_config(hooks_dir, mcp_url, token, None, None)?;
-    let binary_changed = !deploy_hook_binaries(source, hooks_dir, &[ANTIGRAVITY_GUARD_ROLE], platform, &[])?.is_empty();
+    let field_dir = Some(server.field_dir.as_str()).filter(|d| !d.is_empty());
+    let config_changed = write_hook_config(hooks_dir, &server.url, &server.token, field_dir, seats_dir)?;
+    let binaries_changed = !deploy_hook_binaries(source, hooks_dir, BINARY_LIVE_ROLES, platform, &[])?.is_empty();
 
-    let binary = hooks_dir.join(role_binary_file_name_on(platform, ANTIGRAVITY_GUARD_ROLE));
-    let entry = serde_json::json!({
-        "PreToolUse": [{
-            "matcher": ANTIGRAVITY_GUARDED_TOOLS,
-            "hooks": [{ "type": "command", "command": antigravity_hook_command(platform, &binary), "timeout": HOOK_TIMEOUT_SECS }],
-        }],
-    });
+    // The stop gate asks for this subagent, so the deploy that installs the gate gives agy the subagent.
+    let judge = antigravity_judge_path(hooks_json);
+    let mut judge_changed = false;
+    let ours_to_write = !judge.exists() || is_studio_generated(&judge);
+    if ours_to_write && (force_rewrite || fs::read_to_string(&judge).map(|body| body != antigravity_judge()).unwrap_or(true)) {
+        let agents = judge.parent().expect("the judge is in a folder");
+        fs::create_dir_all(agents).map_err(|e| format!("cannot create {}: {e}", agents.display()))?;
+        fs::write(&judge, antigravity_judge()).map_err(|e| format!("cannot write {}: {e}", judge.display()))?;
+        judge_changed = true;
+    }
+
+    let entry = antigravity_hook_entry(platform, hooks_dir);
     let entry_changed = object.get(ANTIGRAVITY_HOOK_NAME) != Some(&entry);
     if entry_changed || force_rewrite {
         object.insert(ANTIGRAVITY_HOOK_NAME.into(), entry);
         write_antigravity_hooks_file(hooks_json, &object, backup_before_write)?;
     }
-    Ok(config_changed || binary_changed || entry_changed || force_rewrite)
+    Ok(config_changed || binaries_changed || judge_changed || entry_changed || force_rewrite)
 }
 
-/// Removes our named hook and our folder's files; the person's hooks stay, and a `hooks.json` that held only ours goes.
+/// Removes our named hook, our folder's files and our judge; the person's hooks stay, and a `hooks.json` that held only ours goes.
 fn remove_managed_antigravity_hooks(hooks_json: &Path, hooks_dir: &Path, backup_before_write: bool) -> Result<bool, String> {
     let mut changed = false;
     match read_antigravity_hooks(hooks_json) {
@@ -11400,13 +11439,25 @@ fn remove_managed_antigravity_hooks(hooks_json: &Path, hooks_dir: &Path, backup_
             }
         }
     }
-    let binary = role_binary_file_name_on(HostPlatform::host(), ANTIGRAVITY_GUARD_ROLE);
-    for name in [binary.as_str(), "hook_config.json", "hook_silence.log", "hook_silence.log.1"] {
+    let binaries: Vec<String> = BINARY_LIVE_ROLES.iter().map(|role| role_binary_file_name_on(HostPlatform::host(), role)).collect();
+    for name in binaries.iter().map(String::as_str).chain(["hook_config.json", "hook_silence.log", "hook_silence.log.1"]) {
         let path = hooks_dir.join(name);
         if path.exists() {
             fs::remove_file(&path).map_err(|e| format!("failed removing {}: {e}", path.display()))?;
             changed = true;
         }
+    }
+    // The adapter's own files (jawata-hook `antigravity::STATE_DIR`).
+    let state = hooks_dir.join("state");
+    if state.exists() {
+        fs::remove_dir_all(&state).map_err(|e| format!("failed removing {}: {e}", state.display()))?;
+        changed = true;
+    }
+    let judge = antigravity_judge_path(hooks_json);
+    if judge.exists() && is_studio_generated(&judge) {
+        fs::remove_file(&judge).map_err(|e| format!("failed removing {}: {e}", judge.display()))?;
+        let _ = judge.parent().map(fs::remove_dir); // only if empty
+        changed = true;
     }
     let _ = fs::remove_dir(hooks_dir); // only if empty
     Ok(changed)
@@ -15648,9 +15699,18 @@ judge was never told to give"
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    /// 28h z68: agy was measured to run a `PreToolUse` command hook before a call and to refuse the call on its word.
+    fn agy_server() -> ManagedDeployServer {
+        url_server("jawata-ws-a", 8899, "tok", false)
+    }
+
+    /// The six role binaries as agy's folder holds them.
+    fn agy_binary(hooks_dir: &Path, role: &str) -> PathBuf {
+        hooks_dir.join(role_binary_file_name_on(HostPlatform::host(), &format!("jawata-hook-{role}")))
+    }
+
+    /// 28h z68, z61: every role agy can carry, in one named hook, beside the person's own.
     #[test]
-    fn antigravity_gets_the_guard_hook_beside_its_config_and_keeps_the_persons_own() {
+    fn antigravity_gets_every_hook_role_beside_its_config_and_keeps_the_persons_own() {
         let (_dir, config, mcp, source) = antigravity_config("agy-hooks-write");
         let hooks_json = config.join("hooks.json");
         std::fs::write(&hooks_json, PERSONS_HOOK).unwrap();
@@ -15660,45 +15720,98 @@ judge was never told to give"
             assert!(derive_antigravity_hooks(other, mcp.to_str().unwrap()).is_none(), "{other} has no agy hooks");
         }
         let write = || {
-            write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), "http://127.0.0.1:8899/mcp", "tok", false, false)
+            write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), &agy_server(), Some("/cfg/seats"), false, false)
         };
 
         assert!(write().unwrap());
 
         let v = json_file(&hooks_json);
         assert_eq!(v["my-lint"], serde_json::from_str::<serde_json::Value>(PERSONS_HOOK).unwrap()["my-lint"], "the person's hook");
-        let ours = &v["jawata-studio-guard"]["PreToolUse"][0];
+        let ours = &v["jawata-studio-guard"];
+        // Each role on the event the shared contract names, run by its own binary; the two tool events carry a matcher group each.
         let declared: serde_json::Value = serde_json::from_str(include_str!("../hook-events.json")).unwrap();
-        assert!(v["jawata-studio-guard"][declared["antigravity"]["guard"].as_str().unwrap()].is_array(), "the contract's event: {v}");
-        assert_eq!("run_command|read_file|write_file|edit_file|call_mcp_tool", ours["matcher"], "the tools measured in agy 1.5.17");
-        assert_eq!("command", ours["hooks"][0]["type"]);
-        let binary = hooks_dir.join(role_binary_file_name_on(HostPlatform::host(), "jawata-hook-guard"));
-        assert!(binary.exists(), "the guard binary");
-        assert_eq!("antigravity", json_file(&hooks_dir.join("hook_config.json"))["client"], "the binary must speak agy's dialect");
+        let mut commands = Vec::new();
+        for role in ["primer", "userprompt", "guard", "recall", "observer", "stop"] {
+            let event = declared["antigravity"][role].as_str().expect("declared");
+            let handlers: Vec<&serde_json::Value> = ours[event]
+                .as_array()
+                .unwrap_or_else(|| panic!("no {event} for {role}: {ours}"))
+                .iter()
+                .flat_map(|entry| match entry["hooks"].as_array() {
+                    Some(group) => group.iter().collect::<Vec<_>>(),
+                    None => vec![entry],
+                })
+                .collect();
+            let binary = agy_binary(&hooks_dir, role);
+            assert!(binary.exists(), "{role}'s binary");
+            let name = binary.file_name().unwrap().to_string_lossy().into_owned();
+            let handler = handlers.iter().find(|h| h["command"].as_str().unwrap().contains(&name)).unwrap_or_else(|| panic!("{role} on {event}: {handlers:?}"));
+            assert_eq!("command", handler["type"]);
+            commands.push(handler["command"].as_str().unwrap().to_string());
+        }
+        let matchers = |event: &str| -> Vec<String> {
+            ours[event].as_array().unwrap().iter().map(|g| g["matcher"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(vec!["run_command|read_file|write_file|edit_file|call_mcp_tool", "write_file|edit_file|call_mcp_tool"], matchers("PreToolUse"));
+        assert_eq!(vec!["run_command|read_file|write_file|edit_file|call_mcp_tool"], matchers("PostToolUse"));
+        let hook_config = json_file(&hooks_dir.join("hook_config.json"));
+        assert_eq!("antigravity", hook_config["client"], "the binaries must speak agy's dialect");
+        assert_eq!(("http://127.0.0.1:8899/mcp", "/cfg/seats"), (hook_config["url"].as_str().unwrap(), hook_config["seats_dir"].as_str().unwrap()));
         assert!(!write().unwrap(), "an unchanged re-deploy writes nothing");
 
         // The command as agy runs it; and with the binary gone it must PASS, because agy refuses every call of a hook that fails.
         #[cfg(unix)]
         {
-            let command = ours["hooks"][0]["command"].as_str().unwrap().to_string();
-            let run = || std::process::Command::new("sh").arg("-c").arg(&command).output().unwrap();
-            let present = run();
-            assert_eq!((Some(0), "ran\n"), (present.status.code(), String::from_utf8_lossy(&present.stdout).as_ref()), "{command}");
-            std::fs::remove_file(&binary).unwrap();
-            let gone = run();
-            assert_eq!((Some(0), true), (gone.status.code(), gone.stdout.is_empty()), "a missing binary must not stop agy: {command}");
+            let run = |command: &str| std::process::Command::new("sh").arg("-c").arg(command).output().unwrap();
+            for command in &commands {
+                let present = run(command);
+                assert_eq!((Some(0), "ran\n"), (present.status.code(), String::from_utf8_lossy(&present.stdout).as_ref()), "{command}");
+            }
+            for role in ["primer", "userprompt", "guard", "recall", "observer", "stop"] {
+                std::fs::remove_file(agy_binary(&hooks_dir, role)).unwrap();
+            }
+            for command in &commands {
+                let gone = run(command);
+                assert_eq!((Some(0), true), (gone.status.code(), gone.stdout.is_empty()), "a missing binary must not stop agy: {command}");
+            }
         }
+    }
+
+    /// The stop gate asks for the `autocontinue` subagent, so the deploy that installs the gate gives agy that subagent.
+    #[test]
+    fn antigravity_gets_the_stop_judge_with_agys_tool_names_and_a_persons_own_agent_stays() {
+        let (_dir, config, mcp, source) = antigravity_config("agy-judge");
+        let (hooks_json, hooks_dir) = derive_antigravity_hooks("antigravity", mcp.to_str().unwrap()).unwrap();
+        let judge = config.join("agents").join("autocontinue.md");
+        let write = || write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), &agy_server(), None, false, false).unwrap();
+        let remove = || remove_managed_antigravity_hooks(&hooks_json, &hooks_dir, false).unwrap();
+
+        write();
+        let body = std::fs::read_to_string(&judge).expect("the judge beside agy's config");
+        assert!(body.starts_with("---\nname: autocontinue\n"), "{body}");
+        assert!(body.contains("\ntools: [run_command]\n") && body.contains("READ IT YOURSELF"), "{body}");
+        remove();
+        assert!(!judge.exists(), "the undeploy takes our judge");
+
+        std::fs::create_dir_all(judge.parent().unwrap()).unwrap();
+        std::fs::write(&judge, "---\nname: autocontinue\n---\nmine\n").unwrap();
+        write();
+        remove();
+        assert_eq!("---\nname: autocontinue\n---\nmine\n", std::fs::read_to_string(&judge).unwrap(), "the person's own agent is left alone");
     }
 
     #[test]
     fn antigravity_undeploy_retires_our_hook_alone() {
         let (_dir, config, mcp, source) = antigravity_config("agy-hooks-remove");
         let (hooks_json, hooks_dir) = derive_antigravity_hooks("antigravity", mcp.to_str().unwrap()).unwrap();
-        let write =
-            || write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), "http://u/mcp", "t", false, false).unwrap();
+        let write = || write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), &agy_server(), None, false, false).unwrap();
 
         std::fs::write(&hooks_json, PERSONS_HOOK).unwrap();
         write();
+        // What the hooks themselves leave beside the binaries.
+        std::fs::create_dir_all(hooks_dir.join("state").join("transcripts")).unwrap();
+        std::fs::write(hooks_dir.join("state").join("transcripts").join("c.jsonl"), "{}").unwrap();
+        std::fs::write(hooks_dir.join("hook_silence.log"), "x").unwrap();
         assert!(remove_managed_antigravity_hooks(&hooks_json, &hooks_dir, false).unwrap());
         assert_eq!(serde_json::from_str::<serde_json::Value>(PERSONS_HOOK).unwrap(), json_file(&hooks_json), "the person's alone");
         assert!(!hooks_dir.exists(), "our folder goes with the entry");
@@ -15713,14 +15826,15 @@ judge was never told to give"
 
     #[test]
     fn an_antigravity_hooks_file_that_does_not_parse_is_left_alone() {
-        let (_dir, _config, mcp, source) = antigravity_config("agy-hooks-broken");
+        let (_dir, config, mcp, source) = antigravity_config("agy-hooks-broken");
         let (hooks_json, hooks_dir) = derive_antigravity_hooks("antigravity", mcp.to_str().unwrap()).unwrap();
         std::fs::write(&hooks_json, "{ \"mine\": ").unwrap();
 
-        let refused = write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), "http://u/mcp", "t", false, true);
+        let refused = write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), &agy_server(), None, false, true);
 
         assert!(refused.unwrap_err().contains("left as it is"));
         assert_eq!("{ \"mine\": ", std::fs::read_to_string(&hooks_json).unwrap());
+        assert!(!hooks_dir.exists() && !config.join("agents").exists(), "nothing else is laid down");
         assert!(!remove_managed_antigravity_hooks(&hooks_json, &hooks_dir, false).unwrap(), "it never held ours");
     }
 
