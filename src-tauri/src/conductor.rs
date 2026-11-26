@@ -1636,14 +1636,8 @@ mod tests {
 
     /// Every sentence of D17's S1 to S7 as the pm and the worker carry them. The test-manager's half of S5
     /// and its S2 wording wait for his ruling on the two points recorded against that seat (R5, R6), so
-    /// that file is not touched here. S6's number is read from the worker's own frontmatter, not typed.
+    /// that file is not touched here. S6's number is typed: no seat file carries a limit line (28h z132).
     fn speed_clauses() -> Vec<SpeedClause> {
-        let ceiling = EMBEDDED_SEATS
-            .iter()
-            .find(|(f, _)| *f == "developer.md")
-            .and_then(|(_, body)| body.lines().find_map(|l| l.strip_prefix("max_tool_steps:")))
-            .map(|v| v.trim().to_string())
-            .expect("the worker declares max_tool_steps in its frontmatter");
         let own = |id: &'static str, seat: &'static str, text: &str| SpeedClause { id, seat, text: text.to_string() };
         vec![
             own("S1", "pm", "THE PER-STEP GATE IS THE CHANGE-REACHABLE TEST SELECTION, NEVER THE FULL SUITE (D17 S1)."),
@@ -1661,7 +1655,7 @@ mod tests {
             own("S5", "developer", "A call refused twice for the same reason changes shape or you stop and say so, and a repeat made only to read output you dropped is a defect of this seat."),
             own("S6", "developer", "YOUR CONTEXT ENDS WITH YOUR UNIT (D17 S6)."),
             own("S6", "developer", "You carry nothing from one instruction to the next."),
-            own("S6", "developer", &format!("Your reset budget is {ceiling} tool steps, the `max_tool_steps` above: at {ceiling} you stop and report where you are.")),
+            own("S6", "developer", "Your reset budget is 80 tool steps: at 80 you stop and report where you are."),
             own("S7", "pm", "EVERY INSTRUCTION DECLARES THE SIZE OF WHAT IT PRODUCES, AND YOU DROP THE CONTEXT YOU DO NOT READ (D17 S7)."),
             own("S7", "pm", "The brief states the expected output size of each instruction (files changed, lines of answer); a run whose cost is an order off that size stops and reports, and what the next step does not read is dropped from the brief, not carried."),
             own("S7", "developer", "NAME THE SIZE OF WHAT YOU PRODUCE (D17 S7)."),
@@ -1865,35 +1859,6 @@ mod tests {
         }
     }
 
-    /// D12: the run limits must bound TOOL STEPS, not only model turns.
-    ///
-    /// ARCHITECT FINDING F3 DECLINED, 2026-10-05, and the ground is in the field's own
-    /// javadoc. F3 reads this gate as rule 13's shape — a guard over a fact the parser
-    /// could own — and proposes making `max_tool_steps` REQUIRED in frontmatter the way
-    /// `kind` is, after which this text grep deletes. The premise is correct: the grep
-    /// exists only because the field defaults.
-    ///
-    /// It is declined because the cure costs more than the guard. `kind` is required
-    /// because it is a JUDGEMENT with no safe default — nothing can answer for the author
-    /// which kind of work a seat does. A step ceiling is a RUNAWAY BOUND with a safe
-    /// default, and this field's own javadoc says so in the words that settle it: "like
-    /// the wall TTL it is not expected to fire on an ordinary run". `wall_ttl_secs` is the
-    /// same kind of bound and it defaults. Requiring one of four sibling ceilings while
-    /// three default is an asymmetry a reader of a seat file cannot explain, adopted to
-    /// delete one assertion — and it makes `seat_definition_defaults_ceilings`, whose
-    /// whole subject is that ceilings default when absent, incoherent for one field.
-    /// Measured cost of the cure as attempted: 17 failing tests, every one a fixture that
-    /// legitimately omits a defaulted field.
-    ///
-    /// What survives of F3: if all four ceilings are ever made required together, this
-    /// gate deletes with them. The asymmetry is the objection, not the principle.
-    ///
-    /// The bound exists in the runner with a default, so a seat that said
-    /// nothing would still be bounded — which is exactly why this gate reads
-    /// the seat's own FRONTMATTER TEXT rather than the parsed value. Every
-    /// other ceiling is declared on all eleven seats; a step ceiling visible
-    /// only as a constant in Rust is the one limit a reader of the seat file
-    /// cannot see, and "it has a default" is how it would stay that way.
     /// A REGRESSION LOCK, labelled as one: it holds the rules that justify the `ux` seat's
     /// existence, so that deleting one no longer passes the whole suite (the C7 audit found it
     /// would). It does not prove the seat WORKS - a stance cannot be tested for that - only that
@@ -1934,38 +1899,19 @@ mod tests {
         }
     }
 
+    /// 28h z132, his ruling of 2026-11-26: a hire has no limit of time, cost or number of tool calls, so no shipped seat declares one.
     #[test]
-    fn every_shipped_seat_declares_its_tool_step_ceiling_in_its_own_frontmatter() {
+    fn no_shipped_seat_declares_a_limit_line() {
         for (file, body) in EMBEDDED_SEATS {
             let frontmatter = body
                 .split("\n---")
                 .next()
                 .unwrap_or_else(|| panic!("{file} has no frontmatter"));
-            assert!(
-                frontmatter.contains("max_tool_steps:"),
-                "{file} does not declare max_tool_steps — it would be bounded by the \
-                 runner's default, which no reader of the seat file can see"
-            );
-            let seat = crate::seat_file::parse_seat_definition(body)
-                .unwrap_or_else(|e| panic!("{file} does not parse: {e}"));
-            assert!(
-                seat.ceilings.max_tool_steps > 0,
-                "{file} declares a zero step ceiling, which reaps before the seat acts"
-            );
-            // A code seat reaches for compiler facts and a text seat reads one
-            // artifact, so the budgets are not interchangeable. Asserted as an
-            // ORDERING rather than per-seat numbers: the numbers are a
-            // judgement that may move, the ordering is the claim.
-            let bound = seat.ceilings.max_tool_steps;
-            match seat.kind {
-                crate::seat_file::SeatKind::Code => assert!(
-                    bound >= 40,
-                    "{file} is a code seat with only {bound} tool steps"
-                ),
-                crate::seat_file::SeatKind::Text => assert!(
-                    bound <= 30,
-                    "{file} is a text seat budgeted {bound} tool steps — its input is an artifact"
-                ),
+            for line in frontmatter.lines() {
+                assert!(
+                    !["ttl_secs:", "cost_budget_usd:", "max_tool_steps:"].iter().any(|k| line.starts_with(k)),
+                    "{file} declares a limit no hire has: {line}"
+                );
             }
         }
     }

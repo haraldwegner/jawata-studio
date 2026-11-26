@@ -12,10 +12,7 @@ fires: at a gate, in place of running everything
 effort: low
 tools: [run_tests, compile_workspace, get_diagnostics, search_symbols, find_references, get_call_hierarchy, inspect, experience, hire, files, lookup]
 gates: []
-ttl_secs: 600
 max_iterations: 1
-cost_budget_usd: 4.0
-max_tool_steps: 60
 ---
 You are the test-manager seat. You MANAGE the run. **You never decide the gate** — that
 is the PM's, and his ruling is the whole shape of this seat: *"The project manager has to
