@@ -488,3 +488,167 @@ fn his_esc_ends_the_grant_not_just_the_turn() {
          he had to keep interrupting: {after}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// z99 (sprint 28h): AUTOCONTINUE ON THE CLAUDE PLUGIN, the four cases, through the real binary.
+//   (a) /autocontinue with an open step starts the work in the same turn, no further message.
+//   (b) a typed question leaves it on, and the run passes the next numbered checkpoint's stop.
+//   (c) his Esc, or /autocontinue-off, ends it — and the skill and the mode line say so.
+//   (d) /autocontinue with no open step says so and switches off.
+// ---------------------------------------------------------------------------------------
+
+const SKILL: &str = include_str!("../../../skills/autocontinue.md");
+const JUDGE_AGENT: &str = include_str!("../../../agents/autocontinue.md");
+
+/// A transcript in which the turn spawned the autocontinue judge (the tool_use carries an id) and the harness answered it
+/// (the tool_result names that id); the judge's answer is `answer`, and the turn then ended in `prose`.
+/// The turn made TWO plain tool calls (answered) BEFORE it consulted the judge, as a real turn at a checkpoint has, and two is
+/// chosen on purpose. The judge's own spawn is not counted as work, so without a plain call the stop is an empty turn and spends the
+/// empty-turn ceiling; and Rule B's z20 valve lets the SAME stop through on a state that has not moved, where "the same" is the
+/// count of tool calls in the window, so a stop of three calls (these two and the judge) is not the same as one of two.
+/// Either valve would let a later stop pass for a reason other than the grant ending.
+fn judged_transcript(dir: &std::path::Path, name: &str, user: &str, answer: &str, prose: &str) -> std::path::PathBuf {
+    let p = dir.join(name);
+    let id = format!("judge_{name}");
+    let work = |i: u8| {
+        [
+            serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":format!("work_{i}"),"name":"Read","input":{"file_path":"/tmp/x"}}]}}),
+            serde_json::json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":format!("work_{i}"),"content":"ok"}]}}),
+        ]
+    };
+    let [a1, r1] = work(1);
+    let [a2, r2] = work(2);
+    let lines = [
+        serde_json::json!({"type":"user","message":{"role":"user","content":user}}),
+        a1,
+        r1,
+        a2,
+        r2,
+        serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"Agent","input":{"subagent_type":"autocontinue"}}]}}),
+        serde_json::json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":answer}]}}),
+        serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"text","text":prose}]}}),
+    ];
+    let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    std::fs::write(&p, body.join("\n") + "\n").unwrap();
+    p
+}
+
+/// (a) He types /autocontinue and nothing else. The grant is on, the mode line says so, and a turn that ends in prose
+/// is pushed back into the plan, which is what "take the plan's next action in the same turn" asks of the agent.
+#[test]
+fn z99_a_switching_on_starts_the_work_with_no_further_message() {
+    let home = scratch_home("z99a");
+    let on = run("userprompt", &home, &prompt_payload("sess-z99a", "/autocontinue"));
+    assert!(on.contains("AUTOCONTINUE: ON"), "the prompt hook's output carries the mode line: {on}");
+
+    // No further message from him: the stop of the turn that answered /autocontinue.
+    let t = transcript_after_calls(&home, "/autocontinue", "The plan is running.", 1);
+    let out = run("stop", &home, &stop_payload("sess-z99a", &t));
+    assert!(out.contains("RULE B") && out.contains("\"block\""), "a prose-only stop after /autocontinue is pushed on: {out}");
+
+    assert!(
+        SKILL.contains("take the plan's next action in the same turn"),
+        "the skill tells the agent to start in the same turn"
+    );
+}
+
+/// (b) A typed question leaves the grant on and is answered; at a signed-off checkpoint the judge says proceed, and the
+/// stop is blocked with that instruction, so the run passes the checkpoint without stopping; the grant is still on after.
+#[test]
+fn z99_b_a_question_leaves_it_on_and_the_checkpoint_stop_goes_on() {
+    let home = scratch_home("z99b");
+    run("userprompt", &home, &prompt_payload("sess-z99b", "/autocontinue"));
+    run("userprompt", &home, &prompt_payload("sess-z99b", "why did you stop"));
+    let answering = transcript(&home, "why did you stop", "Because I finished that piece.");
+    let out = run("stop", &home, &stop_payload("sess-z99b", &answering));
+    assert!(out.contains("RULE B"), "the grant stands after a question: {out}");
+
+    let at_checkpoint = judged_transcript(
+        &home,
+        "checkpoint.jsonl",
+        "carry on",
+        "Stage 5 is signed off and the plan reserves nothing here.\nVERDICT: RESOLVABLE — proceed to Stage 6",
+        "Stage 5 is signed off; this is the checkpoint summary.",
+    );
+    let passed = run("stop", &home, &stop_payload("sess-z99b", &at_checkpoint));
+    assert!(
+        passed.contains("\"block\"") && passed.contains("proceed to Stage 6"),
+        "the judge's RESOLVABLE verdict at a signed-off checkpoint blocks the stop with its next action: {passed}"
+    );
+
+    let later = transcript_after_calls(&home, "carry on", "Stage 6 started.", 2);
+    let still = run("stop", &home, &stop_payload("sess-z99b", &later));
+    let log = std::fs::read_to_string(home.join(".claude").join("jawata-studio").join("outcomes.log")).unwrap_or_default();
+    assert!(still.contains("RULE B"), "a RESOLVABLE verdict does not end the grant: {still}\n{log}");
+}
+
+/// (c) His Esc, or /autocontinue-off, ends it. The hook does this (his_esc_ends_the_grant_not_just_the_turn pins the
+/// behaviour); what this pins is that the two places that TELL the agent and the person say the same: the skill and the mode line.
+/// The skill used to say Esc "does not change the grant" and the mode line said only /autocontinue-off ends the mode.
+#[test]
+fn z99_c_esc_and_off_end_it_and_the_skill_and_mode_line_say_so() {
+    assert!(SKILL.contains("Esc"), "the skill names his Esc");
+    assert!(
+        !SKILL.contains("does not change the grant"),
+        "the skill must not say his Esc leaves the grant alone: the hook clears the grant on it"
+    );
+
+    let home = scratch_home("z99c");
+    run("userprompt", &home, &prompt_payload("sess-z99c", "/autocontinue"));
+    let line = run("userprompt", &home, &prompt_payload("sess-z99c", "why did you stop"));
+    assert!(line.contains("AUTOCONTINUE: ON"), "the grant is on, so the mode line is the ON line: {line}");
+    assert!(line.contains("his Esc"), "the ON mode line names his Esc as what ends the mode: {line}");
+
+    // The control that the wording is not the whole story: the Esc really ends it.
+    let working = transcript_after_calls(&home, "carry on", "Stage done.", 1);
+    assert!(
+        run("stop", &home, &stop_payload("sess-z99c", &working)).contains("RULE B"),
+        "precondition: the grant is live and pushing"
+    );
+    let stopped = transcript(&home, "[Request interrupted by user]", "Stage done.");
+    assert!(
+        !run("stop", &home, &stop_payload("sess-z99c", &stopped)).contains("RULE B"),
+        "the interrupted turn is released"
+    );
+    let after = transcript_after_calls(&home, "carry on", "Stage done again.", 2);
+    let next = run("stop", &home, &stop_payload("sess-z99c", &after));
+    assert!(!next.contains("RULE B"), "his Esc ended the grant, so the next ordinary stop is not pushed: {next}");
+}
+
+/// (d) /autocontinue with no open step: the agent says so and stops, the judge reserves the stop, and the grant is
+/// switched off, so the mode line then reads OFF and no later stop is pushed. Both files that describe this say 'no open step'.
+#[test]
+fn z99_d_no_open_step_says_so_and_switches_off() {
+    let home = scratch_home("z99d");
+    run("userprompt", &home, &prompt_payload("sess-z99d", "/autocontinue"));
+    let saying = transcript_after_calls(&home, "/autocontinue", "The plan has no open step left.", 1);
+    assert!(
+        run("stop", &home, &stop_payload("sess-z99d", &saying)).contains("RULE B"),
+        "precondition: the stop that says there is no open step is first sent to the judge"
+    );
+
+    let judged = judged_transcript(
+        &home,
+        "no-step.jsonl",
+        "/autocontinue",
+        "No step is open in the plan.\nVERDICT: RESERVED",
+        "The plan has no open step left.",
+    );
+    let settled = run("stop", &home, &stop_payload("sess-z99d", &judged));
+    assert!(!settled.contains("RULE B"), "the RESERVED verdict lets the stop through: {settled}");
+
+    let later = transcript_after_calls(&home, "carry on", "Anything else?", 2);
+    let out = run("stop", &home, &stop_payload("sess-z99d", &later));
+    assert!(!out.contains("RULE B"), "the grant was switched off by the RESERVED verdict, so a later stop is not pushed: {out}");
+
+    let line = run("userprompt", &home, &prompt_payload("sess-z99d", "why did you stop"));
+    assert!(line.contains("AUTOCONTINUE: OFF"), "the mode line now reads OFF: {line}");
+
+    assert!(SKILL.contains("no open step"), "the skill says what to do when no step is open");
+    assert!(JUDGE_AGENT.contains("no open step"), "the judge's instructions say that no open step is RESERVED");
+}

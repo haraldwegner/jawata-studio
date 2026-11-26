@@ -42,6 +42,7 @@ pub const SIGNED: &[(&str, &str, &str, Option<&str>)] = &[
     ("javadoc-writer", "chief-engineer", "worker", None),
     ("cataloguer", "chief-engineer", "reviewer", None),
     ("test-writer", "test-manager", "worker", None),
+    ("tester", "test-manager", "worker", None),
 ];
 
 /// The only seat nobody hires.
@@ -340,6 +341,32 @@ mod tests {
     }
 
     #[test]
+    fn z94_tester_is_the_test_managers_worker() {
+        assert!(
+            SIGNED.iter().any(|row| *row == ("tester", "test-manager", "worker", None)),
+            "the signed tree holds the tester as a worker of the test manager"
+        );
+
+        let seats = deployed("z94");
+        let page = crate::seat_settings::seats_view(&seats);
+        let tester = page.seats.iter().find(|s| s.name == "tester").expect("the Seats page lists the tester");
+        assert_eq!(tester.command, None, "the tester has no command");
+        assert!(!tester.runs_in_agent, "the tester has its own brain and model choice");
+
+        let view = workflow_view(&seats);
+        let row = view.rows.iter().find(|r| r.name == "tester").expect("the Workflow page has a tester row");
+        assert_eq!((row.parent.as_str(), row.role.as_str(), row.no_file, row.placed), ("test-manager", "worker", false, false));
+
+        let (_, body) = crate::conductor::EMBEDDED_SEATS
+            .iter()
+            .find(|(file, _)| *file == "tester.md")
+            .expect("tester.md is shipped");
+        let def = crate::seat_file::parse_seat_definition(body).expect("tester.md parses");
+        assert_eq!(def.name, "tester");
+        assert!(!def.changes_code, "the tester changes no code");
+    }
+
+    #[test]
     fn a_placement_is_written_into_the_seat_file_and_taken_back_by_the_default() {
         let seats = deployed("written");
         place(&seats, "cataloguer", "pm", "reviewer", None).unwrap();
@@ -393,7 +420,7 @@ mod tests {
             "architect>main:reviewer:- cataloguer>chief-engineer:reviewer:- chief-engineer>pm:lead:- consultant>main:reviewer:- \
              debugger>pm:reviewer:- developer>chief-engineer:worker:senior-developer javadoc-writer>chief-engineer:worker:- pm>main:lead:- \
              profiler>pm:reviewer:- senior-developer>chief-engineer:worker:- spec-auditor>main:reviewer:- spec-editor>main:reviewer:- \
-             test-manager>pm:lead:- test-writer>test-manager:worker:- ux>main:reviewer:-"
+             test-manager>pm:lead:- test-writer>test-manager:worker:- tester>test-manager:worker:- ux>main:reviewer:-"
         );
     }
 

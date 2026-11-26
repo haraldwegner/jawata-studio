@@ -1710,7 +1710,7 @@ fn mode_line(state: crate::stop::Autonomy, stray: Option<&str>) -> String {
             stale). Work the plan; stop only at a checkpoint the plan itself numbers. \
             A decision arising mid-stage is RECORDED and raised at that checkpoint, \
             not a reason to stop; only a stage failing its written exit criteria \
-            stops earlier. Only his typed /autocontinue-off ends this mode: his \
+            stops earlier. Only his typed /autocontinue-off or his Esc ends this mode: his \
             questions, other sessions' messages and tool output do not."
             .to_string(),
         _ => "AUTOCONTINUE: OFF — conversation/dispatch mode (the hook's own state: \
@@ -2143,6 +2143,21 @@ fn stop_gate(
     let owed_a_reseed = facts.owes_a_reseed();
     let owed_a_job = facts.jobs_missing.as_ref().is_some_and(|m| !m.is_empty());
     let verdict = stop::judge(&facts);
+
+    // THE JUDGE'S RESERVED VERDICT ENDS THE GRANT (z99 d). A stop the judge reserved to him is a stop that needs him: a showstopper,
+    // a necessary redesign, a release decision, or no open step left in the plan. The run cannot go on without him, so the grant is
+    // switched off here and the mode line then reads OFF, rather than leaving a grant on that the next stop would push against.
+    // Only this hook's own grant file is cleared; the engine's state file (JAWATA_AUTONOMY_FILE) is not touched.
+    if facts.autonomy == stop::Autonomy::Granted
+        && verdict == StopVerdict::Allow
+        && matches!(facts.turn.live_verdict(), Some(stop::JudgeVerdict::Reserved))
+    {
+        if let Some(dir) = studio_dir() {
+            if crate::autonomy::clear(&dir, &session) {
+                crate::observer::emit_signal(&dir, "autonomy-ended", "the judge reserved the stop to him");
+            }
+        }
+    }
 
     // THE STATE A RULE B BLOCK WAS MADE ON is remembered, so the same block is not served twice on it (z20). Any other
     // verdict forgets it: only two stops in a row on one unchanged state are the loop.

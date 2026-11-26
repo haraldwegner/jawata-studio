@@ -129,7 +129,8 @@ const purposes = {
   review: ["/review", "Keeps your knowledge store healthy: it repairs the entries it can fix itself and shows you only what it cannot resolve.", "when the store has entries nobody uses"],
   rottenmeier: ["/rottenmeier", "Reads what made you angry or interrupt in the discussion, names what the agent did wrong, and proposes a rule that would have prevented it.", "after a session in which you corrected the agent"],
   "test-writer": ["/cover", "Writes tests that pin down how untested code behaves today, before a change that added behaviour is called done.", "the COVERAGE gate"],
-  ux: ["/ux", "Looks at a changed screen as the person using it: can every part be reached, does each part help you decide or change something, and is each explanation enough to act on.", "any diff that changes a view"],
+  tester: [null, "Runs the tests and measurements it is briefed with and reports the figures, never a verdict.", "when the test manager has a test run or a measurement to make"],
+  ux: ["/ux","Looks at a changed screen as the person using it: can every part be reached, does each part help you decide or change something, and is each explanation enough to act on.", "any diff that changes a view"],
   "chief-engineer": [null, "Reads the code a change touches, decides which engine tool performs it and with which arguments, and issues each as an instruction with exactly one possible execution for the worker. It never changes code itself.", "when a change needs a decision about HOW the code is changed, before a worker acts"],
   observer: [null, "Watches a short window of an agent's recent tool calls beside the work, and says whether the agent is getting around a rule he gave. It never edits and is never waited on.", "beside the work, every few calls, started by the hook"],
   pm: [null, "Plans a piece of work and hands it to other seats with a brief, checks what comes back against the agreed checks, and records the result. It never writes code itself.", "when a seat's work needs a brain that is not this one"],
@@ -165,7 +166,8 @@ const H = {
     { name: "javadoc-writer", command: null, parent: "chief-engineer", role: "worker", escalatesTo: null, signed: { parent: "chief-engineer", role: "worker", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false },
     { name: "senior-developer", command: null, parent: "chief-engineer", role: "worker", escalatesTo: null, signed: { parent: "chief-engineer", role: "worker", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false },
     { name: "cataloguer", command: null, parent: "chief-engineer", role: "reviewer", escalatesTo: null, signed: { parent: "chief-engineer", role: "reviewer", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false },
-    { name: "test-writer", command: null, parent: "test-manager", role: "worker", escalatesTo: null, signed: { parent: "test-manager", role: "worker", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false }
+    { name: "test-writer", command: null, parent: "test-manager", role: "worker", escalatesTo: null, signed: { parent: "test-manager", role: "worker", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false },
+    { name: "tester", command: null, parent: "test-manager", role: "worker", escalatesTo: null, signed: { parent: "test-manager", role: "worker", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false }
   ], places: ["main", "pm", "chief-engineer", "test-manager"], refusals: [], errors: [] }),
   brains_status: () => brains, get_runtime_status: (a) => runtimeStatuses[a.projectId], get_services_inventory: () => dashboard.servicesInventory,
   probe_services: () => ({ ok: true, durationMs: 840, services: new Array(50).fill({ name: "x" }), detail: "" }),

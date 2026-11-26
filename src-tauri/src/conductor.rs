@@ -15,7 +15,7 @@ use std::path::Path;
 /// fails the build on a seat that exists on disk and is registered here).
 /// Materialized into `<config>/seats/` where absent; the materialized copy
 /// wins so a user-edited seat regenerates every channel on redeploy.
-pub const EMBEDDED_SEATS: [(&str, &str); 20] = [
+pub const EMBEDDED_SEATS: [(&str, &str); 21] = [
     ("architect.md", include_str!("../../seats/architect.md")),
     ("btw.md", include_str!("../../seats/btw.md")),
     ("cataloguer.md", include_str!("../../seats/cataloguer.md")),
@@ -33,6 +33,7 @@ pub const EMBEDDED_SEATS: [(&str, &str); 20] = [
     ("spec-editor.md", include_str!("../../seats/spec-editor.md")),
     ("test-manager.md", include_str!("../../seats/test-manager.md")),
     ("test-writer.md", include_str!("../../seats/test-writer.md")),
+    ("tester.md", include_str!("../../seats/tester.md")),
     ("ux.md", include_str!("../../seats/ux.md")),
     ("developer.md", include_str!("../../seats/developer.md")),
     ("senior-developer.md", include_str!("../../seats/senior-developer.md")),
@@ -2128,9 +2129,9 @@ mod tests {
         );
         assert!(!rendered.contains("hired by the principal"), "{rendered}");
         assert_eq!(
-            COMMAND_MAP.len() + PIPELINE_SEATS.len() + ["developer", "senior-developer", "btw"].len(),
+            COMMAND_MAP.len() + PIPELINE_SEATS.len() + ["developer", "senior-developer", "btw", "tester"].len(),
             EMBEDDED_SEATS.len(),
-            "every embedded seat is typed, in the pipeline, or one of the three no person types — none uncounted; the hired helpers are typed too"
+            "every embedded seat is typed, in the pipeline, or one of the four no person types — none uncounted; the hired helpers are typed too"
         );
         assert!(
             HIRED_SEATS.iter().all(|seat| command_for(seat).is_some()),

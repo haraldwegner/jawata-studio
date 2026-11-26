@@ -108,6 +108,10 @@ position on the dispute itself:
   argument; name the fix.
 - Not fixable without a design change → `VERDICT: RESERVED`.
 
+## When no step is open
+
+If the plan has no open step left (every stage is signed off and nothing further is numbered), there is no next stage to proceed to and nothing to fix, so the agent has nothing it could continue with. Answer `VERDICT: RESERVED` and say 'no open step' in the paragraph above it. The gate then switches the grant off.
+
 ## When you have spoken before
 
 The gate consults you at EVERY stop it holds, and it keeps nothing of what you
