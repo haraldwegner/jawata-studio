@@ -168,21 +168,53 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 /// Starts the program's OWN login — the command the engine names in `loginCommand` — and leaves it running on its own, so the program opens
 /// the browser and waits for the person to sign in there. Harald, 2026-11-23: *"If an agent is disconnected your connect request opens the
 /// browser and you have to do the login and permission of the cli again"*, the same for every agent. The studio does not do the browser
-/// step and does not read the answer: it starts the command, and the next brain check says whether the login worked.
-pub fn connect(login_command: &str) -> Result<(), String> {
+/// step: it starts the command, and the next brain check says whether the login worked. A login that ends in failure is told to `failed`
+/// with its exit status and its last error lines.
+pub fn connect(login_command: &str, failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
     let mut words = login_command.split_whitespace();
     let Some(program) = words.next() else {
         return Err("the engine named no login command for this brain".to_string());
     };
     let mut command = std::process::Command::new(program);
-    command.args(words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    command.args(words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    command.spawn().map(|_| ()).map_err(|error| format!("`{login_command}` could not be started: {error}"))
+    let mut child = command.spawn().map_err(|error| format!("`{login_command}` could not be started: {error}"))?;
+    // The error lines are read as they come, on their own: the browser a login opens may keep the pipe open long after the login ended.
+    let last = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<String>::new()));
+    let (read_all, all_read) = std::sync::mpsc::channel::<()>();
+    if let Some(errors) = child.stderr.take() {
+        let last = last.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(errors)).map_while(Result::ok) {
+                let Ok(mut kept) = last.lock() else { break };
+                kept.push_back(line);
+                while kept.len() > LOGIN_LINES_KEPT {
+                    kept.pop_front();
+                }
+            }
+            let _ = read_all.send(());
+        });
+    }
+    let named = login_command.to_string();
+    std::thread::spawn(move || {
+        let ended = child.wait();
+        let _ = all_read.recv_timeout(std::time::Duration::from_millis(500));
+        let said = last.lock().map(|kept| kept.iter().cloned().collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+        match ended {
+            Ok(status) if status.success() => {}
+            Ok(status) => failed(format!("`{named}` ended with {status}{}{said}", if said.is_empty() { "" } else { ": " })),
+            Err(error) => failed(format!("`{named}` could not be waited for: {error}")),
+        }
+    });
+    Ok(())
 }
+
+/// How many of a failed login's last error lines are shown.
+const LOGIN_LINES_KEPT: usize = 5;
 
 #[cfg(test)]
 mod tests {
@@ -213,7 +245,7 @@ mod tests {
     fn the_command_the_engine_names_is_the_one_started_with_its_arguments() {
         // In a folder of its own, so the marker goes also when the assertion below fails.
         let marker = crate::testdir::TestDir::new("jw-connect").child("marker");
-        connect(&format!("touch {}", marker.display())).unwrap();
+        connect(&format!("touch {}", marker.display()), |_| {}).unwrap();
         let mut started = false;
         for _ in 0..50 {
             if marker.exists() {
@@ -225,10 +257,39 @@ mod tests {
         assert!(started, "`touch` was not started with its argument");
     }
 
+    /// 28h-C27-53: a login that ended in failure said nothing; the person is told its exit status and last error lines.
+    #[cfg(unix)]
+    #[test]
+    fn a_login_that_ends_in_failure_is_told_with_its_exit_status_and_last_error_lines() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testdir::TestDir::new("jw-login");
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
+        };
+        let wait = std::time::Duration::from_secs(10);
+        let (told, heard) = std::sync::mpsc::channel();
+        let sender = told.clone();
+        let fails = script("fails", "for i in 1 2 3 4 5 6 7 8; do echo line$i >&2; done; exit 3");
+
+        connect(&fails, move |why| sender.send(why).unwrap()).unwrap();
+
+        let why = heard.recv_timeout(wait).expect("the failure is told");
+        assert!(why.contains("exit status: 3") && why.contains("line8"), "{why}");
+        assert!(!why.contains("line1"), "only the last lines: {why}");
+
+        // CONTROL: a login that succeeds tells nothing
+        let (quiet, nothing) = std::sync::mpsc::channel::<String>();
+        connect(&script("works", "echo fine >&2; exit 0"), move |why| quiet.send(why).unwrap()).unwrap();
+        assert_eq!(Err(std::sync::mpsc::RecvTimeoutError::Disconnected), nothing.recv_timeout(wait));
+    }
+
     #[test]
     fn a_login_command_the_engine_did_not_name_is_refused_and_one_that_is_not_installed_says_so() {
-        assert!(connect("   ").unwrap_err().contains("no login command"));
-        let error = connect("jawata-no-such-program login").unwrap_err();
+        assert!(connect("   ", |_| {}).unwrap_err().contains("no login command"));
+        let error = connect("jawata-no-such-program login", |_| {}).unwrap_err();
         assert!(error.contains("jawata-no-such-program login") && error.contains("could not be started"), "{error}");
     }
 }

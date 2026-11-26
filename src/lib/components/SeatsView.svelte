@@ -18,6 +18,7 @@
   // part of a deploy runs at once, so a toggle never waits on a second button somewhere else (C11-4: only the seat commands, not every
   // client's MCP configuration).
   import { createEventDispatcher, onMount } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { adapterNotice } from "../adapterNotice";
   import { brainNote, canConnect, selectedValue } from "../seatBrainChoice";
   import { brainCheckError } from "../seatErrors";
@@ -91,6 +92,18 @@
       actionError = `${brain.label}: ${String(error)}`;
     }
   }
+
+  /** A login started from here that ended in failure is said on the page, and the Connect button comes back. */
+  onMount(() => {
+    const stop = listen<{ brain: string; why: string }>("jawata://brain-login-failed", ({ payload }) => {
+      connecting = { ...connecting, [payload.brain]: false };
+      const label = brains.find((b) => b.id === payload.brain)?.label ?? payload.brain;
+      actionError = `${label}: its login failed. ${payload.why}`;
+    });
+    return () => {
+      void stop.then((off) => off()).catch(() => {});
+    };
+  });
 
   async function checkAgain(brain: BrainStatus) {
     connecting = { ...connecting, [brain.id]: false };

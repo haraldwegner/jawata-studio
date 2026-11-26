@@ -618,6 +618,13 @@ pub async fn engine_versions(app: tauri::AppHandle) -> Result<Vec<crate::manager
     .map_err(|e| format!("engine version check failed: {e}"))
 }
 
+/// What the page is told when a brain's login, started from it, ended in failure.
+#[derive(Clone, serde::Serialize)]
+struct BrainLoginFailed {
+    brain: String,
+    why: String,
+}
+
 /// Connects a brain that is not logged in: starts the login command the ENGINE names for it, which opens the browser. The studio does not
 /// pick the command itself (the roster is the engine's), and a brain the engine does not know is refused by name.
 #[tauri::command]
@@ -628,7 +635,10 @@ pub async fn brain_connect(app: tauri::AppHandle, brain: String) -> Result<(), S
         let Some(found) = status.into_iter().next() else {
             return Err(format!("the engine does not know a brain called {brain}"));
         };
-        crate::brains::connect(&found.login_command)
+        let (told, label) = (app.clone(), brain.clone());
+        crate::brains::connect(&found.login_command, move |why| {
+            let _ = tauri::Emitter::emit(&told, "jawata://brain-login-failed", BrainLoginFailed { brain: label, why });
+        })
     })
     .await
     .map_err(|e| format!("connect failed: {e}"))?
