@@ -256,6 +256,13 @@ mod tests {
         }
     }
 
+    /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
+    #[test]
+    fn main_starts_no_work_without_a_command() {
+        let main = embedded().into_iter().find(|(n, _)| *n == "main.md").map(|(_, t)| t).unwrap_or_default();
+        assert!(main.contains("NO WORK STARTS WITHOUT A COMMAND (28h z83)"), "main does not carry the rule");
+    }
+
     /// Additions this slice made beyond the spec's eleven, said plainly and held to the same reading.
     #[test]
     fn the_additions_are_driven_too_and_are_not_the_contract() {
