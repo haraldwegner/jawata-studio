@@ -75,8 +75,8 @@ impl Event<'_> {
     }
 
     /// The transcript restated and written where the rules, and the stop gate's judge, can read it.
-    fn transcript(&self, still_running: bool) -> Option<PathBuf> {
-        let restated = log::restate(&self.source()?, self.subagent(), still_running);
+    fn transcript(&self, fully_idle: Option<bool>) -> Option<PathBuf> {
+        let restated = log::restate(&self.source()?, self.subagent(), fully_idle);
         let path = self.file("transcripts");
         std::fs::create_dir_all(path.parent()?).ok()?;
         let part = path.with_extension(format!("part{}", std::process::id()));
@@ -210,7 +210,7 @@ fn run_in(state: &Path, role: Role, config: &HookConfig, payload: &str, store: &
             let Some((tool, input)) = call_of(&event.raw).filter(|(tool, _)| asked_about(role, tool)) else {
                 return Outcome::Silent(SilenceReason::PassedThrough);
             };
-            let transcript = event.transcript(false);
+            let transcript = event.transcript(None);
             let outcome = run(event.payload(transcript.as_deref(), json!({ "tool_name": tool, "tool_input": input })));
             if role == Role::Guard {
                 outcome
@@ -223,14 +223,14 @@ fn run_in(state: &Path, role: Role, config: &HookConfig, payload: &str, store: &
                 return of_a_subagent();
             }
             prune(state);
-            let transcript = event.transcript(false);
+            let transcript = event.transcript(None);
             run(event.payload(transcript.as_deref(), json!({ "source": "startup" })))
         }
         Role::UserPrompt => {
             let mut bodies = event.take_held();
             let mut silent = Outcome::Silent(SilenceReason::PassedThrough);
             if !event.subagent() && event.new_message() {
-                let transcript = event.transcript(false);
+                let transcript = event.transcript(None);
                 let outcome = run(event.payload(transcript.as_deref(), json!({ "prompt": event.typed })));
                 match injected_body(&outcome) {
                     Some(body) => bodies.insert(0, body),
@@ -249,9 +249,9 @@ fn run_in(state: &Path, role: Role, config: &HookConfig, payload: &str, store: &
             }
             // old copies go at the end of a turn too, so they do not wait for a new conversation to be pruned
             prune(state);
-            let still_running = event.raw.get("fullyIdle").and_then(Value::as_bool) == Some(false);
+            let fully_idle = event.raw.get("fullyIdle").and_then(Value::as_bool);
             let again = event.raw.get("executionNum").and_then(Value::as_u64).unwrap_or(0) > 0;
-            let transcript = event.transcript(still_running);
+            let transcript = event.transcript(fully_idle);
             let outcome = run(event.payload(transcript.as_deref(), json!({ "stop_hook_active": again })));
             match (outcome, transcript) {
                 (Outcome::Emitted(rendered), Some(path)) => {

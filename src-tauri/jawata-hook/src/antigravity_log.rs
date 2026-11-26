@@ -14,7 +14,7 @@
 //!
 //! agy writes a call's record before the hook of the call runs, and its result after.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{json, Value};
 
@@ -67,9 +67,18 @@ fn started_subagent(content: &str) -> Option<&str> {
     after.split('"').next()
 }
 
-/// agy's records as the reader's. `subagent` marks every line as a subagent's own conversation; `still_running` is agy's word at a stop that
-/// something of the conversation has not finished, restated as a wake that is still to come.
-pub(crate) fn restate(source: &str, subagent: bool, still_running: bool) -> String {
+/// The ids of the subagents that have sent their message.
+fn reported(source: &str) -> HashSet<String> {
+    records(source)
+        .filter(|r| r["type"] == "SYSTEM_MESSAGE")
+        .filter_map(|r| Some(r["content"].as_str()?.split_once("sender=")?.1.split_whitespace().next()?.to_string()))
+        .collect()
+}
+
+/// agy's records as the reader's. `subagent` marks every line as a subagent's own conversation. `fully_idle` is agy's word, given at a stop
+/// only: `false` is restated as a wake that is still to come, and `true` ends the wait for a subagent that never sent its message.
+pub(crate) fn restate(source: &str, subagent: bool, fully_idle: Option<bool>) -> String {
+    let reported = reported(source);
     let mut out: Vec<Value> = Vec::new();
     // The calls awaiting their result, oldest first: (id, is it a subagent launch).
     let mut awaiting: VecDeque<(String, bool)> = VecDeque::new();
@@ -86,6 +95,8 @@ pub(crate) fn restate(source: &str, subagent: bool, still_running: bool) -> Stri
                 out.push(user("human", json!(words)));
             }
             "PLANNER_RESPONSE" => {
+                // agy records a response's results before the next one: a call left without a result must not take a later call's.
+                awaiting.clear();
                 let mut blocks = Vec::new();
                 if !content.is_empty() {
                     blocks.push(json!({ "type": "text", "text": content }));
@@ -120,7 +131,9 @@ pub(crate) fn restate(source: &str, subagent: bool, still_running: bool) -> Stri
                 if let Some(started) = started_subagent(content).filter(|_| launch) {
                     subagents.insert(started.to_string(), id.clone());
                     // The reader knows a launch as running by the sentence Claude Code answers one with; agy's own text would end the wait.
-                    said = format!("Async agent launched successfully. agentId: {started}\n{content}");
+                    if fully_idle != Some(true) || reported.contains(started) {
+                        said = format!("Async agent launched successfully. agentId: {started}\n{content}");
+                    }
                 }
                 let result = json!([{ "type": "tool_result", "tool_use_id": id, "content": said, "is_error": record["status"] == "ERROR" }]);
                 out.push(user("tool", result));
@@ -128,8 +141,10 @@ pub(crate) fn restate(source: &str, subagent: bool, still_running: bool) -> Stri
             _ => {}
         }
     }
-    if still_running {
-        out.push(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": STILL_RUNNING, "name": "ScheduleWakeup", "input": {} }] } }));
+    if fully_idle == Some(false) {
+        // Marked as the adapter's own: it arms the wait and is no call of the agent's.
+        let wake = json!({ "type": "tool_use", "id": STILL_RUNNING, "name": "ScheduleWakeup", "input": {}, crate::stop::ADDED_BY_AN_ADAPTER: true });
+        out.push(json!({ "type": "assistant", "message": { "content": [wake] } }));
     }
     out.into_iter()
         .map(|mut line| {
@@ -175,7 +190,7 @@ mod tests {
         ]);
         assert_eq!(Some(0), last_typed_step(&source));
 
-        let turn = read_turn(&restate(&source, false, false)).expect("a turn");
+        let turn = read_turn(&restate(&source, false, None)).expect("a turn");
 
         assert!(turn.human_window && turn.changed_code && turn.gate_ran);
         assert_eq!("Done.", turn.final_text);
@@ -185,7 +200,48 @@ mod tests {
         let failed: Vec<bool> = turn.capture.tools.iter().map(|t| t.failed).collect();
         assert_eq!(vec![false, true], failed);
         assert!(!turn.armed_anything());
-        assert!(read_turn(&restate(&source, false, true)).unwrap().armed_anything(), "what agy says is still running is a wake to come");
+        assert!(read_turn(&restate(&source, false, Some(false))).unwrap().armed_anything(), "what agy says is still running is a wake to come");
+    }
+
+    /// Review 2026-11-26: the line the adapter writes to say "still running" is its own, not something the agent did.
+    #[test]
+    fn what_the_adapter_adds_to_say_something_still_runs_is_not_recorded_as_the_agents_call() {
+        let source = lines(&[typed("go"), json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "waiting" })]);
+
+        let turn = read_turn(&restate(&source, false, Some(false))).unwrap();
+
+        assert!(turn.armed_anything(), "the wake agy reports is still to come");
+        assert!(turn.capture.tools.is_empty(), "recorded as a call of the agent's: {:?}", turn.capture.tools.iter().map(|t| &t.name).collect::<Vec<_>>());
+    }
+
+    /// Review 2026-11-26: agy's own word that nothing runs ends the wait for a subagent that never sent its message.
+    #[test]
+    fn a_subagent_that_never_reports_is_not_waited_for_once_agy_says_nothing_runs() {
+        let source = lines(&[
+            typed("go"),
+            json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [{ "name": "invoke_subagent", "args": { "TypeName": "x", "Prompt": "x" } }] }),
+            json!({ "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "{ \"conversationId\": \"sub-1\" }" }),
+        ]);
+
+        assert!(read_turn(&restate(&source, false, None)).unwrap().armed_anything(), "CONTROL: mid-turn it is still waited for");
+        assert!(!read_turn(&restate(&source, false, Some(true))).unwrap().armed_anything(), "waited for although agy says nothing runs");
+    }
+
+    /// Review 2026-11-26: a call agy wrote no result for must not shift every later result onto the call before it.
+    #[test]
+    fn a_call_without_a_result_does_not_shift_the_results_after_it() {
+        let source = lines(&[
+            typed("go"),
+            json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [
+                { "name": "read_file", "args": { "Path": "/w/a" } }, { "name": "read_file", "args": { "Path": "/w/b" } } ] }),
+            json!({ "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "a" }),
+            json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [{ "name": "read_file", "args": { "Path": "/w/c" } }] }),
+            json!({ "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "no such file" }),
+        ]);
+
+        let turn = read_turn(&restate(&source, false, None)).unwrap();
+
+        assert_eq!(vec![false, false, true], turn.capture.tools.iter().map(|t| t.failed).collect::<Vec<_>>(), "the failure sits on another call");
     }
 
     /// Review 2026-11-26: a launch's result is agy's own text, so the reader took the subagent for finished the moment it started.
@@ -196,15 +252,15 @@ mod tests {
             json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [{ "name": "invoke_subagent", "args": { "TypeName": "autocontinue", "Prompt": "x" } }] }),
             json!({ "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "{ \"conversationId\": \"sub-1\" }" }),
         ];
-        assert!(read_turn(&restate(&lines(&started), false, false)).unwrap().armed_anything(), "a running subagent was read as finished");
+        assert!(read_turn(&restate(&lines(&started), false, None)).unwrap().armed_anything(), "a running subagent was read as finished");
 
         let mut ended = started.to_vec();
         ended.push(json!({ "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "x\n<SYSTEM_MESSAGE>\n[Message] timestamp=x sender=sub-1 content=VERDICT: RESERVED\n</SYSTEM_MESSAGE>" }));
-        assert!(!read_turn(&restate(&lines(&ended), false, false)).unwrap().armed_anything(), "CONTROL: its message ends the wait");
+        assert!(!read_turn(&restate(&lines(&ended), false, None)).unwrap().armed_anything(), "CONTROL: its message ends the wait");
 
         let mut refused = started.to_vec();
         refused[2] = json!({ "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "no such subagent" });
-        assert!(!read_turn(&restate(&lines(&refused), false, false)).unwrap().armed_anything(), "CONTROL: a launch that started nothing is waited for by nobody");
+        assert!(!read_turn(&restate(&lines(&refused), false, None)).unwrap().armed_anything(), "CONTROL: a launch that started nothing is waited for by nobody");
     }
 
     #[test]
@@ -216,7 +272,7 @@ mod tests {
             say("Stop hook blocked termination: RULE B: carry on"),
             say("[Message] timestamp=x sender=nobody-we-started content=VERDICT: RESERVED"),
         ]);
-        let restated = restate(&source, false, false);
+        let restated = restate(&source, false, None);
         assert!(!restated.contains("Reminder") && !restated.contains("nobody-we-started"), "{restated}");
         assert!(restated.contains("Stop hook feedback: RULE B"), "{restated}");
         let turn = read_turn(&restated).unwrap();

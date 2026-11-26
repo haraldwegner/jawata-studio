@@ -345,6 +345,20 @@ fn the_stop_gate_holds_a_granted_turn_and_names_the_transcript_it_can_be_judged_
     assert!(read.contains("I will do the next part later."), "the judge reads this file: {read}");
 }
 
+/// Review 2026-11-26: agy's count of how often it was sent back is what releases a gate that would otherwise send it back for ever.
+#[test]
+fn a_second_stop_of_the_same_turn_is_not_sent_back_again() {
+    let machine = Machine::new("stop-again");
+    granted(&machine, "c-a");
+    machine.transcript("c-a", &[typed("/autocontinue"), says(&"x".repeat(20_000))]);
+    let stop = |execution: u32| {
+        machine.event("stop", "Stop", "c-a", "go", json!({ "executionNum": execution, "fullyIdle": false, "terminationReason": "NO_TOOL_CALL" }))
+    };
+
+    assert!(stop(0).contains("continue"), "CONTROL: the first stop is sent back");
+    assert!(!stop(1).contains("continue"), "sent back again: {}", stop(1));
+}
+
 #[test]
 fn the_conversation_copy_is_the_persons_alone_and_old_copies_go_when_a_turn_ends() {
     let machine = Machine::new("stop-copies");

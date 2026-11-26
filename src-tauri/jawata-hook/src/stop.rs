@@ -2126,7 +2126,8 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                                 .unwrap_or_default()
                                 .to_string();
                             let input = b.get("input");
-                            if !is_sidechain(&v) {
+                            let the_agents = b.get(ADDED_BY_AN_ADAPTER).is_none();
+                            if the_agents && !is_sidechain(&v) {
                                 turn.capture.tools.push(CapturedTool {
                                     id: b.get("id").and_then(|i| i.as_str()).map(str::to_string),
                                     name: name.clone(),
@@ -2252,7 +2253,7 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                             // wedged session go, so a session stuck in the
                             // judge loop could never be released — the rule
                             // arguing itself into a corner it built.
-                            if !launch.is_communicator() && !launch.is_autocontinue_judge() {
+                            if the_agents && !launch.is_communicator() && !launch.is_autocontinue_judge() {
                                 turn.worked_since_push = true;
                                 // WORK CLOSES THE INSTRUCTION — the one bit the
                                 // gate keeps past a push; see `Turn::instruction_open`.
@@ -2539,6 +2540,9 @@ fn pending_carry(turn: &Turn) -> Vec<ToolUse> {
         .cloned()
         .collect()
 }
+
+/// A block with this key was written by a client's adapter to say something about the turn: it is not a call the agent made.
+pub(crate) const ADDED_BY_AN_ADAPTER: &str = "addedByAnAdapter";
 
 /// A `user` entry carrying a tool RESULT is the harness echoing our own tool
 /// call back, not the human speaking. Treating it as a human message would
