@@ -176,34 +176,26 @@ pub fn connect(login_command: &str, failed: impl FnOnce(String) + Send + 'static
         return Err("the engine named no login command for this brain".to_string());
     };
     let mut command = std::process::Command::new(program);
-    command.args(words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    // The error output goes to a file and not to a pipe: a login must outlive the studio and print anything without being broken off.
+    let (errors, errors_path) = login_output_file()?;
+    let for_child = errors.try_clone().map_err(|error| format!("cannot hand `{login_command}` its error output: {error}"))?;
+    command.args(words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(for_child);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command.spawn().map_err(|error| format!("`{login_command}` could not be started: {error}"))?;
-    // The error lines are read as they come, on their own: the browser a login opens may keep the pipe open long after the login ended.
-    let last = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<String>::new()));
-    let (read_all, all_read) = std::sync::mpsc::channel::<()>();
-    if let Some(errors) = child.stderr.take() {
-        let last = last.clone();
-        std::thread::spawn(move || {
-            for line in std::io::BufRead::lines(std::io::BufReader::new(errors)).map_while(Result::ok) {
-                let Ok(mut kept) = last.lock() else { break };
-                kept.push_back(line);
-                while kept.len() > LOGIN_LINES_KEPT {
-                    kept.pop_front();
-                }
-            }
-            let _ = read_all.send(());
-        });
-    }
+    let spawned = command.spawn();
+    // Unix lets the name go at once, so nothing is left behind however the studio ends; elsewhere it is removed after the login.
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&errors_path);
+    let mut child = spawned.map_err(|error| format!("`{login_command}` could not be started: {error}"))?;
     let named = login_command.to_string();
     std::thread::spawn(move || {
         let ended = child.wait();
-        let _ = all_read.recv_timeout(std::time::Duration::from_millis(500));
-        let said = last.lock().map(|kept| kept.iter().cloned().collect::<Vec<_>>().join(" | ")).unwrap_or_default();
+        let said = last_lines(errors);
+        #[cfg(not(unix))]
+        let _ = std::fs::remove_file(&errors_path);
         match ended {
             Ok(status) if status.success() => {}
             Ok(status) => failed(format!("`{named}` ended with {status}{}{said}", if said.is_empty() { "" } else { ": " })),
@@ -211,6 +203,35 @@ pub fn connect(login_command: &str, failed: impl FnOnce(String) + Send + 'static
         }
     });
     Ok(())
+}
+
+/// A new file for one login's error output, readable by this user only.
+fn login_output_file() -> Result<(std::fs::File, std::path::PathBuf), String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "jawata-login-{}-{nanos}-{}.log",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&path).map_err(|error| format!("cannot keep a login's error output at {}: {error}", path.display()))?;
+    Ok((file, path))
+}
+
+/// The last lines of what a login wrote, whatever bytes it wrote them in.
+fn last_lines(mut errors: std::fs::File) -> String {
+    use std::io::{Read, Seek};
+    let mut bytes = Vec::new();
+    let size = errors.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = errors.seek(std::io::SeekFrom::Start(size.saturating_sub(8192)));
+    let _ = errors.read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(LOGIN_LINES_KEPT)..].join(" | ")
 }
 
 /// How many of a failed login's last error lines are shown.
@@ -272,7 +293,8 @@ mod tests {
         let wait = std::time::Duration::from_secs(10);
         let (told, heard) = std::sync::mpsc::channel();
         let sender = told.clone();
-        let fails = script("fails", "for i in 1 2 3 4 5 6 7 8; do echo line$i >&2; done; exit 3");
+        // a line that is not UTF-8 among them: it must not break the login off or hide what follows
+        let fails = script("fails", "printf '\\377\\376 bad bytes\\n' >&2; for i in 1 2 3 4 5 6 7 8; do echo line$i >&2; done; exit 3");
 
         connect(&fails, move |why| sender.send(why).unwrap()).unwrap();
 

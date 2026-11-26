@@ -6834,7 +6834,12 @@ fn write_managed_rule_block(
     fs::create_dir_all(parent)
         .map_err(|error| format!("failed to create parent {}: {error}", parent.display()))?;
 
-    let existing = fs::read_to_string(&path_buf).unwrap_or_default();
+    // Only a file that is not there yet is empty. One that cannot be read as text is the person's, and writing over it would lose it.
+    let existing = match fs::read_to_string(&path_buf) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{} could not be read as text ({error}), so it was left as it is", path_buf.display())),
+    };
     let start_marker = managed_rule_block
         .lines()
         .next()
@@ -11482,11 +11487,44 @@ fn retire_grok_entry(home: &Path, studio_config_dir: &Path, backup_before_write:
         return Ok(false);
     }
     let config = home.join(".grok").join("config.toml");
-    let removed = remove_managed_toml_block(&display_path(&config), "mcp_servers", backup_before_write)?;
+    let removed = remove_our_grok_entries(&config, backup_before_write)?;
     fs::create_dir_all(studio_config_dir)
         .and_then(|()| fs::write(&done, "The entry jawata studio once wrote into Grok's config was taken back.\n"))
         .map_err(|e| format!("cannot write {}: {e}", done.display()))?;
     Ok(removed)
+}
+
+/// Removes from Grok's `mcp_servers` only what a deploy of ours wrote: a name of ours whose address is an engine on this machine. The
+/// person did not deploy to Grok today, so an entry of their own under such a name, pointing elsewhere or at a program, stays.
+fn remove_our_grok_entries(config: &Path, backup_before_write: bool) -> Result<bool, String> {
+    if !config.exists() {
+        return Ok(false);
+    }
+    let existing = fs::read_to_string(config).map_err(|e| format!("failed to read {}: {e}", config.display()))?;
+    let mut doc: toml_edit::DocumentMut = existing.parse().map_err(|e| format!("failed parsing {} as TOML: {e}", config.display()))?;
+    let Some(servers) = doc.get_mut("mcp_servers").and_then(|item| item.as_table_mut()) else {
+        return Ok(false);
+    };
+    let local = |url: &str| url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
+    let ours: Vec<String> = servers
+        .iter()
+        .filter(|(key, entry)| is_managed_mcp_key(key) && entry.get("url").and_then(|url| url.as_str()).is_some_and(local))
+        .map(|(key, _)| key.to_string())
+        .collect();
+    if ours.is_empty() {
+        return Ok(false);
+    }
+    for key in &ours {
+        servers.remove(key);
+    }
+    if servers.is_empty() {
+        doc.remove("mcp_servers");
+    }
+    if backup_before_write {
+        crate::backups::backup_before_write(config).map_err(|e| format!("failed creating centralized backup: {e}"))?;
+    }
+    fs::write(config, doc.to_string()).map_err(|e| format!("failed writing {}: {e}", config.display()))?;
+    Ok(true)
 }
 
 /// Why a workspace whose projects are in `member_phases` cannot be deleted from, or `None` when it
@@ -15929,13 +15967,14 @@ judge was never told to give"
         let studio = home.join("studio");
         let config = home.join(".grok").join("config.toml");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-        let given = "[mcp_servers.jawata-ws-a]\nurl = \"u\"\n\n[mcp_servers.mine]\nurl = \"m\"\n";
+        let given = "[mcp_servers.jawata-ws-a]\nurl = \"http://127.0.0.1:8800/mcp\"\n\n[mcp_servers.jawata-mine]\nurl = \"https://example.test/mcp\"\n\n[mcp_servers.mine]\nurl = \"m\"\n";
         std::fs::write(&config, given).unwrap();
 
         assert!(retire_grok_entry(&home, &studio, false).unwrap());
 
         let left = std::fs::read_to_string(&config).unwrap();
         assert!(!left.contains("jawata-ws-a") && left.contains("[mcp_servers.mine]"), "{left}");
+        assert!(left.contains("[mcp_servers.jawata-mine]"), "the person's own entry under a name like ours, pointing elsewhere: {left}");
         // once: what is there afterwards is the person's, whatever it is called
         std::fs::write(&config, given).unwrap();
         assert!(!retire_grok_entry(&home, &studio, false).unwrap());
@@ -15950,7 +15989,7 @@ judge was never told to give"
         let settings = service.config_store.get_settings();
         let grok = test_home().join(".grok").join("config.toml");
         std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
-        std::fs::write(&grok, "[mcp_servers.jawata-ws-a]\nurl = \"u\"\n").unwrap();
+        std::fs::write(&grok, "[mcp_servers.jawata-ws-a]\nurl = \"http://127.0.0.1:8800/mcp\"\n").unwrap();
         TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(source.clone()));
 
         let result = service.deploy_to_client(
@@ -15966,6 +16005,20 @@ judge was never told to give"
 
         assert!(result.changed_sections.iter().any(|s| s == "retiredGrokEntry"), "{result:?}");
         assert!(!std::fs::read_to_string(&grok).unwrap().contains("jawata-ws-a"));
+    }
+
+    /// Review 2026-11-26: a rules file that is not UTF-8 was read as empty and replaced by the managed block.
+    #[test]
+    fn a_rules_file_that_cannot_be_read_as_text_is_left_as_it_is() {
+        let dir = unique_tempdir("rules-not-utf8");
+        let file = dir.join("AGENTS.md");
+        let theirs: &[u8] = &[0xff, 0xfe, b'm', 0, b'i', 0, b'n', 0, b'e', 0];
+        std::fs::write(&file, theirs).unwrap();
+
+        let refused = write_managed_rule_block(file.to_str().unwrap(), "<!-- a:start -->\nx\n<!-- a:end -->", false, false);
+
+        assert!(refused.unwrap_err().contains("left as it is"));
+        assert_eq!(theirs, std::fs::read(&file).unwrap().as_slice());
     }
 
     #[test]

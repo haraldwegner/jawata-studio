@@ -80,7 +80,12 @@ impl Event<'_> {
         let path = self.file("transcripts");
         std::fs::create_dir_all(path.parent()?).ok()?;
         let part = path.with_extension(format!("part{}", std::process::id()));
-        std::fs::write(&part, restated).ok()?;
+        // The person's conversation, tool answers included: readable by this user only.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&part).ok()?.write_all(restated.as_bytes()).ok()?;
         std::fs::rename(&part, &path).ok()?;
         Some(path)
     }
@@ -242,6 +247,8 @@ fn run_in(state: &Path, role: Role, config: &HookConfig, payload: &str, store: &
             if event.subagent() {
                 return of_a_subagent();
             }
+            // old copies go at the end of a turn too, so they do not wait for a new conversation to be pruned
+            prune(state);
             let still_running = event.raw.get("fullyIdle").and_then(Value::as_bool) == Some(false);
             let again = event.raw.get("executionNum").and_then(Value::as_u64).unwrap_or(0) > 0;
             let transcript = event.transcript(still_running);

@@ -116,10 +116,13 @@ pub(crate) fn restate(source: &str, subagent: bool, still_running: bool) -> Stri
             }
             _ if record["source"] == "MODEL" => {
                 let Some((id, launch)) = awaiting.pop_front() else { continue };
+                let mut said = content.to_string();
                 if let Some(started) = started_subagent(content).filter(|_| launch) {
                     subagents.insert(started.to_string(), id.clone());
+                    // The reader knows a launch as running by the sentence Claude Code answers one with; agy's own text would end the wait.
+                    said = format!("Async agent launched successfully. agentId: {started}\n{content}");
                 }
-                let result = json!([{ "type": "tool_result", "tool_use_id": id, "content": content, "is_error": record["status"] == "ERROR" }]);
+                let result = json!([{ "type": "tool_result", "tool_use_id": id, "content": said, "is_error": record["status"] == "ERROR" }]);
                 out.push(user("tool", result));
             }
             _ => {}
@@ -183,6 +186,25 @@ mod tests {
         assert_eq!(vec![false, true], failed);
         assert!(!turn.armed_anything());
         assert!(read_turn(&restate(&source, false, true)).unwrap().armed_anything(), "what agy says is still running is a wake to come");
+    }
+
+    /// Review 2026-11-26: a launch's result is agy's own text, so the reader took the subagent for finished the moment it started.
+    #[test]
+    fn a_subagent_agy_started_is_waited_for_until_its_message_comes() {
+        let started = [
+            typed("go"),
+            json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [{ "name": "invoke_subagent", "args": { "TypeName": "autocontinue", "Prompt": "x" } }] }),
+            json!({ "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "{ \"conversationId\": \"sub-1\" }" }),
+        ];
+        assert!(read_turn(&restate(&lines(&started), false, false)).unwrap().armed_anything(), "a running subagent was read as finished");
+
+        let mut ended = started.to_vec();
+        ended.push(json!({ "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "x\n<SYSTEM_MESSAGE>\n[Message] timestamp=x sender=sub-1 content=VERDICT: RESERVED\n</SYSTEM_MESSAGE>" }));
+        assert!(!read_turn(&restate(&lines(&ended), false, false)).unwrap().armed_anything(), "CONTROL: its message ends the wait");
+
+        let mut refused = started.to_vec();
+        refused[2] = json!({ "source": "MODEL", "type": "GENERIC", "status": "ERROR", "content": "no such subagent" });
+        assert!(!read_turn(&restate(&lines(&refused), false, false)).unwrap().armed_anything(), "CONTROL: a launch that started nothing is waited for by nobody");
     }
 
     #[test]
