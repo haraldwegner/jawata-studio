@@ -13,7 +13,7 @@
   import { projectPathKey } from "../api/tauri";
   import ContextMenu from "./ContextMenu.svelte";
   import { deployStatusLines } from "../deployStatus";
-  import { unreadableTitle } from "../unreadableTitle";
+  import { rowUnreadableTitle, unreadableTitle } from "../unreadableTitle";
 
   interface ContextMenuItem {
     label: string;
@@ -918,7 +918,11 @@
             {/if}
               {#each workspace.projects as project (project.id)}
                 {@const status = runtimeStatuses[project.id]}
-                {@const unreadableProject = projectUnhealthy[projectPathKey(project.projectPath)]}
+                {@const unreadableRow = rowUnreadableTitle(projectUnhealthy[projectPathKey(project.projectPath)], {
+                  unreadable: workspace.unreadable,
+                  anyRowReported: workspace.projects.some((p) => projectUnhealthy[projectPathKey(p.projectPath)]),
+                  warning: workspaceWarnings[workspace.name]
+                })}
                 <article
                   class:selected={project.id === selectedProjectId}
                   class:selected-row={selectedProjectIds.has(project.id)}
@@ -974,7 +978,7 @@
                           <span class={`status-lamp ${status?.phase ?? "stopped"}`}></span>
                           {status?.phase ?? "stopped"}
                         </span>
-                        {#if unreadableProject}
+                        {#if unreadableRow}
                           <!-- jawata-studio#37. BESIDE the phase, never instead of it —
                                the same choice studio#24 made one level up, for the same
                                reason: the service really is running AND this project
@@ -982,7 +986,7 @@
                                The tooltip carries the resident's own words. -->
                           <span
                             class="badge failed"
-                            title={`${unreadableProject.problem ?? "This project cannot be read."}${unreadableProject.remedy ? "\n\n" + unreadableProject.remedy : ""}`}
+                            title={unreadableRow}
                           >
                             <span class="status-lamp failed"></span>
                             cannot be read
