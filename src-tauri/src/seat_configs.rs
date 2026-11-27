@@ -5,7 +5,7 @@
 #[cfg(test)]
 use crate::testdir::TestDir;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -74,35 +74,51 @@ pub fn save_as(seats_dir: &Path, name: &str, rows: &[SeatRow]) -> Result<(), Str
     stored.save(seats_dir)
 }
 
-/// Stores the named configuration's choices: `store` writes one role's agent program and model to the engine. A role the engine refuses
-/// keeps its choice and is named in the error, and the configuration is then not marked as the current one.
+/// One role's agent program and model as the engine stores them: (role, program, model).
+pub type EngineChoice = (String, String, Option<String>);
+
+/// Stores the named configuration's choices in one engine call, so a hire started meanwhile reads either the old set or the new one.
+/// `current` is what the engine holds now: a role the configuration never knew keeps it, and a role the configuration holds with no agent
+/// loses its choice. `replace` answers the roles the engine refused, as (role, reason); a refused role keeps its choice and is named in the
+/// error, and the configuration is then not marked as the current one. A replace that fails changes nothing.
 pub fn apply(
     seats_dir: &Path,
     name: &str,
-    store: &mut dyn FnMut(&str, &str, Option<&str>) -> Result<(), String>,
+    current: &HashMap<String, (String, Option<String>)>,
+    replace: &mut dyn FnMut(&[EngineChoice]) -> Result<Vec<(String, String)>, String>,
 ) -> Result<(), String> {
     let mut stored = Configurations::load(seats_dir)?;
     let Some(roles) = stored.configurations.get(name).cloned() else {
         return Err(format!("no configuration named '{name}'"));
     };
     let mut settings = SeatSettings::load(seats_dir)?;
-    let mut refused = Vec::new();
+    let mut choices: Vec<EngineChoice> = roles
+        .iter()
+        .filter_map(|(seat, choice)| choice.brain.clone().map(|brain| (seat.clone(), brain, choice.model.clone())))
+        .chain(
+            current
+                .iter()
+                .filter(|(seat, _)| !roles.contains_key(*seat))
+                .map(|(seat, (brain, model))| (seat.clone(), brain.clone(), model.clone())),
+        )
+        .collect();
+    choices.sort();
+    let refused = replace(&choices)?;
     for (seat, choice) in &roles {
-        if let Some(brain) = &choice.brain {
-            match store(seat, brain, choice.model.as_deref()) {
-                Ok(()) => settings.set_brain(seat, brain.clone(), choice.model.clone()),
-                Err(error) => {
-                    refused.push(format!("{seat}: {error}"));
-                    continue;
-                }
-            }
+        if refused.iter().any(|(name, _)| name == seat) {
+            continue;
+        }
+        match &choice.brain {
+            Some(brain) => settings.set_brain(seat, brain.clone(), choice.model.clone()),
+            None => settings.clear_brain(seat),
         }
         settings.set_limit(seat, choice.limit.clone().filter(|limit| limit != DEFAULT_LIMIT));
     }
     settings.save(seats_dir)?;
     crate::conductor::materialize_seats(seats_dir)?;
     if !refused.is_empty() {
-        return Err(format!("these roles kept their choice: {}", refused.join("; ")));
+        let named: Vec<String> = refused.iter().map(|(seat, reason)| format!("{seat}: {reason}")).collect();
+        return Err(format!("these roles kept their choice: {}", named.join("; ")));
     }
     stored.current = Some(name.to_string());
     stored.save(seats_dir)
@@ -157,14 +173,16 @@ mod tests {
         change_seat(&dir, "developer", SeatChange::Limit { value: "768k".into() }).unwrap();
         save_as(&dir, "weekend", &rows(&dir, &[("developer", "cursor", Some("grok"))])).unwrap();
 
+        let mut calls = 0;
         let mut stored = Vec::new();
-        apply(&dir, "week", &mut |seat, brain, model| {
-            stored.push((seat.to_string(), brain.to_string(), model.map(str::to_string)));
-            Ok(())
+        apply(&dir, "week", &HashMap::new(), &mut |choices| {
+            calls += 1;
+            stored = choices.to_vec();
+            Ok(Vec::new())
         })
         .unwrap();
 
-        stored.sort();
+        assert_eq!(calls, 1, "a hire started during the pick would read a mix");
         assert_eq!(
             stored,
             vec![
@@ -197,20 +215,58 @@ mod tests {
         save_as(&dir, "week", &rows(&dir, &week)).unwrap();
         save_as(&dir, "other", &rows(&dir, &[])).unwrap();
 
-        let error = apply(&dir, "week", &mut |seat, _, _| {
-            if seat == "pm" { Err("no model called gone".to_string()) } else { Ok(()) }
-        })
-        .unwrap_err();
+        let error = apply(&dir, "week", &HashMap::new(), &mut |_| Ok(vec![("pm".to_string(), "no model called gone".to_string())]))
+            .unwrap_err();
 
         assert!(error.contains("pm: no model called gone"), "{error}");
         assert_eq!(shown_state(&dir, &rows(&dir, &week)).unwrap().1.as_deref(), Some("other"));
     }
 
     #[test]
+    fn a_role_with_no_choice_in_the_configuration_loses_its_own_and_a_role_it_never_knew_keeps_it() {
+        let dir = seats("replaced");
+        change_seat(&dir, "pm", SeatChange::Brain { brain: "cursor".into(), model: None }).unwrap();
+        save_as(&dir, "week", &rows(&dir, &[("developer", "claude-code", Some("haiku"))])).unwrap();
+        let current = HashMap::from([
+            ("pm".to_string(), ("cursor".to_string(), None)),
+            ("newer-role".to_string(), ("claude-code".to_string(), Some("opus".to_string()))),
+        ]);
+
+        let mut stored = Vec::new();
+        apply(&dir, "week", &current, &mut |choices| {
+            stored = choices.to_vec();
+            Ok(Vec::new())
+        })
+        .unwrap();
+
+        assert_eq!(
+            stored,
+            vec![
+                ("developer".to_string(), "claude-code".to_string(), Some("haiku".to_string())),
+                ("newer-role".to_string(), "claude-code".to_string(), Some("opus".to_string())),
+            ]
+        );
+        assert_eq!(SeatSettings::load(&dir).unwrap().brain("pm"), None, "the studio still records the dropped choice");
+    }
+
+    #[test]
+    fn a_replace_the_engine_did_not_answer_changes_nothing() {
+        let dir = seats("unanswered");
+        change_seat(&dir, "developer", SeatChange::Limit { value: "256k".into() }).unwrap();
+        save_as(&dir, "week", &rows(&dir, &[("developer", "claude-code", Some("haiku"))])).unwrap();
+        change_seat(&dir, "developer", SeatChange::Limit { value: "768k".into() }).unwrap();
+
+        let error = apply(&dir, "week", &HashMap::new(), &mut |_| Err("no jawata engine is running".to_string())).unwrap_err();
+
+        assert!(error.contains("no jawata engine"), "{error}");
+        assert_eq!(SeatSettings::load(&dir).unwrap().limit("developer"), Some("768k"));
+    }
+
+    #[test]
     fn a_configuration_needs_a_name_and_picking_an_unknown_one_is_refused() {
         let dir = seats("names");
         assert!(save_as(&dir, "  ", &rows(&dir, &[])).unwrap_err().contains("name"));
-        assert!(apply(&dir, "nobody", &mut |_, _, _| Ok(())).unwrap_err().contains("nobody"));
+        assert!(apply(&dir, "nobody", &HashMap::new(), &mut |_| Ok(Vec::new())).unwrap_err().contains("nobody"));
     }
 
     #[test]

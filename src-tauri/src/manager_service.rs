@@ -1269,6 +1269,8 @@ impl ManagerService {
                         Some((brain, model)) => {
                             seat.brain.clone_from(brain);
                             seat.model.clone_from(model);
+                            // Reset drops the engine's choice, so a role that has one has something to reset (28h z183).
+                            seat.customised = true;
                         }
                         None => {
                             seat.brain.clear();
@@ -1321,7 +1323,13 @@ impl ManagerService {
         if let crate::seat_settings::SeatChange::Brain { brain, model } = &change {
             engine_store_seat_choice(&self.knowledge_servers(), seat, brain, model.as_deref())?;
         }
+        let reset = matches!(change, crate::seat_settings::SeatChange::Reset);
         crate::seat_settings::change_seat(&self.seats_dir(), seat, change)?;
+        if reset {
+            // The agent and model are the engine's to hold (28h z173). The studio's own settings are reset already.
+            engine_remove_seat_choice(&self.knowledge_servers(), seat)
+                .map_err(|error| format!("the agent and model stay, the engine did not drop them: {error}"))?;
+        }
         Ok(self.seats_view())
     }
 
@@ -1333,12 +1341,11 @@ impl ManagerService {
         Ok(self.seats_view())
     }
 
-    /// Stores a saved configuration's choices, each as choosing it one by one does.
+    /// Stores a saved configuration's choices, all in one engine call.
     pub fn seat_config_apply(&self, name: &str) -> Result<crate::seat_settings::SeatsView, String> {
         let servers = self.knowledge_servers();
-        crate::seat_configs::apply(&self.seats_dir(), name, &mut |seat, brain, model| {
-            engine_store_seat_choice(&servers, seat, brain, model).map(|_| ())
-        })?;
+        let current = engine_seat_choices(&servers)?;
+        crate::seat_configs::apply(&self.seats_dir(), name, &current, &mut |choices| engine_replace_seat_choices(&servers, choices))?;
         Ok(self.seats_view())
     }
 
@@ -8474,6 +8481,25 @@ fn engine_store_seat_choice(
     ask_engine_brains(servers, arguments, 20)
 }
 
+/// Replaces every stored choice in one engine call (28h D58 (d)); the answer is the roles the engine refused, as (role, reason).
+fn engine_replace_seat_choices(
+    servers: &[ManagedDeployServer],
+    choices: &[crate::seat_configs::EngineChoice],
+) -> Result<Vec<(String, String)>, String> {
+    let rows: Vec<serde_json::Value> = choices
+        .iter()
+        .map(|(seat, brain, model)| serde_json::json!({ "seat": seat, "brain": brain, "model": model.as_deref().unwrap_or("") }))
+        .collect();
+    let data = ask_engine_brains(servers, serde_json::json!({ "action": "replace", "choices": rows }), 20)?;
+    let text = |row: &serde_json::Value, key: &str| row.get(key).and_then(|value| value.as_str()).unwrap_or("").to_string();
+    Ok(data.get("refused").and_then(|value| value.as_array()).into_iter().flatten().map(|row| (text(row, "seat"), text(row, "reason"))).collect())
+}
+
+/// Drops one seat's stored choice through the engine (28h z173).
+fn engine_remove_seat_choice(servers: &[ManagedDeployServer], seat: &str) -> Result<(), String> {
+    ask_engine_brains(servers, serde_json::json!({ "action": "remove", "seat": seat }), 20).map(|_| ())
+}
+
 fn ask_engine_brains(servers: &[ManagedDeployServer], arguments: serde_json::Value, timeout_secs: u64) -> Result<serde_json::Value, String> {
     let mut last = "no jawata engine is running to ask; start the jawata studio's engine, then open this page again".to_string();
     for server in servers.iter().filter(|s| !s.url.is_empty() && !s.token.is_empty()) {
@@ -14360,6 +14386,62 @@ judge was never told to give"
         assert_eq!(view.configurations, ["week"]);
         assert_eq!(view.current.as_deref(), Some("week"));
         assert!(!view.changed, "blank choices are not a change");
+    }
+
+    /// 28h z173: Reset drops the engine's stored choice too, and a Reset the engine did not take says so.
+    #[test]
+    fn a_reset_the_engine_did_not_take_says_the_choice_stays() {
+        let dir = unique_tempdir("reset-silent-engine");
+        let service = service_over(&dir);
+        let seats = service.seats_dir();
+        crate::conductor::materialize_seats(&seats).unwrap();
+        crate::seat_settings::change_seat(&seats, "developer", crate::seat_settings::SeatChange::Limit { value: "256k".into() }).unwrap();
+
+        let error = service.seat_change("developer", crate::seat_settings::SeatChange::Reset).unwrap_err();
+
+        assert!(error.contains("agent and model stay"), "{error}");
+        assert_eq!(crate::seat_settings::SeatSettings::load(&seats).unwrap().limit("developer"), None, "the studio's own settings are reset");
+    }
+
+    /// 28h D58 (d), z173: the studio asks the engine once for a whole set, and once to drop one, and reads what was refused.
+    #[test]
+    fn the_engine_is_asked_to_replace_the_set_and_to_remove_one_choice() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let answers = [
+                r#"{"success":true,"data":{"refused":[{"seat":"pm","reason":"no model called gone"}]}}"#,
+                r#"{"success":true,"data":{"removed":true}}"#,
+            ];
+            answers.map(|answer| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":answer}]}}).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                req
+            })
+        });
+        let servers = [seed_server(&format!("http://{addr}/mcp"), "sekret")];
+
+        let refused = engine_replace_seat_choices(
+            &servers,
+            &[("developer".into(), "claude-code".into(), Some("haiku".into())), ("pm".into(), "cursor".into(), None)],
+        )
+        .unwrap();
+        engine_remove_seat_choice(&servers, "developer").unwrap();
+        let [replace, remove] = handle.join().unwrap();
+
+        assert_eq!(refused, [("pm".to_string(), "no model called gone".to_string())]);
+        assert!(replace.contains(r#""action":"replace""#) && replace.contains(r#""seat":"developer""#) && replace.contains(r#""seat":"pm""#), "{replace}");
+        assert!(remove.contains(r#""action":"remove""#) && remove.contains(r#""seat":"developer""#), "{remove}");
     }
 
     /// 28h D58 (a): the one server finds the engines in the routes file, which follows the workspaces without any deploy.

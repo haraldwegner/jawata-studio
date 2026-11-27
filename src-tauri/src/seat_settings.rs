@@ -172,6 +172,14 @@ impl SeatSettings {
         entry.model = model;
     }
 
+    /// Take the chosen brain and model back, leaving the seat's other settings alone.
+    pub fn clear_brain(&mut self, seat_name: &str) {
+        if let Some(entry) = self.seats.get_mut(seat_name) {
+            entry.brain = None;
+            entry.model = None;
+        }
+    }
+
     /// The replacement size chosen for a hired seat, or none for the default.
     pub fn limit(&self, seat_name: &str) -> Option<&str> {
         self.seats.get(seat_name)?.replace_at.as_deref()
