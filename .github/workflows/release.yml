@@ -78,6 +78,12 @@ jobs:
         working-directory: src-tauri
         run: cargo test -p jawata-hook --release
 
+      # 28h D58 (a): the one jawata server an agent session starts, on every target, for the same reason as the hook's.
+      - name: Test the forwarder crate
+        shell: bash
+        working-directory: src-tauri
+        run: cargo test -p jawata-forwarder --release
+
       # Sprint 28 outcome audit, F1: the STUDIO crate's suite — the carrier of
       # the deploy proofs (writer/binary convergence, user-hook preservation,
       # the hook-events.json contract assertions) — ran in NO workflow: the

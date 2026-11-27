@@ -46,7 +46,8 @@
       }
     },
     "externalBin": [
-      "binaries/jawata-hook"
+      "binaries/jawata-hook",
+      "binaries/jawata-forwarder"
     ]
   }
 }
