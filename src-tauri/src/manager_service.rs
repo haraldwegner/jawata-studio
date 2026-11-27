@@ -499,7 +499,7 @@ impl ManagerService {
             }
         }));
 
-        Self {
+        let service = Self {
             config_store,
             release_manager,
             runtime_manager,
@@ -518,6 +518,22 @@ impl ManagerService {
             engine_verbs_delay: None,
             seats_redeploy_pending,
             seats_redeploy_retry_after: Arc::new(Mutex::new(None)),
+        };
+        service.write_forwarder_routes();
+        service
+    }
+
+    /// 28h D58 (a): where each workspace's engine listens, for the one server an agent session starts. Written on every workspace change
+    /// and at a studio start, with no deploy needed.
+    fn write_forwarder_routes(&self) {
+        let workspaces: Vec<serde_json::Value> = self
+            .knowledge_servers()
+            .iter()
+            .map(|server| serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token }))
+            .collect();
+        let file = self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE);
+        if let Err(error) = write_owner_only(&file, &serde_json::json!({ "workspaces": workspaces }).to_string()) {
+            eprintln!("[jawata-studio] could not write {}: {error}", file.display());
         }
     }
 
@@ -3224,6 +3240,7 @@ impl ManagerService {
     /// mutations ignore it; the launch-time refresh after an update reads it, because it must
     /// not record the update as handled when it was not.
     fn refresh_deployed_configs(&self) -> bool {
+        self.write_forwarder_routes();
         let settings = self.config_store.get_settings();
         let deployed: Vec<String> = self
             .deploy_targets_for_settings(&settings)
@@ -6794,6 +6811,27 @@ fn build_client_mcp_json(client: &str, servers: &[ManagedDeployServer]) -> serde
     let mut root = serde_json::Map::new();
     root.insert(root_key.into(), serde_json::Value::Object(server_map));
     serde_json::Value::Object(root)
+}
+
+const FORWARDER_ROUTES_FILE: &str = "routes.json";
+
+/// Writes a file that holds keys: readable by its owner only from the first byte, written beside and renamed over.
+fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let next = path.with_extension("next");
+    let _ = std::fs::remove_file(&next);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(&next)?.write_all(content.as_bytes())?;
+    std::fs::rename(&next, path)
 }
 
 /// Sprint 16b/B: ensure the gateway has a persisted Bearer token, generating and
@@ -14180,6 +14218,69 @@ judge was never told to give"
         // Stage 21 (c): the VS Code part finds no `code`, no folder and no network unless a test says otherwise.
         service.editor_env = Some(crate::vscode_deploy::EditorEnv::sandbox());
         service
+    }
+
+    /// 28h D58 (a): the one server finds the engines in the routes file, which follows the workspaces without any deploy.
+    #[test]
+    fn the_routes_of_the_one_server_follow_the_workspaces_without_a_deploy() {
+        let dir = unique_tempdir("forwarder-routes");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        service.config_store.write_settings(settings).unwrap();
+        let file = service.config_store.paths().state_dir.join("routes.json");
+        let routed = || -> Vec<(String, String, bool)> {
+            let body: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap_or_default()).unwrap_or_default();
+            body["workspaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|w| {
+                    let url = w["url"].as_str().unwrap_or("").to_string();
+                    (w["name"].as_str().unwrap_or("").to_string(), url, !w["token"].as_str().unwrap_or("").is_empty())
+                })
+                .collect()
+        };
+
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let added = routed();
+        assert_eq!(added.len(), 1, "{added:?}");
+        assert!(added[0].0 == "alpha-ws" && added[0].1.starts_with("http://127.0.0.1:") && added[0].2, "{added:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "it holds the engines' keys");
+        }
+
+        service
+            .rename_workspace(RenameWorkspaceInput { old_name: "alpha-ws".into(), new_name: "beta-ws".into() })
+            .expect("renamed");
+        assert_eq!(routed().iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["beta-ws"]);
+
+        fs::remove_file(&file).unwrap();
+        // a start over the files this test saved (client targets off, client paths inside the test's folder)
+        let store = crate::config::ConfigStore::in_directory(&dir).expect("the saved store");
+        assert!(!store.get_settings().deploy_targets.claude, "the control: nothing real is a target");
+        let paths = store.paths();
+        let mut restarted = ManagerService::new(
+            store,
+            crate::release_manager::ReleaseManager::new().expect("http clients"),
+            crate::runtime_manager::RuntimeManager::new(paths),
+        );
+        restarted.client_roots = Some((dir.join("home"), dir.join("home").join("cfg")));
+        restarted.editor_env = Some(crate::vscode_deploy::EditorEnv::sandbox());
+        assert_eq!(routed().len(), 1, "a studio start writes it again");
+
+        restarted.delete_workspace("beta-ws").expect("deleted");
+        assert!(routed().is_empty(), "{:?}", routed());
     }
 
     /// 28h S15 (the carry from S12 slice 7): every reference the studio resolves for an engine it starts
