@@ -15,11 +15,12 @@ use std::path::Path;
 /// fails the build on a seat that exists on disk and is registered here).
 /// Materialized into `<config>/seats/` where absent; the materialized copy
 /// wins so a user-edited seat regenerates every channel on redeploy.
-pub const EMBEDDED_SEATS: [(&str, &str); 21] = [
+pub const EMBEDDED_SEATS: [(&str, &str); 22] = [
     ("architect.md", include_str!("../../seats/architect.md")),
     ("btw.md", include_str!("../../seats/btw.md")),
     ("cataloguer.md", include_str!("../../seats/cataloguer.md")),
     ("chief-engineer.md", include_str!("../../seats/chief-engineer.md")),
+    ("consultant.md", include_str!("../../seats/consultant.md")),
     ("debugger.md", include_str!("../../seats/debugger.md")),
     ("javadoc-writer.md", include_str!("../../seats/javadoc-writer.md")),
     ("main.md", include_str!("../../seats/main.md")),
@@ -39,6 +40,9 @@ pub const EMBEDDED_SEATS: [(&str, &str); 21] = [
     ("senior-developer.md", include_str!("../../seats/senior-developer.md")),
 ];
 
+/// Where the consultant's command names its seat file; the deploy puts the file's path there.
+pub const CONSULTANT_FILE_PLACE: &str = "<the consultant's seat file>";
+
 /// seat name → command name. The command-bearing seats; spec-editor/spec-auditor live in
 /// /sprint and render NO command (pinned by test). Every row here must name a seat that is
 /// embedded, and every row renders into the deployed command list — both pinned, so the counts
@@ -49,7 +53,7 @@ pub const EMBEDDED_SEATS: [(&str, &str); 21] = [
 /// are the seat's own `purpose:` (see [`seat_description`]); a second copy here had drifted from
 /// the seat file for every seat, because the purposes were rewritten in plain language and these
 /// lines were not.
-pub const COMMAND_MAP: [(&str, &str); 15] = [
+pub const COMMAND_MAP: [(&str, &str); 16] = [
     ("main", "main"),
     ("cataloguer", "catalogue"),
     ("javadoc-writer", "javadocs"),
@@ -67,6 +71,7 @@ pub const COMMAND_MAP: [(&str, &str); 15] = [
     ("chief-engineer", "chief-engineer"),
     ("observer", "observer"),
     ("test-manager", "test-manager"),
+    ("consultant", "consult"),
 ];
 
 /// The two seats that live inside `/sprint` and render no command of their own.
@@ -76,7 +81,7 @@ pub const PIPELINE_SEATS: [&str; 2] = ["spec-editor", "spec-auditor"];
 /// call the project manager directly?"). Each is a row of [`COMMAND_MAP`] like any typed seat; this list only says which rows
 /// are helpers, so the roster block that sits in every session's context names them on ONE line instead of five — the block
 /// has a recorded line budget, and a row each would have taken it over.
-pub const HIRED_SEATS: [&str; 4] = ["pm", "chief-engineer", "observer", "test-manager"];
+pub const HIRED_SEATS: [&str; 5] = ["pm", "chief-engineer", "observer", "test-manager", "consultant"];
 
 pub fn command_for(seat_name: &str) -> Option<&'static str> {
     COMMAND_MAP
@@ -273,17 +278,10 @@ fn materialize_typed_skills(seats_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The Lane-1 stance-handoff contract embedded in every generated command:
-/// the front-door agent runs the seat's loop ITSELF, with real jawata calls
-/// as the gates. Propose-mode is taught, not enforced (R3 — enforcement is
-/// Sprint 26's injector).
-fn lane1_contract(seat: &SeatDefinition, command: &str) -> String {
-    let gates = gate_call_lines(seat);
+/// Step 0 of every generated loop, one text for all of them: read the project's own declaration, quote it, and name its absence.
+fn read_declaration_step() -> String {
     format!(
-        "## The loop (binding — you run the seat yourself)\n\n\
-         You are the front-door agent executing the jawata **{name}** seat by\n\
-         stance handoff. Work the loop, in order, with REAL jawata MCP calls:\n\n\
-         0. READ WHAT THE PROJECT SAYS IT IS. Open `{decl}` at the project's\n\
+        "0. READ WHAT THE PROJECT SAYS IT IS. Open `{decl}` at the project's\n\
             root and QUOTE its four facts — stack, build system, source roots,\n\
             what counts as green — in your output. They are the project's own\n\
             words: do not contradict them and do not improve on them.\n\
@@ -294,6 +292,53 @@ fn lane1_contract(seat: &SeatDefinition, command: &str) -> String {
             reader needs to know that. If the file is present and does not\n\
             parse, that is a THIRD state — report it broken rather than\n\
             absent, because the two ask different things of whoever reads you.\n\
+",
+        decl = crate::seat_file::PROJECT_DECLARATION_FILE,
+    )
+}
+
+/// 28h z140 (D48): the consultant is another vendor's agent, so the agent that typed the command hires it and passes its verdict on;
+/// running the stance itself would be the same agent checking its own work.
+fn consultant_contract(seat: &SeatDefinition, command: &str) -> String {
+    format!(
+        "## The loop (binding — you HIRE the consultant, you never review in its place)\n\n\
+         {declaration}\
+            What the project says about itself is for you; it does not go into the brief: the consultant is given the text under\n\
+            review and the decision test only.\n\
+         1. Take what the person named for review. If they named nothing, ask what, and stop.\n\
+         2. Hire it, with the whole text under review in the brief, followed by the decision test, and nothing of your own\n\
+            reasoning or of the discussion:\n\
+            `hire(hirer=\"main\", seat=\"consultant\", seatFile=\"{CONSULTANT_FILE_PLACE}\", brief=<the text, then the\n\
+            decision test>, steps=[], workingDirectory=<the project folder>)`\n\
+         3. Collect its answer: with `hire_wait` where your client has no turn it comes back in; in the jawata chat, end your turn.\n\
+         4. Give the person its verdict WORD FOR WORD, its first line included. Anything of your own comes below it, marked as\n\
+            yours. Never shorten, soften or reorder it.\n\
+         5. If the engine refuses the hire (for example because the consultant is set to the same company's agent as yours), say\n\
+            what it answered; the consultant's model is set on the studio's Seats page.\n\
+         6. RECORD, after the person has judged the verdict: `experience(kind=record, type=lesson|domain_fact,\n\
+            operation=\"seat:{command}\", summary=<what was reviewed, the verdict, what the person did with it>)`. A `lesson`\n\
+            owes two more fields or the store REFUSES it: `situation`, a condition that says when it applies, and `verdict`:\n\
+            `worked`, `failed_avoid` or `unproven`.\n\n\
+         {instruments}",
+        declaration = read_declaration_step(),
+        instruments = instrument_discipline(seat),
+    )
+}
+
+/// The Lane-1 stance-handoff contract embedded in every generated command:
+/// the front-door agent runs the seat's loop ITSELF, with real jawata calls
+/// as the gates. Propose-mode is taught, not enforced (R3 — enforcement is
+/// Sprint 26's injector).
+fn lane1_contract(seat: &SeatDefinition, command: &str) -> String {
+    if seat.name == "consultant" {
+        return consultant_contract(seat, command);
+    }
+    let gates = gate_call_lines(seat);
+    format!(
+        "## The loop (binding — you run the seat yourself)\n\n\
+         You are the front-door agent executing the jawata **{name}** seat by\n\
+         stance handoff. Work the loop, in order, with REAL jawata MCP calls:\n\n\
+         {declaration}\
          1. DETECT — find the work the way the Instrument discipline below\n\
             says this seat finds it, scoped to what the user named. Never\n\
             invent targets.\n\
@@ -321,7 +366,7 @@ fn lane1_contract(seat: &SeatDefinition, command: &str) -> String {
          use tools\"), the loop above wins on MECHANICS; the stance's content\n\
          rules bind unchanged.\n",
         name = seat.name,
-        decl = crate::seat_file::PROJECT_DECLARATION_FILE,
+        declaration = read_declaration_step(),
         gates = gates,
         instruments = instrument_discipline(seat),
     )
@@ -1242,7 +1287,7 @@ mod tests {
         code.sort();
         assert_eq!(
             text,
-            vec!["btw", "observer", "report", "review", "spec-auditor", "spec-editor"],
+            vec!["btw", "consultant", "observer", "report", "review", "spec-auditor", "spec-editor"],
             "the text seats are the ones whose input is an ARTIFACT (the observer's is the window it is shown; btw's is the question)"
         );
         assert!(
@@ -2031,6 +2076,23 @@ mod tests {
         assert_eq!(shown("The observer."), "The observer. (jawata pm seat)");
     }
 
+    /// 28h z140 (D48): the consultant is another vendor's agent, so its typed command hires it instead of running it in the agent that
+    /// typed the command, and its verdict reaches the person word for word.
+    #[test]
+    fn the_consultants_command_hires_it_and_never_runs_it_in_the_typing_agent() {
+        let consultant = seats().into_iter().find(|s| s.name == "consultant").expect("the consultant ships");
+        assert_eq!(command_for("consultant"), Some("consult"));
+        assert!(!consultant.changes_code, "it changes nothing");
+        assert!(consultant.tools.is_empty(), "it sees the text it is given and nothing else");
+        for render in [render_claude_skill, render_cursor_command, render_antigravity_skill] {
+            let body = render(&consultant).expect("a command");
+            assert!(body.contains("hire(hirer=\"main\", seat=\"consultant\""), "{body}");
+            assert!(body.contains(CONSULTANT_FILE_PLACE), "{body}");
+            assert!(!body.contains("you run the seat yourself"), "{body}");
+            assert!(body.contains("WORD FOR WORD"), "{body}");
+        }
+    }
+
     #[test]
     fn the_ux_seat_is_typed_phrased_and_given_a_firing_point() {
         // C7-1: the seat existed and nothing could employ it. Three ways in, each asserted
@@ -2085,14 +2147,14 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("11 are direct roles; 2 live in /sprint; 4 are hired helpers you can also call by their word"),
+            rendered.contains("11 are direct roles; 2 live in /sprint; 5 are hired helpers you can also call by their word"),
             "{rendered}"
         );
         // 28h z73: who hires whom is the engine's tree, never "the principal" for all four; the old sentence told a principal to hire the
         // test manager, which the engine refuses.
         assert!(
             rendered.contains(
-                "hired by main: pm (`/pm`); hired by pm: chief-engineer (`/chief-engineer`) + test-manager (`/test-manager`); \
+                "hired by main: consultant (`/consult`) + pm (`/pm`); hired by pm: chief-engineer (`/chief-engineer`) + test-manager (`/test-manager`); \
                  hired by no seat: observer (`/observer`). Each also runs when you type its word"
             ),
             "{rendered}"

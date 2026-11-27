@@ -5638,7 +5638,7 @@ fn deploy_seat_commands(
 ) -> Result<Vec<String>, String> {
     let settings = crate::seat_settings::SeatSettings::load(seats_dir)
         .map_err(|e| format!("{client}: seat settings: {e}"))?;
-    write_managed_seat_commands(client, commands_dir, seats, &settings, force_rewrite)
+    write_managed_seat_commands(client, commands_dir, seats_dir, seats, &settings, force_rewrite)
 }
 
 /// The longest a fleet start waits for one workspace's import before starting the next anyway
@@ -5736,6 +5736,7 @@ fn is_studio_generated(path: &Path) -> bool {
 fn write_managed_seat_commands(
     client: &str,
     commands_dir: &Path,
+    seats_dir: &Path,
     seats: &[crate::seat_file::SeatDefinition],
     settings: &crate::seat_settings::SeatSettings,
     force_rewrite: bool,
@@ -5784,6 +5785,8 @@ fn write_managed_seat_commands(
             _ => None,
         };
         let Some(body) = rendered else { continue };
+        // the one command that hires its seat names the file the hire needs
+        let body = body.replace(crate::conductor::CONSULTANT_FILE_PLACE, &display_path(&seats_dir.join("consultant.md")));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("{client}: cannot create {}: {e}", parent.display()))?;
@@ -13705,7 +13708,7 @@ mod tests {
         assert!(!held.is_empty(), "some seat names {verb}");
         assert!(held.iter().all(|h| h.absent == vec![verb.clone()]), "only {verb} is absent: {held:?}");
         let dir = unique_tempdir("floor-seat-cmds");
-        write_managed_seat_commands("claude", &dir, &deployable, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &deployable, &settings, false).unwrap();
         let written = tree_bytes(&dir);
         for h in &held {
             let (_, cmd) = crate::conductor::COMMAND_MAP
@@ -13722,7 +13725,7 @@ mod tests {
         let (all_deployable, none_held) = crate::engine_floor::split_seats(&seats, Some(&all));
         assert!(none_held.is_empty());
         let dir_all = unique_tempdir("floor-seat-cmds-all");
-        write_managed_seat_commands("claude", &dir_all, &all_deployable, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir_all, &dir_all, &all_deployable, &settings, false).unwrap();
         assert!(tree_bytes(&dir_all).len() > written.len(), "the full engine writes the held seats too");
     }
 
@@ -13752,8 +13755,8 @@ mod tests {
         for client in ["claude", "cursor"] {
             let direct = unique_tempdir(&format!("floor-bytes-direct-{client}"));
             let floored = unique_tempdir(&format!("floor-bytes-floored-{client}"));
-            write_managed_seat_commands(client, &direct, &seats, &settings, false).unwrap();
-            write_managed_seat_commands(client, &floored, &through_floor, &settings, false).unwrap();
+            write_managed_seat_commands(client, &direct, &direct, &seats, &settings, false).unwrap();
+            write_managed_seat_commands(client, &floored, &direct, &through_floor, &settings, false).unwrap();
             let before = tree_bytes(&direct);
             let after = tree_bytes(&floored);
             assert!(before.len() >= seats.len() / 2, "{client}: control: a real set of skills was written ({})", before.len());
@@ -13969,7 +13972,7 @@ mod tests {
         let (ours_seat, _) = crate::conductor::COMMAND_MAP[1];
         let mut settings = crate::seat_settings::SeatSettings::default();
         settings.set_enabled(theirs_seat, false);
-        write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
 
         let theirs = claude_seat_file(&dir, theirs_seat);
         fs::create_dir_all(theirs.parent().unwrap()).unwrap();
@@ -13977,7 +13980,7 @@ mod tests {
         fs::write(&theirs, their_text).unwrap();
 
         settings.set_enabled(ours_seat, false);
-        let changed = write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        let changed = write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
 
         assert_eq!(fs::read_to_string(&theirs).unwrap(), their_text, "their file is untouched");
         assert!(!changed.contains(&display_path(&theirs)), "and not reported as changed: {changed:?}");
@@ -13994,7 +13997,7 @@ mod tests {
         let (_seats_dir, seats) = loaded_seats("undeploy-own");
         let dir = unique_tempdir("undeploy-own-cmds");
         let settings = crate::seat_settings::SeatSettings::default();
-        write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         write_managed_utility_commands_below_floor("claude", &dir, false, &BTreeSet::new()).unwrap();
 
         let (seat_cmd, seat_path) = seat_artifact_paths("claude", &dir).into_iter().next().unwrap();
@@ -14024,18 +14027,29 @@ mod tests {
         let (_seats_dir, seats) = loaded_seats("probe-any");
         let dir = unique_tempdir("probe-any-cmds");
         let mut settings = crate::seat_settings::SeatSettings::default();
-        write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         assert!(seat_dir_carries_managed_seats("claude", &dir), "control: it carries them");
 
         // Turn off the seat the probe used to look at, and only that one.
         let (first, _) = crate::conductor::COMMAND_MAP[0];
         settings.set_enabled(first, false);
-        write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         assert!(!claude_seat_file(&dir, first).exists(), "the first seat's file is gone");
         assert!(
             seat_dir_carries_managed_seats("claude", &dir),
             "but eight others are still there, and the directory still carries seats"
         );
+    }
+
+    /// 28h z140: the consultant's command names the file a hire of it needs, from the folder the deploy writes the seats to.
+    #[test]
+    fn the_consultants_command_is_deployed_with_the_path_of_its_seat_file() {
+        let (seats_dir, seats) = loaded_seats("consult");
+        let dir = unique_tempdir("consult-cmds");
+        deploy_seat_commands("claude", &dir, &seats_dir, &seats, false).unwrap();
+        let written = fs::read_to_string(claude_seat_file(&dir, "consultant")).unwrap();
+        assert!(written.contains(&display_path(&seats_dir.join("consultant.md"))), "{written}");
+        assert!(!written.contains(crate::conductor::CONSULTANT_FILE_PLACE), "{written}");
     }
 
     /// "Each surviving a redeploy" through the seam production uses: the deploy reads the
@@ -14087,13 +14101,13 @@ mod tests {
         let dir = unique_tempdir("settings-onoff-cmds");
         let mut settings = crate::seat_settings::SeatSettings::default();
 
-        write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         let architect = claude_seat_file(&dir, "architect");
         let debugger = claude_seat_file(&dir, "debugger");
         assert!(architect.exists() && debugger.exists(), "control: both deploy by default");
 
         settings.set_enabled("architect", false);
-        let changed = write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        let changed = write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         assert!(!architect.exists(), "a seat turned off must lose its command file");
         assert!(debugger.exists(), "and turning one seat off must touch no other");
         assert!(
@@ -14101,11 +14115,11 @@ mod tests {
             "the removal is reported as a change, or the deploy says it did nothing: {changed:?}"
         );
 
-        let again = write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        let again = write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         assert!(again.is_empty(), "an already-off seat is not a change: {again:?}");
 
         settings.set_enabled("architect", true);
-        write_managed_seat_commands("claude", &dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         assert!(architect.exists(), "turned back on, the command returns");
     }
 
@@ -14120,15 +14134,15 @@ mod tests {
         let mut settings = crate::seat_settings::SeatSettings::load(&seats_dir).unwrap();
         let cmd = crate::conductor::command_for("architect").unwrap();
 
-        write_managed_seat_commands("claude", &claude_dir, &seats, &settings, false).unwrap();
-        write_managed_seat_commands("cursor", &cursor_dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &claude_dir, &claude_dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("cursor", &cursor_dir, &cursor_dir, &seats, &settings, false).unwrap();
         let claude_file = claude_dir.join(cmd).join("SKILL.md");
         let cursor_file = cursor_dir.join(cmd).join("SKILL.md");
         assert!(claude_file.exists() && cursor_file.exists(), "both clients have it, whatever an old settings file said");
 
         settings.set_enabled("architect", false);
-        write_managed_seat_commands("claude", &claude_dir, &seats, &settings, false).unwrap();
-        write_managed_seat_commands("cursor", &cursor_dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("claude", &claude_dir, &claude_dir, &seats, &settings, false).unwrap();
+        write_managed_seat_commands("cursor", &cursor_dir, &cursor_dir, &seats, &settings, false).unwrap();
         assert!(!claude_file.exists() && !cursor_file.exists(), "off removes it from both");
     }
 
@@ -14252,7 +14266,7 @@ judge was never told to give"
             !seat_dir_carries_managed_seats("claude", &dir),
             "nothing is deployed yet"
         );
-        write_managed_seat_commands("claude", &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
         assert!(seat_dir_carries_managed_seats("claude", &dir));
     }
 
@@ -14923,7 +14937,7 @@ judge was never told to give"
         let dir = derive_seat_commands_dir("cursor", &display_path(&cfg)).expect("cursor");
         assert_eq!(base.join("skills"), dir, "Cursor's own documented location");
 
-        write_managed_seat_commands("cursor", &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
+        write_managed_seat_commands("cursor", &dir, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
         write_managed_utility_commands_below_floor("cursor", &dir, false, &BTreeSet::new()).unwrap();
         let skill = dir.join("cover").join("SKILL.md");
         assert!(skill.is_file(), "a skill is a folder with a SKILL.md: {}", skill.display());
@@ -14964,7 +14978,7 @@ judge was never told to give"
             // (the inventory). DERIVED from COMMAND_MAP — a hand-typed count
             // here is a second place a new seat has to be remembered, and
             // /report proved that is a place it gets forgotten.
-            let written = write_managed_seat_commands(client, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
+            let written = write_managed_seat_commands(client, &dir, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
             assert_eq!(
                 written.len(),
                 crate::conductor::COMMAND_MAP.len(),
@@ -14979,7 +14993,7 @@ judge was never told to give"
                 );
             }
             // Deploy twice: byte-stable at the DEPLOY layer — nothing written.
-            let written2 = write_managed_seat_commands(client, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
+            let written2 = write_managed_seat_commands(client, &dir, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
             assert!(written2.is_empty(), "{client}: second deploy must write nothing");
             // Delete: no trace.
             assert!(remove_managed_seat_commands(client, &dir).unwrap());
@@ -15004,7 +15018,7 @@ judge was never told to give"
             let cfg = base.join("config.json");
             fs::write(&cfg, "{}").unwrap();
             let dir = derive_seat_commands_dir(client, &display_path(&cfg)).unwrap();
-            write_managed_seat_commands(client, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
+            write_managed_seat_commands(client, &dir, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
             // The guard goes with the tree: the folder lasts as long as it is deployed into.
             trees.push((client, dir, base));
         }
@@ -15017,7 +15031,7 @@ judge was never told to give"
         let (reloaded, errors) = crate::seat_file::load_seat_definitions(&seats_dir);
         assert!(errors.is_empty());
         for (client, dir, _base) in &trees {
-            let written = write_managed_seat_commands(client, dir, &reloaded, &crate::seat_settings::SeatSettings::default(), false).unwrap();
+            let written = write_managed_seat_commands(client, dir, dir, &reloaded, &crate::seat_settings::SeatSettings::default(), false).unwrap();
             assert_eq!(written.len(), 1, "{client}: exactly the edited seat rewrites");
             let (_, javadocs_path) = seat_artifact_paths(client, dir)
                 .into_iter()

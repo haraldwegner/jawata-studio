@@ -336,7 +336,7 @@ mod tests {
         assert!(view.places.contains(&"developer".to_string()), "a seat of the signed tree without a file can still be a parent");
         assert!(view.rows.iter().all(|r| r.name != "main"), "main is the top and is not placed");
         assert!(SIGNED.iter().all(|(seat, ..)| view.rows.iter().any(|r| r.name == *seat)), "every seat of the default tree has a place on the chart");
-        assert!(view.rows.iter().find(|r| r.name == "consultant").unwrap().no_file, "the consultant has no seat file and says so");
+        assert!(!view.rows.iter().find(|r| r.name == "consultant").unwrap().no_file, "the consultant ships its seat file");
         assert!(view.rows.iter().all(|r| r.name != "worker"), "the seat named worker is gone");
     }
 
