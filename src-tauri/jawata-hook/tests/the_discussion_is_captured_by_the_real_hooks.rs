@@ -301,14 +301,13 @@ fn a_compaction_whose_save_cannot_be_made_is_held_in_the_clients_own_words() {
 }
 
 #[test]
-fn a_compaction_with_the_transcript_saved_but_no_story_list_is_held_and_names_the_file() {
+fn a_compaction_with_the_transcript_saved_but_no_story_list_goes_ahead_and_the_list_is_asked_for_after_it() {
     let home = scratch("precompact-nolist");
     let path = write_transcript(&home, "Understood.");
     let resident = Resident::start(json!({}));
     let out = run_as("stop", &home, &resident.url, &pre_compact(&path));
-    let v: Value = serde_json::from_str(out.trim()).unwrap_or_else(|_| panic!("a decision is printed as JSON: {out:?}"));
-    assert_eq!("block", v["decision"], "{out}");
-    let reason = v["reason"].as_str().unwrap_or("");
-    assert!(reason.contains("story list is missing") && reason.contains("s-e2e.stories"), "{out}");
+    assert!(out.trim().is_empty(), "a missing list holds nothing: {out}");
     assert_eq!(2, resident.requests_of("transcript_append").len(), "the transcript was still saved: {:?}", resident.kinds());
+    let after = run_as("primer", &home, &resident.url, &payload(&path, json!({"source": "compact"})));
+    assert!(after.contains("s-e2e.stories") && after.contains("nothing worth storing"), "the list is asked for after the compaction: {after}");
 }

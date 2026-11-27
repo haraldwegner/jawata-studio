@@ -275,7 +275,15 @@ fn capture_current_in(
         until: ends_by(TURN_CAPTURE_BUDGET),
         reach: REACH_LIMIT_BYTES,
     };
-    store_unsaved(state, signals, client, payload, store, &how);
+    let saving = store_unsaved(state, signals, client, payload, store, &how);
+    // A story list written since the last compaction (asked for after it) is recorded as soon as a turn ends.
+    let Some(session) = pipeline::session_id_in(payload) else { return };
+    let written = std::fs::read_to_string(stories_file(state, &session)).is_ok_and(|list| !list.trim().is_empty());
+    if written && saving.failure.is_none() && !saving.lane_off {
+        if let Some(why) = story_list_missing(state, signals, client, &session, store, how.until) {
+            record(signals, "transcript-stories-kept", &why);
+        }
+    }
 }
 
 /// Say so when what was read does not reach where the work has to start: the window being stored
@@ -452,6 +460,16 @@ fn after_compaction_in(
     };
     let stored = store_unsaved(state, signals, client, payload, store, &how).stored;
     record(signals, "transcript-compaction-catchup", &format!("windows={stored}"));
+    // A list owed from the compaction is asked for here, once; it is recorded at the end of a turn.
+    let owed = owed_file(state, &session);
+    let ask = std::fs::remove_file(&owed).is_ok().then(|| {
+        format!(
+            "THE COMPACTION RAN WITH NO STORY LIST. Write one now to {} (the /memorize command describes it): one line per lesson \
+             this session produced that is worth keeping (what happened and what to do about it), or the single line `nothing worth \
+             storing`. It is recorded at the end of a turn.",
+            stories_file(state, &session).display()
+        )
+    });
     let request = json!({
         "kind": "recall",
         "format": "text",
@@ -460,16 +478,19 @@ fn after_compaction_in(
     });
     // The hand-back is what this start is for, but not at the cost of the primer already computed:
     // it is asked for only while there is time, and never allowed past the process's clock.
-    let within = left_before(crate::safety::optional_work_ends())?;
-    match crate::lanes::ON_AFTER_COMPACTION.ask(request, |request| store.ask_within(request, within)) {
-        Ok(crate::query::Answer::Text(thread)) if !thread.trim().is_empty() => Some(format!(
-            "AFTER A COMPACTION — what he said most recently, from the transcript lane, newest \
-             first and verbatim. The summary above this line is the model's; these are his \
-             words:\n{thread}\nAsk `experience(kind=recall, lane=transcript, symptom=<his words>)` \
-             for anything older."
-        )),
-        _ => None,
-    }
+    let thread = left_before(crate::safety::optional_work_ends()).and_then(|within| {
+        match crate::lanes::ON_AFTER_COMPACTION.ask(request, |request| store.ask_within(request, within)) {
+            Ok(crate::query::Answer::Text(thread)) if !thread.trim().is_empty() => Some(format!(
+                "AFTER A COMPACTION — what he said most recently, from the transcript lane, newest \
+                 first and verbatim. The summary above this line is the model's; these are his \
+                 words:\n{thread}\nAsk `experience(kind=recall, lane=transcript, symptom=<his words>)` \
+                 for anything older."
+            )),
+            _ => None,
+        }
+    });
+    let parts: Vec<String> = [thread, ask].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 // --- before a compaction -------------------------------------------------------------------
@@ -533,50 +554,46 @@ fn before_compaction_in(
     };
     let saving = store_unsaved(state, signals, client, payload, store, &how);
     let counted = refusals_file(state, &session);
-    // The story list (D40, R20): one line per lesson the session produced, written by the agent
-    // (a hook cannot think) to a file this hook names, and recorded to the discussion lane here.
-    // Asked for only when the save itself completed, and not at all where the lane is off.
-    let why = match saving.failure.clone() {
-        Some(why) => Some(why),
-        None if saving.lane_off => None,
-        None => story_list_missing(state, signals, client, &session, store, until),
-    };
-    let Some(why) = why else {
+    // The story list (D40, R20; D58 (e)): one line per lesson the session produced, written by the agent (a hook cannot think). A list
+    // already written is recorded here; a missing one never holds the compaction, it is asked for after it. Only a failed save holds.
+    let Some(why) = saving.failure.clone() else {
         let _ = std::fs::remove_file(&counted);
+        if !saving.lane_off {
+            if let Some(why) = story_list_missing(state, signals, client, &session, store, until) {
+                record(signals, "transcript-precompact-no-stories", &why);
+                owe_story_list(state, &session);
+            }
+        }
         record(signals, "transcript-precompact-saved", &format!("windows={}", saving.stored));
         return None;
     };
     let refused: u32 = std::fs::read_to_string(&counted).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
     if refused >= MAX_COMPACTION_REFUSALS {
         let _ = std::fs::remove_file(&counted);
-        // A list left behind belongs to this compaction, not the next one.
-        let _ = std::fs::remove_file(stories_file(state, &session));
+        owe_story_list(state, &session);
         record(signals, "transcript-precompact-given-up", &format!("refused={refused}|{why}"));
         return None;
     }
     let _ = std::fs::create_dir_all(state);
     let _ = std::fs::write(&counted, (refused + 1).to_string());
     record(signals, "transcript-precompact-refused", &format!("refusal={}|{why}", refused + 1));
-    let story_file = stories_file(state, &session);
-    Some(if saving.failure.is_some() {
-        format!(
-            "The compaction was held because this session's transcript was not fully saved to the \
-             discussion lane ({why}). {} window(s) were saved by this attempt and the next attempt \
-             resumes where it stopped: run the compaction again. After {MAX_COMPACTION_REFUSALS} refused \
-             attempts in a row it goes ahead without waiting.",
-            saving.stored
-        )
-    } else {
-        format!(
-            "The compaction was held because the story list is missing ({why}). The transcript is \
-             saved. The client may show this message only to you, so tell the agent: write \
-             the story list to {} (the /memorize command describes it): one line per lesson this \
-             session produced that is worth keeping (what happened and what to do about it), or the \
-             single line `nothing worth storing`. Then run the compaction again. After \
-             {MAX_COMPACTION_REFUSALS} refused attempts in a row it goes ahead without one.",
-            story_file.display()
-        )
-    })
+    Some(format!(
+        "The compaction was held because this session's transcript was not fully saved to the \
+         discussion lane ({why}). {} window(s) were saved by this attempt and the next attempt \
+         resumes where it stopped: run the compaction again. After {MAX_COMPACTION_REFUSALS} refused \
+         attempts in a row it goes ahead without waiting.",
+        saving.stored
+    ))
+}
+
+/// Set when a compaction went ahead with no story list recorded, so the start after it asks for one, once.
+fn owed_file(dir: &Path, session: &str) -> PathBuf {
+    dir.join(format!("{}.stories-owed", pipeline::sanitize_session(session)))
+}
+
+fn owe_story_list(dir: &Path, session: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(owed_file(dir, session), "");
 }
 
 fn stories_file(dir: &Path, session: &str) -> PathBuf {
@@ -585,7 +602,7 @@ fn stories_file(dir: &Path, session: &str) -> PathBuf {
 
 /// `None` when the story list the agent wrote for this session has been recorded to the lane (the
 /// file is then consumed, so the next compaction asks again) or the lane is switched off; otherwise
-/// why it has not.
+/// why it has not. Nothing waits for it: a list that is missing or refused is only asked for again.
 ///
 /// The record is keyed by the list's own text, so a retry after an answer that never arrived (the
 /// engine stored it, the hook did not hear) replaces the same record instead of adding a second.
@@ -614,7 +631,7 @@ fn story_list_missing(
         "client": client_label(client, machine_session()),
         "capture": "compaction",
         "his": "",
-        "agent": format!("STORY LIST before a compaction:\n{}", list.trim()),
+        "agent": format!("STORY LIST of a compaction:\n{}", list.trim()),
         "tools": [],
     });
     match store.ask_value_within(request, within) {
@@ -631,7 +648,7 @@ fn story_list_missing(
                 None
             }
             // `failed`, a value this hook does not know, or no `appended` at all: the engine did not
-            // say it holds the list, so it is kept and the compaction is held.
+            // say it holds the list, so it is kept for the next try.
             other => Some(format!(
                 "the engine did not take the story list (it answered {})",
                 other.map_or_else(|| answer.to_string(), str::to_string)
@@ -1556,16 +1573,22 @@ mod tests {
         assert!(log.contains("transcript-precompact-no-session"), "{log}");
     }
 
+    /// What the start after a compaction hands back for session `s-1`.
+    fn after(state: &Path, path: &str, store: &dyn Store) -> String {
+        after_compaction_in(state, None, Client::ClaudeCode, &payload(path, json!({"source": "compact"})), store).unwrap_or_default()
+    }
+
     #[test]
-    fn a_saved_transcript_with_no_story_list_is_held_and_the_reason_names_the_file_to_write() {
+    fn a_saved_transcript_with_no_story_list_is_not_held_and_the_list_is_asked_for_after_the_compaction() {
         let dir = scratch("pre-nolist");
         let path = transcript_file(&dir, "Understood.");
         let state = scratch("pre-nolist-state");
-        let held = before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &Stub::quiet(), TEST_BUDGET)
-            .expect("no list, no compaction");
-        assert!(held.contains("story list is missing"), "{held}");
-        assert!(held.contains(&stories_file(&state, "s-1").display().to_string()), "it names where to write it: {held}");
-        assert!(held.contains("nothing worth storing"), "and that an empty session may say so: {held}");
+        let held = before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &Stub::quiet(), TEST_BUDGET);
+        assert!(held.is_none(), "a missing list holds nothing: {held:?}");
+        let asked = after(&state, &path, &Stub::quiet());
+        assert!(asked.contains(&stories_file(&state, "s-1").display().to_string()), "it names where to write it: {asked}");
+        assert!(asked.contains("nothing worth storing"), "and that an empty session may say so: {asked}");
+        assert!(!after(&state, &path, &Stub::quiet()).contains(".stories"), "asked once for one compaction");
     }
 
     #[test]
@@ -1574,11 +1597,35 @@ mod tests {
         let path = transcript_file(&dir, "Understood.");
         let state = scratch("pre-emptylist-state");
         write_stories(&state, "  \n");
-        assert!(before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &Stub::quiet(), TEST_BUDGET).is_some());
+        assert!(before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &Stub::quiet(), TEST_BUDGET).is_none());
+        assert!(after(&state, &path, &Stub::quiet()).contains(".stories"), "and it is still asked for");
     }
 
     #[test]
-    fn a_story_list_the_engine_would_not_take_holds_the_compaction_and_is_kept_for_the_next_try() {
+    fn a_list_recorded_before_the_compaction_is_not_asked_for_again() {
+        let dir = scratch("pre-had-list");
+        let path = transcript_file(&dir, "Understood.");
+        let state = scratch("pre-had-list-state");
+        write_stories(&state, "a lesson");
+        assert!(before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &Stub::quiet(), TEST_BUDGET).is_none());
+        assert!(!after(&state, &path, &Stub::quiet()).contains(".stories"));
+    }
+
+    #[test]
+    fn a_list_written_after_the_compaction_is_recorded_at_the_end_of_a_turn() {
+        let dir = scratch("turn-list");
+        let path = transcript_file(&dir, "Understood.");
+        let state = scratch("turn-list-state");
+        write_stories(&state, "a gate that blocks a compaction can freeze a session");
+        let store = Stub::quiet();
+        capture_current_in(&state, None, Client::ClaudeCode, &payload(&path, json!({})), &store);
+        let seen = store.seen.borrow();
+        assert!(seen.iter().any(|r| r["agent"].as_str().is_some_and(|a| a.contains("STORY LIST") && a.contains("freeze a session"))), "{seen:?}");
+        assert!(!stories_file(&state, "s-1").exists(), "consumed once the engine took it");
+    }
+
+    #[test]
+    fn a_story_list_the_engine_would_not_take_holds_nothing_and_is_kept_for_the_next_try() {
         struct TakesWindowsRefusesList;
         impl Store for TakesWindowsRefusesList {
             fn ask(&self, _: Value) -> Result<Answer, QueryError> {
@@ -1597,7 +1644,7 @@ mod tests {
         let state = scratch("pre-listrefused-state");
         write_stories(&state, "a lesson");
         let held = before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &TakesWindowsRefusesList, TEST_BUDGET);
-        assert!(held.is_some_and(|r| r.contains("did not take the story list")));
+        assert!(held.is_none(), "{held:?}");
         assert!(stories_file(&state, "s-1").exists(), "the file stays, so the next try sends it again");
     }
 
@@ -1616,19 +1663,6 @@ mod tests {
         let path = transcript_file(&dir, "Understood.");
         let held = before_compaction_in(&scratch("pre-offlist-state"), None, Client::ClaudeCode, &pre_compact(&path), &Off, TEST_BUDGET);
         assert!(held.is_none(), "nowhere to record it, so none is demanded: {held:?}");
-    }
-
-    #[test]
-    fn the_third_attempt_without_a_story_list_goes_ahead() {
-        let dir = scratch("pre-listbound");
-        let path = transcript_file(&dir, "Understood.");
-        let state = scratch("pre-listbound-state");
-        let signals = scratch("pre-listbound-signals");
-        let ask = || before_compaction_in(&state, Some(&signals), Client::ClaudeCode, &pre_compact(&path), &Stub::quiet(), TEST_BUDGET);
-        assert!(ask().is_some() && ask().is_some(), "two holds");
-        assert!(ask().is_none(), "then it goes ahead: an idle session has no agent to write the list");
-        let log = std::fs::read_to_string(signals.join("outcomes.log")).unwrap_or_default();
-        assert!(log.contains("transcript-precompact-given-up") && log.contains("no story list"), "{log}");
     }
 
     #[test]
@@ -1729,7 +1763,7 @@ mod tests {
     }
 
     #[test]
-    fn a_compaction_is_held_while_the_engine_answers_failed_to_the_list_and_goes_ahead_after_two_holds() {
+    fn a_list_the_engine_answers_failed_to_holds_nothing_and_is_kept() {
         struct ListFails;
         impl Store for ListFails {
             fn ask(&self, _: Value) -> Result<Answer, QueryError> {
@@ -1744,12 +1778,9 @@ mod tests {
         let path = transcript_file(&dir, "Understood.");
         let state = scratch("pre-listfails-state");
         write_stories(&state, "a lesson");
-        let ask = || before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &ListFails, TEST_BUDGET);
-        let first = ask();
-        assert!(first.is_some_and(|m| m.contains("story list")), "held, and the reason is the list");
-        assert!(ask().is_some(), "held again");
-        assert!(ask().is_none(), "the valve: the third attempt goes ahead");
-        assert!(!stories_file(&state, "s-1").exists(), "and a list the engine never took does not wait for the next compaction");
+        let held = before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &ListFails, TEST_BUDGET);
+        assert!(held.is_none(), "{held:?}");
+        assert!(stories_file(&state, "s-1").exists(), "kept for the next try");
     }
 
     #[test]
@@ -1798,7 +1829,7 @@ mod tests {
     }
 
     #[test]
-    fn a_story_list_left_behind_by_a_give_up_is_gone_for_the_next_compaction() {
+    fn a_story_list_the_engine_never_took_is_kept_after_a_give_up() {
         let dir = scratch("pre-stale");
         let path = transcript_file(&dir, "Understood.");
         let state = scratch("pre-stale-state");
@@ -1807,14 +1838,7 @@ mod tests {
         let ask = || before_compaction_in(&state, None, Client::ClaudeCode, &pre_compact(&path), &down, TEST_BUDGET);
         assert!(ask().is_some() && ask().is_some());
         assert!(ask().is_none(), "the third attempt goes ahead");
-        assert!(!stories_file(&state, "s-1").exists(), "and the old list does not satisfy the next compaction");
+        assert!(stories_file(&state, "s-1").exists(), "and the list waits to be recorded when the engine is back");
     }
 
-    #[test]
-    fn the_hold_tells_the_person_to_tell_the_agent() {
-        let dir = scratch("pre-relay");
-        let path = transcript_file(&dir, "Understood.");
-        let held = before_compaction_in(&scratch("pre-relay-state"), None, Client::ClaudeCode, &pre_compact(&path), &Stub::quiet(), TEST_BUDGET).unwrap();
-        assert!(held.contains("may show this message only to you"), "{held}");
-    }
 }
