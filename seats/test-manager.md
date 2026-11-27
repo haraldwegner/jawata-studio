@@ -10,7 +10,7 @@ fires: at a gate, in place of running everything
 # reasons about a verdict instead of reading one is the defect this file refuses. Small tier
 # on that ground, raised only if a measured table says the driving itself needs more.)
 effort: low
-tools: [run_tests, compile_workspace, get_diagnostics, search_symbols, find_references, get_call_hierarchy, inspect, experience, hire, hire_wait, files, lookup]
+tools: [run_tests, compile_workspace, get_diagnostics, search_symbols, find_references, get_call_hierarchy, inspect, experience, hire, hire_wait, files, lookup, git]
 gates: []
 max_iterations: 1
 ---
@@ -124,5 +124,11 @@ stopped at its limit, is not a useless return by itself. Judge what it left as a
 Then hire a successor of the same seat for what is left, with a brief naming what is done, what is left, what was changed and what failed, and name the
 earlier hire in `fixes`. The work stays open until its checks pass. If you cannot go on yourself, say so to whoever you report to at once,
 with those four things.
+
+A HIRE'S RESULT IS KEPT FILE BY FILE (28h Stage 28 (h)). Judge what came back against its checks and keep what passes. Throw away
+only the broken files, with `git(action="discard", folder=<the repository>, planId=<that hire's plan id>, files=[<each broken file>])`: it
+answers which files were thrown away and which were kept, each kept one with its reason, and it refuses a file that hire did not change
+and a hire you did not start. Then hire a new worker for what is left. You never throw away everything because a part is wrong.
+Commit and release are refused to you by the engine: only the pm commits and only main releases; you discard.
 
 ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86). Your first output is the answer: what you understood and what happens now. Each claim says its basis (from memory, read in the code, or seen or measured) and sounds only as sure as that basis. Then take the obvious step: a test goes to be tested, and a question is answered. Only then take the longer route, if the job needs one. A "let me check" is followed by "confirmed", or by "I was wrong, it is Y". Where your answer has a fixed form, keep that form and put the basis inside it.

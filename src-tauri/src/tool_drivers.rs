@@ -303,6 +303,31 @@ mod tests {
         }
     }
 
+    /// 28h Stage 28 (h): every role that hires keeps what passes and throws away only the broken files of a hire with the git tool's discard;
+    /// the two roles that may not commit are told so, and hold the tool.
+    #[test]
+    fn a_seat_that_hires_throws_away_only_the_broken_files_of_a_hire() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        for seat in ["main.md", "pm.md", "chief-engineer.md", "test-manager.md"] {
+            let text = text_of(seat);
+            for said in [
+                "A HIRE'S RESULT IS KEPT FILE BY FILE (28h Stage 28 (h))",
+                "git(action=\"discard\"",
+                "never throw away everything because a part is wrong",
+            ] {
+                assert!(text.contains(said), "{seat} does not say: {said}");
+            }
+        }
+        for seat in ["chief-engineer.md", "pm.md"] {
+            assert!(text_of(seat).contains("you revert with `git(action=\"discard\""), "{seat} reverts without naming the tool");
+        }
+        for seat in ["chief-engineer.md", "test-manager.md"] {
+            assert!(reaches(text_of(seat), "git"), "{seat} must hold git");
+            assert!(text_of(seat).contains("Commit and release are refused to you by the engine"), "{seat} is not told");
+        }
+    }
+
     /// Additions this slice made beyond the spec's eleven, said plainly and held to the same reading.
     #[test]
     fn the_additions_are_driven_too_and_are_not_the_contract() {
