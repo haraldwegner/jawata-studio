@@ -184,6 +184,8 @@ pub enum ConfigFormat {
 #[derive(Debug, Clone, Copy)]
 pub struct ClientDialect {
     pub format: ConfigFormat,
+    /// What the client puts in `type` for a server it starts itself, or `None` where it names no type (28h D58 (a)).
+    pub stdio_type: Option<&'static str>,
     /// What the client calls the URL field. Antigravity's Windsurf lineage
     /// reads `serverUrl` and rejects `url`; Codex's TOML also uses `url`.
     pub url_field: &'static str,
@@ -269,6 +271,7 @@ pub fn dialect_for(client: &str) -> ClientDialect {
         // table. Confirmed by `codex mcp get`, which reports
         // `http_headers: Authorization=*****` back from a file carrying it.
         "codex" => ClientDialect {
+            stdio_type: None,
             format: ConfigFormat::Toml {
                 table: "mcp_servers",
             },
@@ -282,6 +285,7 @@ pub fn dialect_for(client: &str) -> ClientDialect {
 
         // VS Code: `servers`, NOT `mcpServers` — the one client that differs.
         "vscode" => ClientDialect {
+            stdio_type: Some("stdio"),
             format: ConfigFormat::Json {
                 root_key: "servers",
             },
@@ -295,6 +299,7 @@ pub fn dialect_for(client: &str) -> ClientDialect {
         // Copilot CLI: `mcpServers` with the standard http entry plus a tools
         // filter, exactly as `copilot mcp add` writes it.
         "copilot_cli" => ClientDialect {
+            stdio_type: Some("local"),
             format: ConfigFormat::Json {
                 root_key: "mcpServers",
             },
@@ -307,6 +312,7 @@ pub fn dialect_for(client: &str) -> ClientDialect {
         },
         // Antigravity (Windsurf lineage): `serverUrl`, and no `type`.
         "antigravity" => ClientDialect {
+            stdio_type: None,
             format: ConfigFormat::Json {
                 root_key: "mcpServers",
             },
@@ -318,6 +324,7 @@ pub fn dialect_for(client: &str) -> ClientDialect {
             toml_always_writes_enabled: false,
         },
         "claude" => ClientDialect {
+            stdio_type: Some("stdio"),
             format: ConfigFormat::Json {
                 root_key: "mcpServers",
             },
@@ -330,6 +337,7 @@ pub fn dialect_for(client: &str) -> ClientDialect {
         },
         // cursor and anything else. IntelliJ is an IDE, like VS Code, and has no row in the roster; Claude Desktop is not a client of this Linux machine.
         _ => ClientDialect {
+            stdio_type: Some("stdio"),
             format: ConfigFormat::Json {
                 root_key: "mcpServers",
             },

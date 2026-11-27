@@ -369,9 +369,23 @@ pub(crate) struct CanaryPopulation {
     pub(crate) switched_off: Vec<String>,
 }
 
+/// The keys that say how a client reaches a server. They are ours: none of them is carried over from the entry being replaced, so an
+/// entry that changes from an address to a started program (or back) keeps nothing of the old way.
+const ENTRY_TRANSPORT_KEYS: [&str; 7] = ["type", "url", "serverUrl", "headers", "http_headers", "command", "args"];
+
+/// A server the client starts itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct StdioLaunch {
+    command: String,
+    args: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ManagedDeployServer {
+    /// 28h D58 (a): how the client starts the one server itself. When set, the entry is written as a locally started server, and `url`
+    /// and `token` are not part of it.
+    launch: Option<StdioLaunch>,
     id: String,
     workspace_name: String,
     project_names: Vec<String>,
@@ -3212,6 +3226,7 @@ impl ManagerService {
                 let url = format!("http://127.0.0.1:{}/mcp", reference.resident_port);
 
                 Some(ManagedDeployServer {
+                    launch: None,
                     id: server_id,
                     workspace_name,
                     project_names,
@@ -5898,6 +5913,12 @@ fn validate_written_toml_config(
                 server.id
             )
         })?;
+        if let Some(launch) = &server.launch {
+            if entry.get("command").and_then(|item| item.as_str()) != Some(launch.command.as_str()) {
+                return Err(format!("{client}: server '{}' does not start {}", server.id, launch.command));
+            }
+            continue;
+        }
         let url_valid = entry
             .get("url")
             .and_then(|item| item.as_str())
@@ -5972,6 +5993,12 @@ fn validate_client_config_shape(
                 server.id
             )
         })?;
+        if let Some(launch) = &server.launch {
+            if server_obj.get("command").and_then(|value| value.as_str()) != Some(launch.command.as_str()) {
+                return Err(format!("{client}: server '{}' does not start {}", server.id, launch.command));
+            }
+            continue;
+        }
 
         // Sprint 15 v0.15.0 hotfix: post-write validator was written
         // when entries had stdio `command` + `args`. URL entries don't
@@ -6441,7 +6468,7 @@ fn write_managed_json_block(
                 existing_servers.get(&server.id).and_then(|v| v.as_object()),
             ) {
                 for (key, value) in old_obj {
-                    if !new_obj.contains_key(key) {
+                    if !new_obj.contains_key(key) && !ENTRY_TRANSPORT_KEYS.contains(&key.as_str()) {
                         new_obj.insert(key.clone(), value.clone());
                     }
                 }
@@ -6549,7 +6576,12 @@ fn write_managed_toml_block(
 
     for server in servers {
         let mut entry = Table::new();
-        entry["url"] = value(server.url.clone());
+        if let Some(launch) = &server.launch {
+            entry["command"] = value(launch.command.clone());
+            entry["args"] = value(launch.args.iter().map(String::as_str).collect::<toml_edit::Array>());
+        } else {
+            entry["url"] = value(server.url.clone());
+        }
 
         // The header block's key AND shape are the client's, from the dialect.
         // Codex reads an inline `http_headers`; Grok reads a `headers`
@@ -6557,7 +6589,7 @@ fn write_managed_toml_block(
         // written in the other one's spelling produces a server the client
         // lists and cannot authenticate to.
         let auth = format!("Bearer {}", server.token);
-        if let Some(headers) = dialect.toml_headers {
+        if let Some(headers) = dialect.toml_headers.filter(|_| server.launch.is_none()) {
             if headers.inline {
                 let mut inline = InlineTable::new();
                 inline.insert("Authorization", Value::from(auth));
@@ -6584,7 +6616,7 @@ fn write_managed_toml_block(
         if let Some(existing) = servers_table.get(&server.id).and_then(|item| item.as_table()) {
             let carried: Vec<(String, Item)> = existing
                 .iter()
-                .filter(|(key, _)| !entry.contains_key(key))
+                .filter(|(key, _)| !entry.contains_key(key) && !ENTRY_TRANSPORT_KEYS.contains(key))
                 .map(|(key, item)| (key.to_string(), item.clone()))
                 .collect();
             for (key, item) in carried {
@@ -6760,19 +6792,19 @@ fn remove_managed_json_block(
 fn managed_server_entry(client: &str, server: &ManagedDeployServer) -> serde_json::Value {
     let dialect = crate::client_dialect::dialect_for(client);
     let mut entry = serde_json::Map::new();
-    if dialect.emits_type {
-        entry.insert("type".into(), serde_json::Value::String("http".into()));
+    if let Some(launch) = &server.launch {
+        if let Some(kind) = dialect.stdio_type {
+            entry.insert("type".into(), kind.into());
+        }
+        entry.insert("command".into(), launch.command.clone().into());
+        entry.insert("args".into(), launch.args.clone().into());
+    } else {
+        if dialect.emits_type {
+            entry.insert("type".into(), serde_json::Value::String("http".into()));
+        }
+        entry.insert(dialect.url_field.into(), serde_json::Value::String(server.url.clone()));
+        entry.insert("headers".into(), serde_json::json!({ "Authorization": format!("Bearer {}", server.token) }));
     }
-    entry.insert(
-        dialect.url_field.into(),
-        serde_json::Value::String(server.url.clone()),
-    );
-    entry.insert(
-        "headers".into(),
-        serde_json::json!({
-            "Authorization": format!("Bearer {}", server.token),
-        }),
-    );
     // Sprint 16b/C: Claude Code (CLI, v2.1.121+) honours a per-server
     // `alwaysLoad` flag — mark the managed JAWATA server so its (post-collapse)
     // tool surface loads upfront and never defers behind MCP tool-search.
@@ -6866,6 +6898,7 @@ fn build_routing_table(servers: &[ManagedDeployServer]) -> gateway::RoutingTable
 /// Sprint 16b/B: the single client-facing `jawata` entry that points at the gateway.
 fn gateway_entry(port: u16, token: &str, disabled: bool) -> ManagedDeployServer {
     ManagedDeployServer {
+        launch: None,
         id: "jawata".to_string(),
         workspace_name: "gateway".to_string(),
         project_names: Vec::new(),
@@ -12300,6 +12333,7 @@ mod tests {
 
     fn url_server(id: &str, port: u16, token: &str, disabled: bool) -> ManagedDeployServer {
         ManagedDeployServer {
+            launch: None,
             id: id.into(),
             workspace_name: id.into(),
             project_names: vec!["P".into()],
@@ -15536,6 +15570,7 @@ judge was never told to give"
 
     fn seed_server(url: &str, token: &str) -> ManagedDeployServer {
         ManagedDeployServer {
+            launch: None,
             id: "jawata-test".into(),
             workspace_name: "test".into(),
             project_names: vec![],
@@ -18834,6 +18869,63 @@ judge was never told to give"
     /// dispatch production uses — never a per-format helper chosen by the
     /// test, which would let a client be tested through a writer it does not
     /// actually get.
+    /// 28h D58 (a): the one server, which the client starts itself, in each client's own shape.
+    fn forwarder_entry(path: &str) -> ManagedDeployServer {
+        let mut server = url_server("jawata", 0, "", false);
+        server.launch = Some(StdioLaunch { command: path.into(), args: vec!["--routes".into(), "/s/routes.json".into()] });
+        server
+    }
+
+    #[test]
+    fn the_one_server_is_written_as_a_started_program_and_nothing_of_the_old_address_stays() {
+        let dir = unique_tempdir("forwarder-entry");
+        for client in ["claude", "cursor", "codex", "copilot_cli", "antigravity"] {
+            let toml = crate::client_dialect::dialect_for(client).is_toml();
+            let path = display_path(&dir.join(format!("{client}.{}", if toml { "toml" } else { "json" })));
+            let user = if toml {
+                "[mcp_servers.mine]\nurl = \"http://mine\"\n\n[mcp_servers.jawata]\nurl = \"http://127.0.0.1:1/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer old\" }\n\n[mcp_servers.jawata.tools.experience]\napproval_mode = \"never\"\n".to_string()
+            } else {
+                r#"{"mcpServers":{"mine":{"url":"http://mine"},"jawata":{"type":"http","url":"http://127.0.0.1:1/mcp","serverUrl":"x","headers":{"Authorization":"Bearer old"},"timeout":5}}}"#.to_string()
+            };
+            fs::write(&path, user).unwrap();
+            let server = forwarder_entry("/s/jawata-forwarder");
+            nc_write(client, &path, &[server.clone()], false);
+            let written = fs::read_to_string(&path).unwrap();
+            validate_written_client_config(client, &path, &[server.clone()]).unwrap_or_else(|e| panic!("{e}: {written}"));
+            for stale in ["Bearer old", "127.0.0.1:1", "serverUrl"] {
+                assert!(!written.contains(stale), "{client} keeps {stale}: {written}");
+            }
+            assert!(written.contains("http://mine"), "{client}: the person's own server stays: {written}");
+            let (own, kept) = if toml {
+                let doc: toml_edit::DocumentMut = written.parse().unwrap();
+                let entry = &doc["mcp_servers"]["jawata"];
+                assert_eq!(entry["command"].as_str(), Some("/s/jawata-forwarder"), "{written}");
+                (entry.get("url").is_some(), entry["tools"]["experience"]["approval_mode"].as_str() == Some("never"))
+            } else {
+                let doc: serde_json::Value = serde_json::from_str(&written).unwrap();
+                let entry = &doc["mcpServers"]["jawata"];
+                assert_eq!(entry["command"], "/s/jawata-forwarder", "{written}");
+                assert_eq!(entry["args"], serde_json::json!(["--routes", "/s/routes.json"]), "{written}");
+                let expected_type = match client {
+                    "claude" | "cursor" => serde_json::json!("stdio"),
+                    "copilot_cli" => serde_json::json!("local"),
+                    _ => serde_json::Value::Null,
+                };
+                assert_eq!(entry.get("type").cloned().unwrap_or_default(), expected_type, "{client}: {written}");
+                (entry.get("url").is_some(), entry["timeout"] == 5)
+            };
+            assert!(!own && kept, "{client}: no address, and the person's own sub-keys stay: {written}");
+
+            nc_write(client, &path, &[server.clone()], false);
+            assert_eq!(fs::read_to_string(&path).unwrap(), written, "{client}: a second write changes nothing");
+
+            // and back: the address form again leaves nothing of the started program
+            nc_write(client, &path, &[url_server("jawata", 8800, "tok", false)], false);
+            let back = fs::read_to_string(&path).unwrap();
+            assert!(!back.contains("jawata-forwarder") && !back.contains("routes.json"), "{client}: {back}");
+        }
+    }
+
     fn nc_write(client: &str, path: &str, servers: &[ManagedDeployServer], force: bool) {
         match crate::client_dialect::dialect_for(client).toml_table() {
             Some(table) => write_managed_toml_block(
@@ -20068,6 +20160,7 @@ judge was never told to give"
 
     fn ws_server(id: &str, ws: &str, port: u16, token: &str, paths: &[&str]) -> ManagedDeployServer {
         ManagedDeployServer {
+            launch: None,
             id: id.into(),
             workspace_name: ws.into(),
             project_names: vec!["P".into()],
@@ -20792,6 +20885,7 @@ mod stage2_live_probe {
     fn dump_codex_config() {
         let out = std::env::var("JAWATA_PROBE_OUT").expect("JAWATA_PROBE_OUT");
         let mk = |id: &str, port: u16, token: &str| ManagedDeployServer {
+            launch: None,
             id: id.into(),
             workspace_name: id.into(),
             project_names: vec!["P".into()],
