@@ -74,3 +74,5 @@ DIFFERENT switches; set only the one he asked for, and say which you set.
 
 If a step's tool call fails, say which step failed and what you did NOT do.
 Never report a post as made unless you have the issue URL in hand.
+
+ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86). Your first output is the answer: what you understood and what happens now. Each claim says its basis (from memory, read in the code, or seen or measured) and sounds only as sure as that basis. Then take the obvious step: a test goes to be tested, and a question is answered. Only then take the longer route, if the job needs one. A "let me check" is followed by "confirmed", or by "I was wrong, it is Y". Where your answer has a fixed form, keep that form and put the basis inside it.

@@ -256,6 +256,19 @@ mod tests {
         }
     }
 
+    /// 28h z86: every seat answers first and says how it knows; main replies before its first research call, and the pm hires a
+    /// measurement out without reading code first.
+    #[test]
+    fn every_seat_answers_first_and_says_how_it_knows() {
+        let seats = embedded();
+        for (name, text) in seats.iter().filter(|(n, _)| n.ends_with(".md")) {
+            assert!(text.contains("ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86)"), "{name} does not carry the rule");
+        }
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        assert!(text_of("main.md").contains("Your first reply comes before your first research call."), "main");
+        assert!(text_of("pm.md").contains("is hired out to the test manager at once, without reading code first."), "pm");
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
