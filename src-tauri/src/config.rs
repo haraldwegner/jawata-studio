@@ -230,6 +230,10 @@ pub struct ManagerSettings {
     /// the per-workspace deploy is unchanged until this is turned on.
     #[serde(default = "default_gateway_enabled")]
     pub gateway_enabled: bool,
+    /// 28h D58 (a): agent programs get ONE jawata server, which each session starts itself, instead of one entry per workspace. Off
+    /// until it has been shown in a real client.
+    #[serde(default)]
+    pub one_server: bool,
     /// Stable port the gateway binds on 127.0.0.1 (below the resident range).
     #[serde(default = "default_gateway_port")]
     pub gateway_port: u16,
@@ -463,6 +467,7 @@ impl ManagerSettings {
             last_release_check: None,
             last_seen_latest_version: None,
             gateway_enabled: default_gateway_enabled(),
+            one_server: false,
             gateway_port: default_gateway_port(),
             gateway_token: None,
             auto_seed_on_deploy: default_auto_seed_on_deploy(),

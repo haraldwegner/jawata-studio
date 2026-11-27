@@ -1356,7 +1356,7 @@ impl ManagerService {
         // currently configured data root before any managed write.
         crate::backups::set_backups_root(&settings.data_root);
         let projects = self.config_store.list_projects();
-        let (servers, resolve_errors) = self.build_deploy_servers(&settings, &projects);
+        let (servers, mut resolve_errors) = self.build_deploy_servers(&settings, &projects);
 
         // Sprint 16b/B: with the gateway on, refresh its routing table and write
         // ONE `jawata` entry to clients instead of N per-workspace entries. Off by
@@ -1373,6 +1373,16 @@ impl ManagerService {
                 );
             let token = ensure_gateway_token(&self.config_store, &settings);
             vec![gateway_entry(settings.gateway_port, &token, disabled)]
+        } else if settings.one_server {
+            // 28h D58 (a): one entry, which each session starts itself. If the program cannot be laid down, the workspace entries
+            // stay and the deploy says why: an entry naming no program would leave the agents with no jawata at all.
+            match install_forwarder(&self.config_store.paths().state_dir) {
+                Ok(program) => vec![forwarder_entry(&program, &self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE), &servers)],
+                Err(error) => {
+                    resolve_errors.push(format!("the one jawata server was not deployed: {error}"));
+                    servers.clone()
+                }
+            }
         } else {
             servers.clone()
         };
@@ -1445,6 +1455,7 @@ impl ManagerService {
             let mut result = self.deploy_to_client(
                 target.id,
                 target.target_path.clone(),
+                &servers,
                 &client_servers,
                 &settings.mcp_merge_mode,
                 settings.mcp_backup_before_write,
@@ -3037,6 +3048,9 @@ impl ManagerService {
             .iter()
             .map(|p| mcp_server_id_for_workspace(&p.workspace_name))
             .collect();
+        if settings.one_server {
+            deployed_servers.push("jawata".to_string());
+        }
         deployed_servers.sort();
         deployed_servers.dedup();
 
@@ -3335,7 +3349,9 @@ impl ManagerService {
         &self,
         client: &str,
         target_path: Option<String>,
+        // the engines, which the hooks talk to, and the entries the agent program's own config gets
         servers: &[ManagedDeployServer],
+        entries: &[ManagedDeployServer],
         merge_mode: &McpMergeMode,
         backup_before_write: bool,
         mode: &DeployMode,
@@ -3354,8 +3370,8 @@ impl ManagerService {
             };
         };
 
-        let mcp_json = build_client_mcp_json(client, servers);
-        let rule_body = build_rule_block(client, servers);
+        let mcp_json = build_client_mcp_json(client, entries);
+        let rule_body = build_rule_block(client, entries);
         let rule_path = derive_rule_path(client, &path);
         // Sprint 16b/C: also target the client's always-loaded global file.
         let global_rule_path = derive_global_rule_path(client);
@@ -3633,7 +3649,7 @@ impl ManagerService {
         let mcp_write = match crate::client_dialect::dialect_for(client).toml_table() {
             Some(table) => write_managed_toml_block(
                 &path,
-                servers,
+                entries,
                 table,
                 crate::client_dialect::dialect_for(client),
                 backup_before_write,
@@ -3642,7 +3658,7 @@ impl ManagerService {
             None => write_managed_json_block(
                 &path,
                 client,
-                servers,
+                entries,
                 merge_mode,
                 backup_before_write,
                 matches!(mode, DeployMode::Regenerate),
@@ -3685,7 +3701,7 @@ impl ManagerService {
         if let Err(error) = mcp_write {
             errors.push(error);
         } else {
-            if let Err(error) = validate_written_client_config(client, &path, servers) {
+            if let Err(error) = validate_written_client_config(client, &path, entries) {
                 errors.push(error);
             } else {
                 changed_sections.push("mcpConfig".into());
@@ -6846,6 +6862,47 @@ fn build_client_mcp_json(client: &str, servers: &[ManagedDeployServer]) -> serde
 }
 
 const FORWARDER_ROUTES_FILE: &str = "routes.json";
+const FORWARDER_PROGRAM: &str = if cfg!(windows) { "jawata-forwarder.exe" } else { "jawata-forwarder" };
+
+/// Copies the one server's program, which ships beside the hook program, to a fixed place the agents' configs name. Unlinked first: a
+/// running session may be executing it.
+fn install_forwarder(state_dir: &Path) -> Result<PathBuf, String> {
+    let hook = hook_binary_source().ok_or_else(|| "the programs this studio ships were not found".to_string())?;
+    let name = hook.file_name().and_then(|n| n.to_str()).unwrap_or_default().replace("jawata-hook", "jawata-forwarder");
+    let source = hook.with_file_name(name);
+    let target = state_dir.join("bin").join(FORWARDER_PROGRAM);
+    let copy = || -> std::io::Result<()> {
+        std::fs::create_dir_all(state_dir.join("bin"))?;
+        if target.exists() && std::fs::read(&target)? == std::fs::read(&source)? {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&target);
+        std::fs::copy(&source, &target)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    };
+    copy().map_err(|error| format!("{} could not be copied to {}: {error}", source.display(), target.display()))?;
+    Ok(target)
+}
+
+/// The client entry of the one server. It is off only when every workspace entry would be.
+fn forwarder_entry(program: &Path, routes: &Path, servers: &[ManagedDeployServer]) -> ManagedDeployServer {
+    ManagedDeployServer {
+        launch: Some(StdioLaunch { command: display_path(program), args: vec!["--routes".into(), display_path(routes)] }),
+        id: "jawata".to_string(),
+        workspace_name: "all workspaces".to_string(),
+        project_names: servers.iter().flat_map(|s| s.project_names.clone()).collect(),
+        project_paths: servers.iter().flat_map(|s| s.project_paths.clone()).collect(),
+        url: String::new(),
+        token: String::new(),
+        field_dir: String::new(),
+        disabled: servers.iter().all(|s| s.disabled),
+    }
+}
 
 /// Writes a file that holds keys: readable by its owner only from the first byte, written beside and renamed over.
 fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
@@ -14317,6 +14374,59 @@ judge was never told to give"
         assert!(routed().is_empty(), "{:?}", routed());
     }
 
+    /// 28h D58 (a): with the one server switched on, a deploy writes it as the only jawata entry, while the hooks keep an engine's own
+    /// address; switched off again, the workspace entries come back.
+    #[test]
+    fn a_deploy_with_the_one_server_writes_one_entry_and_the_hooks_keep_an_engine_address() {
+        let dir = unique_tempdir("one-server-deploy");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        settings.one_server = true;
+        service.config_store.write_settings(settings.clone()).unwrap();
+        for (name, workspace) in [("alpha", "alpha-ws"), ("beta", "beta-ws")] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: workspace.into(),
+                })
+                .expect("a project");
+        }
+        let config = dir.join("client-claude.json");
+        let jawata_entries = || -> serde_json::Map<String, serde_json::Value> {
+            let body: serde_json::Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+            body["mcpServers"].as_object().unwrap().clone()
+        };
+        let deploy = || {
+            TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+            let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+            TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+            result.expect("deployed")
+        };
+
+        let result = deploy();
+        let entries = jawata_entries();
+        assert_eq!(entries.keys().collect::<Vec<_>>(), ["jawata"], "{} {entries:?}", result.detail);
+        let command = entries["jawata"]["command"].as_str().unwrap();
+        assert!(command.ends_with("jawata-forwarder") && fs::read(command).unwrap() == b"a forwarder", "{command}");
+        assert_eq!(entries["jawata"]["args"][1], display_path(&service.config_store.paths().state_dir.join("routes.json")));
+        let hooks = fs::read_to_string(claude_scripts_dir().unwrap().join("hook_config.json")).expect("hook config");
+        assert!(hooks.contains("http://127.0.0.1:") && !hooks.contains("jawata-forwarder"), "{hooks}");
+
+        settings.one_server = false;
+        service.config_store.write_settings(settings).unwrap();
+        deploy();
+        assert_eq!(jawata_entries().keys().collect::<Vec<_>>(), ["jawata-alpha-ws", "jawata-beta-ws"]);
+    }
+
     /// 28h S15 (the carry from S12 slice 7): every reference the studio resolves for an engine it starts
     /// names the folder of the deployed seat files, the same folder `materialize_seats` and the seat deploy
     /// use, for a managed runtime and for a hand-built jar alike. Without it the engine's seat schedules
@@ -16141,6 +16251,7 @@ judge was never told to give"
                 "antigravity",
                 Some(mcp.to_string_lossy().into_owned()),
                 &servers,
+                &servers,
                 &settings.mcp_merge_mode,
                 false,
                 &mode,
@@ -16171,7 +16282,7 @@ judge was never told to give"
         std::fs::write(&rules, "my own rule\n").unwrap();
         let servers = vec![url_server("jawata-ws-a", 8800, "tok", false)];
         let deploy = |mode: DeployMode| {
-            service.deploy_to_client("antigravity", Some(mcp.to_string_lossy().into_owned()), &servers, &settings.mcp_merge_mode, false, &mode, false)
+            service.deploy_to_client("antigravity", Some(mcp.to_string_lossy().into_owned()), &servers, &servers, &settings.mcp_merge_mode, false, &mode, false)
         };
 
         let installed = deploy(DeployMode::Deploy);
@@ -16222,6 +16333,7 @@ judge was never told to give"
             "antigravity",
             Some(mcp.to_string_lossy().into_owned()),
             &vec![url_server("jawata-ws-a", 8800, "tok", false)],
+            &[url_server("jawata-ws-a", 8800, "tok", false)],
             &settings.mcp_merge_mode,
             false,
             &DeployMode::Deploy,
