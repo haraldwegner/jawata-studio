@@ -10241,7 +10241,65 @@ fn write_managed_stop(
         is_managed_stop_entry,
         backup_before_write,
     )?;
-    Ok(stop_changed || pre_changed)
+    let window_changed = set_auto_compact_window(settings_path, backup_before_write)?;
+    Ok(stop_changed || pre_changed || window_changed)
+}
+
+/// Where Claude's automatic compaction starts on a deploy (28h D58 (e)). A model with a 1M window compacts at about 967k by itself,
+/// which left too little room for one large step or a few pasted pictures; Claude Code caps the value at a smaller model's window.
+const AUTO_COMPACT_WINDOW: u64 = 900_000;
+
+/// The note beside the settings file that this studio set the window, and to what, so an undeploy takes back only its own.
+fn auto_compact_note(settings_path: &str) -> PathBuf {
+    Path::new(settings_path).parent().unwrap_or_else(|| Path::new(".")).join("jawata-studio").join("autocompact-window")
+}
+
+/// The settings file as an object; `None` when there is none to read or it does not parse, and then it is left alone.
+fn settings_object(settings_path: &str) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(settings_path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok().filter(serde_json::Value::is_object)
+}
+
+fn write_settings(settings_path: &str, root: &serde_json::Value, backup_before_write: bool) -> Result<(), String> {
+    if backup_before_write {
+        crate::backups::backup_before_write(Path::new(settings_path))?;
+    }
+    let next = serde_json::to_string_pretty(root).map_err(|error| format!("failed serializing settings json: {error}"))?;
+    fs::write(settings_path, next).map_err(|error| format!("failed writing {settings_path}: {error}"))
+}
+
+/// Sets the window where the person has set none of their own, by either name Claude Code reads.
+fn set_auto_compact_window(settings_path: &str, backup_before_write: bool) -> Result<bool, String> {
+    let Some(mut root) = settings_object(settings_path) else {
+        return Ok(false);
+    };
+    if root.get("autoCompactWindow").is_some() || root["env"].get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_some() {
+        return Ok(false);
+    }
+    root["autoCompactWindow"] = serde_json::json!(AUTO_COMPACT_WINDOW);
+    write_settings(settings_path, &root, backup_before_write)?;
+    let note = auto_compact_note(settings_path);
+    let _ = note.parent().map(fs::create_dir_all);
+    fs::write(&note, AUTO_COMPACT_WINDOW.to_string()).map_err(|error| format!("failed writing {}: {error}", note.display()))?;
+    Ok(true)
+}
+
+/// Takes the window back where the note says this studio set it and it still holds that value.
+fn remove_auto_compact_window(settings_path: &str, backup_before_write: bool) -> Result<bool, String> {
+    let note = auto_compact_note(settings_path);
+    let Some(set) = fs::read_to_string(&note).ok().and_then(|text| text.trim().parse::<u64>().ok()) else {
+        return Ok(false);
+    };
+    let _ = fs::remove_file(&note);
+    let Some(mut root) = settings_object(settings_path) else {
+        return Ok(false);
+    };
+    if root["autoCompactWindow"].as_u64() != Some(set) {
+        return Ok(false);
+    }
+    root.as_object_mut().expect("settings_object answers an object").remove("autoCompactWindow");
+    write_settings(settings_path, &root, backup_before_write)?;
+    Ok(true)
 }
 
 /// The settings section the client fires before it compacts a session.
@@ -10312,7 +10370,8 @@ fn remove_managed_stop(settings_path: &str, stop_path: &Path, backup_before_writ
         set_managed_hook_entry(settings_path, PRE_COMPACT_SECTION, None, is_managed_stop_entry, backup_before_write)?;
     let stop_changed =
         remove_managed_hook_section(settings_path, stop_path, "Stop", is_managed_stop_entry, backup_before_write)?;
-    Ok(pre_changed || stop_changed)
+    let window_changed = remove_auto_compact_window(settings_path, backup_before_write)?;
+    Ok(pre_changed || stop_changed || window_changed)
 }
 
 fn write_managed_primer(
@@ -16694,6 +16753,48 @@ judge was never told to give"
         assert!(!write_managed_stop(s, &stop, "http://u/mcp", "t", false, false).unwrap());
         assert_eq!(2, commands_of(&precompact_entries(&settings)).len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn window_of(settings: &Path) -> Option<u64> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+        v["autoCompactWindow"].as_u64()
+    }
+
+    /// 28h D58 (e): Claude's automatic compaction starts earlier, leaving room for a large step or pasted pictures.
+    #[test]
+    fn a_deploy_sets_an_earlier_compaction_window_and_an_undeploy_takes_back_only_its_own() {
+        let dir = unique_tempdir("compact-window");
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, r#"{"theme":"dark"}"#).unwrap();
+        let stop = dir.join("jawata-hook-stop");
+        std::fs::write(&stop, b"\x7fELF fake role binary").unwrap();
+        let s = settings.to_str().unwrap();
+        write_managed_stop(s, &stop, "http://u/mcp", "t", false, false).unwrap();
+        assert_eq!(Some(900_000), window_of(&settings));
+        assert!(!write_managed_stop(s, &stop, "http://u/mcp", "t", false, false).unwrap(), "a second deploy changes nothing");
+        remove_managed_stop(s, &stop, false).unwrap();
+        assert_eq!(None, window_of(&settings), "what the studio set goes");
+        assert!(std::fs::read_to_string(&settings).unwrap().contains("dark"), "and the person's other settings stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_persons_own_compaction_window_is_never_replaced_or_removed() {
+        for own in [r#"{"autoCompactWindow":300000}"#, r#"{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"300000"}}"#] {
+            let dir = unique_tempdir("compact-window-own");
+            let settings = dir.join("settings.json");
+            std::fs::write(&settings, own).unwrap();
+            let stop = dir.join("jawata-hook-stop");
+            std::fs::write(&stop, b"\x7fELF fake role binary").unwrap();
+            let s = settings.to_str().unwrap();
+            write_managed_stop(s, &stop, "http://u/mcp", "t", false, false).unwrap();
+            let before = window_of(&settings);
+            assert_ne!(Some(900_000), before, "{own}");
+            remove_managed_stop(s, &stop, false).unwrap();
+            assert_eq!(before, window_of(&settings), "{own}");
+            assert!(std::fs::read_to_string(&settings).unwrap().contains("300000"), "{own}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
