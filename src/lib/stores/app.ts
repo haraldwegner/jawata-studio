@@ -25,6 +25,7 @@ import {
   deleteWorkspace as deleteWorkspaceApi,
   setWorkspaceMaxHeap as setWorkspaceMaxHeapApi,
   setWorkspaceDebuggable as setWorkspaceDebuggableApi,
+  setWorkspacePlansFolder as setWorkspacePlansFolderApi,
   renameProject as renameProjectApi,
   updateSettings,
   type CleanupSummary,
@@ -192,6 +193,11 @@ export function createAppStore() {
       () => setWorkspaceMaxHeapApi(workspaceName, maxHeapMb),
       syncDashboard
     );
+  }
+
+  /** z35: the folder one workspace keeps its plans in. */
+  async function setWorkspacePlansFolder(workspaceName: string, folder: string | null) {
+    await busyAction("Saving the plans folder", BUDGET_MS.quick, () => setWorkspacePlansFolderApi(workspaceName, folder), syncDashboard);
   }
 
   /** studio#29: turn the debug agent on or off for one workspace's resident. */
@@ -621,6 +627,7 @@ export function createAppStore() {
     deleteWorkspaceEntry,
     setWorkspaceHeapBound,
     setWorkspaceDebuggable,
+    setWorkspacePlansFolder,
     renameProjectEntry,
     deleteProjectEntry,
     deleteAllProjectEntries,

@@ -272,6 +272,8 @@ export interface WorkspaceRuntimeSetting {
   /** The JDWP port it listens on when it does — loopback only. Null whenever
    * `debuggable` is false, because the port IS the toggle. */
   debugPort?: number | null;
+  /** z35: the workspace's own plans folder; null when none is named. */
+  plansFolder?: string | null;
 }
 
 /** Inventory of available runtime services. */
@@ -432,6 +434,11 @@ export function setWorkspaceMaxHeap(
  * effect at that workspace's NEXT start, and unlike the heap ceiling that is
  * not a choice: a debug agent cannot be added to a running JVM. The port is
  * allocated by the backend and bound to loopback. */
+/** z35: names (or, with null, forgets) the folder this workspace keeps its plans in. Applies at its next start. */
+export function setWorkspacePlansFolder(workspaceName: string, folder: string | null): Promise<ManagerDashboard> {
+  return invoke("set_workspace_plans_folder_command", { workspaceName, folder });
+}
+
 export function setWorkspaceDebuggable(
   workspaceName: string,
   debuggable: boolean

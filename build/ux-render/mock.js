@@ -65,7 +65,7 @@ const dashboard = {
         { id: "file:eclipse-5555555555555555.json", name: "next", path: null, running: false, newerJawata: true, statusText: "Eclipse workspace (newer jawata)", projects: [] },
       ]
     : [],
-  workspaceRuntimeSettings: ws.map((w) => ({ workspaceName: w, maxHeapMb: null, effectiveMaxHeapMb: 2048, debuggable: false, debugPort: null })),
+  workspaceRuntimeSettings: ws.map((w) => ({ workspaceName: w, maxHeapMb: null, effectiveMaxHeapMb: 2048, debuggable: false, debugPort: null, plansFolder: w === "javata-dev" ? "/work/plans/javata-dev" : null })),
 };
 const bundles = ["org.jawata.core", "org.jawata.mcp", "org.jawata.boot", "com.example"];
 const areas = Array.from({ length: 54 }, (_, i) => `org.jawata.mcp.area${i}`);

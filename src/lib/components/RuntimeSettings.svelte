@@ -92,6 +92,7 @@
     setWorkspaceHeapBound: { workspaceName: string; maxHeapMb: number | null };
     /** studio#29: turn the resident's debug agent on or off for this workspace. */
     setWorkspaceDebuggable: { workspaceName: string; debuggable: boolean };
+    setWorkspacePlansFolder: { workspaceName: string; folder: string | null };
   }>();
 
   const SUCCESS_FADE_MS = 3000;
@@ -434,6 +435,11 @@
   })();
 
   $: interactionDisabled = disabled || !hasHydratedSettings;
+
+  async function choosePlansFolder(workspaceName: string) {
+    const selected = await open({ directory: true, multiple: false, title: `Where ${workspaceName} keeps its plans` });
+    if (typeof selected === "string") dispatch("setWorkspacePlansFolder", { workspaceName, folder: selected });
+  }
 
   async function chooseDataRoot() {
     const selected = await open({
@@ -870,9 +876,9 @@
         <section class="machine-control-card compact-card stack">
           <h4>Workspace Runtime</h4>
           <p class="muted">
-            Each workspace gets this heap ceiling. Leave a box empty to use the
-            2048 MB default. Both settings apply the next time that workspace starts —
-            neither a running JVM's ceiling nor its debug agent can be changed.
+            Each workspace has its own heap ceiling (leave the box empty for the 2048 MB
+            default), plans folder and debug switch. All three apply the next time that
+            workspace starts; a running one is not changed.
           </p>
           {#if workspaceRuntimeSettings.length === 0}
             <p class="muted">No workspaces yet.</p>
@@ -897,6 +903,17 @@
                 {:else}
                   <span class="muted">Starts with {row.effectiveMaxHeapMb} MB{row.maxHeapMb == null ? " (default)" : ""}.</span>
                 {/if}
+                <!-- z35: plans are the workspace's own, never one folder for the machine. -->
+                <div class="plans-row">
+                  <span class="muted">Plans folder</span>
+                  <span title="The folder where this workspace keeps its sprint plans. It reaches the workspace's engine at its next start.">{row.plansFolder ?? "none named"}</span>
+                  <button type="button" disabled={interactionDisabled} on:click|preventDefault={() => choosePlansFolder(row.workspaceName)}
+                    title="Pick the folder where this workspace keeps its sprint plans. Applies at its next start.">Choose…</button>
+                  {#if row.plansFolder}
+                    <button type="button" disabled={interactionDisabled} on:click|preventDefault={() => dispatch("setWorkspacePlansFolder", { workspaceName: row.workspaceName, folder: null })}
+                      title="Forget this folder; the files in it are not touched.">Clear</button>
+                  {/if}
+                </div>
                 <!-- studio#29: an open JDWP port runs arbitrary code in that
                      resident's JVM, so this is off unless the user asks, it
                      binds loopback only, and the label says both. -->
@@ -1035,3 +1052,13 @@
     Save settings
   </button>
 </div>
+
+<style>
+  /* z35: the path sits beside its label and the buttons stay their own size. */
+  .plans-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+</style>

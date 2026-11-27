@@ -641,6 +641,8 @@
             appStore.setWorkspaceHeapBound(event.detail.workspaceName, event.detail.maxHeapMb)}
           on:setWorkspaceDebuggable={(event) =>
             appStore.setWorkspaceDebuggable(event.detail.workspaceName, event.detail.debuggable)}
+          on:setWorkspacePlansFolder={(event) =>
+            appStore.setWorkspacePlansFolder(event.detail.workspaceName, event.detail.folder)}
           on:cleanGeneratedData={() => appStore.cleanAllGeneratedData()}
           on:cleanLogs={() => appStore.cleanAllLogs()}
           on:cleanWorkspaces={() => appStore.cleanAllWorkspaces()}

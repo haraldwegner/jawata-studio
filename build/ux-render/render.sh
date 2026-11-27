@@ -121,4 +121,7 @@ expect seats "/consult"
 expect seats-open "Compaction size"
 expect seats-open "Reset to default"
 expect seats-open "Cursor-Grok cannot be restricted from writing."
+# 28h z35 (his words 2026-11-22: plans are the workspace's, not one folder for the machine): each workspace names its own plans folder.
+expect settings "Plans folder"
+expect settings "/work/plans/javata-dev"
 exit $fail
