@@ -19,7 +19,8 @@
   // client's MCP configuration).
   import { createEventDispatcher, onMount } from "svelte";
   import { adapterNotice } from "../adapterNotice";
-  import { brainNote, canConnect, selectedValue } from "../seatBrainChoice";
+  import { canConnect, selectedValue } from "../seatBrainChoice";
+  import { seatGroups, seatWarnings } from "../seatLayout";
   import { brainCheckError } from "../seatErrors";
   import { loginFailures, type LoginFailure } from "../loginFailures";
   import {
@@ -161,9 +162,8 @@
     if (!seat.brain) options.push({ value: "|", label: "not set" });
     if (isConversation(seat)) {
       for (const b of brains.filter((x) => view?.acpBrains.includes(x.id))) {
-        const note = brainNote(b, seat.changesCode);
-        options.push({ value: `${b.id}|`, label: `${b.label} — its default model${note}` });
-        for (const m of sessionModels[b.id] ?? []) options.push({ value: `${b.id}|${m}`, label: `${b.label} — ${m}${note}` });
+        options.push({ value: `${b.id}|`, label: `${b.label} — its default model` });
+        for (const m of sessionModels[b.id] ?? []) options.push({ value: `${b.id}|${m}`, label: `${b.label} — ${m}` });
       }
       // The select picks the listed model the saved one stands for (selectedValue); a line saying the choice is not available is added only
       // when this machine offers nothing of the brain at all (his words, 2026-11-17).
@@ -176,18 +176,15 @@
       return options;
     }
     for (const b of brains.filter((x) => x.hirable && x.installed)) {
-      // A brain whose writes no mechanism refuses (Cursor, Antigravity) cannot keep a seat that must not write from writing. The engine does
-      // not prevent the choice (28h z56): the person is told, and only on a seat that is not allowed to change code.
-      const note = brainNote(b, seat.changesCode);
       options.push({
         value: `${b.id}|`,
-        label: `${b.label} — ${b.takesModel ? "its default model" : "chooses its own model"}${note}`,
+        label: `${b.label} — ${b.takesModel ? "its default model" : "chooses its own model"}`,
       });
       if (b.takesModel) {
         // 28h D57 (c): a brain the chat also runs on is offered the engine's one catalogue, what its own session offers, so every seat
         // is offered the list main is; only a brain with no session of its own falls back to the models its check read.
         const models = view?.acpBrains.includes(b.id) ? sessionModels[b.id] : b.models;
-        for (const m of models ?? []) options.push({ value: `${b.id}|${m}`, label: `${b.label} — ${m}${note}` });
+        for (const m of models ?? []) options.push({ value: `${b.id}|${m}`, label: `${b.label} — ${m}` });
       }
     }
     // The select picks the listed model the saved one stands for (selectedValue). The saved brain is shown with a note only when this machine
@@ -229,12 +226,6 @@
     return brains.find((b) => b.id === id)?.label ?? id;
   }
 
-  /** How a person reaches the seat, shown beside its name: the command, or where it runs. */
-  function invocation(seat: SeatRow): string {
-    if (seat.command) return seat.command;
-    return seat.pipeline ? "inside /sprint" : "hired by a seat";
-  }
-
   function invocationHint(seat: SeatRow): string {
     if (seat.command) return `Type ${seat.command} in your agent's chat to run this seat.`;
     return seat.pipeline
@@ -243,13 +234,14 @@
   }
 
   function onHint(seat: SeatRow): string {
-    return `Ticked: ${seat.command} is available in your agents. Unticked: ${seat.command} is removed from them, at once. The seat itself is kept either way.`;
+    return seat.enabled
+      ? `On: you can type ${seat.command} in your agents. Click to remove it from them, at once. A lead can still hire this role.`
+      : `Off: ${seat.command} is not in your agents. Click to add it again.`;
   }
 
-  const FIRES_HINT = "When this seat is meant to be used: the point in your work at which an agent is sent to it.";
   const BRAIN_HINT = "Typed as a command, a seat runs on your own agent; this is the brain a HIRE of it starts: the agent program, and the model, — logged in with your account on this machine. Choosing one first runs a one-word test through it (Claude Code: under a cent, measured) and is saved only if it answers. The list is read from the programs installed here.";
   const CONVERSATION_BRAIN_HINT = "The brain and model a new conversation with this seat starts on. The models listed are the ones that brain's own session offers; the chat can change the model of a running conversation. Choosing one first runs a one-word test through the brain and is saved only if it answers.";
-  const RESET_HINT = "Discards your changes to this seat and takes the version this studio ships. Your changed file is kept beside it as a backup.";
+  const RESET_HINT = "Puts this role back to what this studio ships, its model included. Your changed file is kept beside it as a backup.";
   onMount(() => {
     void load();
     // A choice made in the chat or in Agent Control is the same entry. The page reads it again without being asked.
@@ -266,39 +258,7 @@
     }
   }
 
-  /** The first sentence of a seat's purpose: the whole of it sits in the folded row. */
-  function firstSentence(text: string): string {
-    const end = text.search(/[.!?](\s|$)/);
-    return end < 0 ? text : text.slice(0, end + 1);
-  }
-
-  // Three groups by how a person reaches a seat — the question the view answers first. A seat
-  // with a command is typed; one that is a step of /sprint has no command of its own; the rest
-  // are hired by another seat and only their brain is the person's to choose.
-  $: groups = view
-    ? [
-        {
-          title: "Who you talk to",
-          hint: "The principal is the agent you talk to in the jawata chat. btw is the side discussion in the panel on the right. The brain chosen here is what the next conversation runs on; you can change the principal's during a conversation on its row in Agent Control.",
-          seats: view.seats.filter(isConversation),
-        },
-        {
-          title: "You type these",
-          hint: "Each has a command you type in your agent's chat. The On switch adds or removes that command in your agents.",
-          seats: view.seats.filter((seat) => seat.command && !isConversation(seat)),
-        },
-        {
-          title: "Another seat hires these",
-          hint: "They have no command. A seat hires one for a job, gives it a brief and checks what comes back. You choose only which brain they use.",
-          seats: view.seats.filter((seat) => !seat.command && !seat.pipeline && !isConversation(seat)),
-        },
-        {
-          title: "Inside /sprint",
-          hint: "The two steps of /sprint. They have no command of their own.",
-          seats: view.seats.filter((seat) => !seat.command && seat.pipeline),
-        },
-      ].filter((group) => group.seats.length > 0)
-    : [];
+  $: groups = view ? seatGroups(view.seats) : [];
 </script>
 
 <!-- The app's own view skeleton, copied from the Memory and Reporting views rather than styled
@@ -308,17 +268,6 @@
      `settings-grid`; seats are of similar height, so the pairs line up. -->
 <section class="panel stack runtime-settings-root seats-root">
   <h2>Seats</h2>
-  {#if view}
-    <p
-      class="summary-line"
-      title="A seat is a narrow engineering role an agent can take. Open a row for when it is used, its brain and which of your agents get its command."
-    >
-      <strong>{view.seats.filter((seat) => seat.command && !isConversation(seat)).length}</strong> you type ·
-      {view.seats.filter((seat) => !seat.command && !seat.pipeline && !isConversation(seat)).length} hired by other seats ·
-      {view.seats.filter((seat) => !seat.command && seat.pipeline).length} inside /sprint
-    </p>
-  {/if}
-
   {#if loadError}
     <p class="project-error">{loadError}</p>
   {/if}
@@ -339,45 +288,40 @@
       <section class="seat-group">
         <h3 title={group.hint}>{group.title}</h3>
         {#each group.seats as seat (seat.name)}
-          <div class="seat-line" class:seat-off={!seat.enabled}>
-            {#if seat.deployable}
-              <label class="checkbox-row seat-on" title={onHint(seat)}>
-                <input
-                  checked={seat.enabled}
-                  disabled={disabled || busy}
-                  on:change={(e) =>
-                    apply(seat, { setting: "enabled", value: e.currentTarget.checked })}
-                  type="checkbox"
-                />
-                <span>On</span>
-              </label>
-            {:else}
-              <span class="seat-on"></span>
-            {/if}
-          <details class="fold seat-row">
+          {@const status = brains.find((b) => b.id === seat.brain)}
+          <details class="fold seat-row" class:seat-off={!seat.enabled}>
             <summary>
-              <span class="seat-name" title={invocationHint(seat)}>
-                {seat.name}{#if seat.command} <span class="seat-command">({seat.command})</span>{/if}
+              <span class="seat-head">
+                <span class="seat-name" title={invocationHint(seat)}>{seat.name}</span>
+                {#if seat.deployable}
+                  <!-- The command is its own switch (28h D58 (g)): the click changes it and does not open the row. -->
+                  <button
+                    type="button"
+                    class="seat-command"
+                    class:off={!seat.enabled}
+                    aria-pressed={seat.enabled}
+                    disabled={disabled || busy}
+                    title={onHint(seat)}
+                    on:click|preventDefault|stopPropagation={() => apply(seat, { setting: "enabled", value: !seat.enabled })}
+                  >{seat.command}</button>
+                {/if}
+                {#if status && status.installed && status.login === "notLoggedIn"}
+                  <span class="project-error" title="This seat's brain is not connected, so a hire or a chat on it will not start. Open the seat and press Connect.">not connected</span>
+                {/if}
               </span>
-              {#if brains.find((b) => b.id === seat.brain && b.installed && b.login === "notLoggedIn")}
-                <span class="project-error seat-note" title="This seat's brain is not connected, so a hire or a chat on it will not start. Open the seat and press Connect.">not connected</span>
-              {/if}
-              <span class="seat-first muted">{firstSentence(seat.purpose)}</span>
+              <span class="seat-text muted">{seat.purpose}</span>
             </summary>
 
-            <div class="fold-body">
-              <p class="seat-purpose">{seat.purpose}</p>
-              <!-- The one local style: the shared sheet has no label/value list, and its global
-                   `dd` clamps every value to one line. -->
-              <dl class="seat-facts">
-                <dt title={FIRES_HINT}>When</dt>
-                <dd title={FIRES_HINT}>{seat.fires}</dd>
-                <dt title={isConversation(seat) ? CONVERSATION_BRAIN_HINT : BRAIN_HINT}>Brain</dt>
-                <dd title={isConversation(seat) ? CONVERSATION_BRAIN_HINT : BRAIN_HINT}>
-                  {#if brains.length === 0}
-                    {brainsChecking ? "checking which brains this machine has…" : (seat.brain ? brainLabel(seat.brain) : "not set")}
-                  {:else}
-                    {@const status = brains.find((b) => b.id === seat.brain)}
+            <div class="seat-body">
+              {#if brains.length === 0}
+                <p class="muted">
+                  {brainsChecking ? "checking which brains this machine has…" : (seat.brain ? brainLabel(seat.brain) : "no model set")}
+                </p>
+              {:else}
+                {@const warnings = seatWarnings(status, seat.changesCode)}
+                <div class="seat-controls">
+                  <label class="seat-model" title={isConversation(seat) ? CONVERSATION_BRAIN_HINT : BRAIN_HINT}>
+                    <span>Model</span>
                     <select
                       class="seat-brain"
                       value={selectedValue(seat.brain, seat.model, modelsOf(seat, sessionModels))}
@@ -388,67 +332,66 @@
                         <option value={option.value}>{option.label}</option>
                       {/each}
                     </select>
-                    {#if testing[seat.name]}
-                      <span class="seat-note">Testing — one word through the brain…</span>
-                    {:else if lastTest[seat.name]}
-                      {@const t = lastTest[seat.name]}
-                      {#if t.ok}
-                        <span class="seat-note">
-                          Tested: answered “{t.answer}” in {t.seconds.toFixed(1)} s{#if t.modelsUsed.length > 0} · {t.modelsUsed[0]}{/if}{#if t.costUsd !== null} · ${t.costUsd.toFixed(3)}{/if}
-                        </span>
-                      {:else}
-                        <span class="project-error seat-note">{brainLabel(t.brain)} did not answer: {t.error}</span>
-                        <span class="seat-note">To log in, run <code>{t.loginCommand}</code> in a terminal, then choose it again. The previous choice is kept.</span>
-                      {/if}
-                    {:else if status && canConnect(status)}
-                      {#if status.login === "notLoggedIn"}
-                        <span class="project-error seat-note">{status.label} is not connected{status.reason ? `: ${status.reason}` : ""}</span>
-                      {:else}
-                        <span class="seat-note muted">{status.label} cannot say whether it is connected.</span>
-                      {/if}
-                      {#if connecting[status.id]}
-                        <span class="seat-note">
-                          The login of {status.label} was started: finish it in your browser, then
-                          <button class="seat-connect" on:click={() => checkAgain(status)} title="Asks {status.label} whether it is logged in now.">Check again</button>
-                        </span>
-                      {:else}
-                        <span class="seat-note">
-                          <button
-                            class="seat-connect"
-                            disabled={disabled}
-                            on:click={() => connect(status)}
-                            title="Starts {status.label}'s own login ({status.loginCommand}). Your browser opens: sign in and give it permission there. Until then a seat set to {status.label} cannot be hired."
-                          >Connect {status.label}</button>
-                        </span>
-                      {/if}
-                    {:else if status && !status.installed}
-                      <span class="project-error seat-note">{status.reason}</span>
-                    {/if}
-                    {#if isConversation(seat)}
-                      {#each view.missingAdapters ?? [] as missing (missing.brain)}
-                        {@const notice = adapterNotice(brainLabel(missing.brain), missing)}
-                        <span class="seat-note" title="The chat talks to a brain through its agent adapter. The studio downloads no agent program: you run the command, then open this tab again.">
-                          {notice.before} <code>{notice.command}</code> {notice.after}
-                        </span>
-                      {/each}
-                    {/if}
+                  </label>
+                  <button
+                    type="button"
+                    disabled={disabled || busy || !seat.customised}
+                    on:click={() => apply(seat, { setting: "reset" })}
+                    title={RESET_HINT}
+                  >
+                    Reset to default
+                  </button>
+                </div>
+                {#if warnings.length > 0}
+                  <p class="seat-warn" title={warnings.join(" ")}>⚠ {warnings.join(" ")}</p>
+                {/if}
+                {#if testing[seat.name]}
+                  <span class="seat-note">Testing — one word through the brain…</span>
+                {:else if lastTest[seat.name]}
+                  {@const t = lastTest[seat.name]}
+                  {#if t.ok}
+                    <span class="seat-note">
+                      Tested: answered “{t.answer}” in {t.seconds.toFixed(1)} s{#if t.modelsUsed.length > 0} · {t.modelsUsed[0]}{/if}{#if t.costUsd !== null} · ${t.costUsd.toFixed(3)}{/if}
+                    </span>
+                  {:else}
+                    <span class="project-error seat-note">{brainLabel(t.brain)} did not answer: {t.error}</span>
+                    <span class="seat-note">To log in, run <code>{t.loginCommand}</code> in a terminal, then choose it again. The previous choice is kept.</span>
                   {/if}
-                </dd>
-              </dl>
-
-              {#if seat.customised}
-                <button
-                  disabled={disabled || busy}
-                  on:click={() => apply(seat, { setting: "reset" })}
-                  title={RESET_HINT}
-                  type="button"
-                >
-                  Reset to shipped
-                </button>
+                {:else if status && canConnect(status)}
+                  {#if status.login === "notLoggedIn"}
+                    <span class="project-error seat-note">{status.label} is not connected{status.reason ? `: ${status.reason}` : ""}</span>
+                  {:else}
+                    <span class="seat-note muted">{status.label} cannot say whether it is connected.</span>
+                  {/if}
+                  {#if connecting[status.id]}
+                    <span class="seat-note">
+                      The login of {status.label} was started: finish it in your browser, then
+                      <button class="seat-connect" on:click={() => checkAgain(status)} title="Asks {status.label} whether it is logged in now.">Check again</button>
+                    </span>
+                  {:else}
+                    <span class="seat-note">
+                      <button
+                        class="seat-connect"
+                        disabled={disabled}
+                        on:click={() => connect(status)}
+                        title="Starts {status.label}'s own login ({status.loginCommand}). Your browser opens: sign in and give it permission there. Until then a seat set to {status.label} cannot be hired."
+                      >Connect {status.label}</button>
+                    </span>
+                  {/if}
+                {:else if status && !status.installed}
+                  <span class="project-error seat-note">{status.reason}</span>
+                {/if}
+                {#if isConversation(seat)}
+                  {#each view.missingAdapters ?? [] as missing (missing.brain)}
+                    {@const notice = adapterNotice(brainLabel(missing.brain), missing)}
+                    <span class="seat-note" title="The chat talks to a brain through its agent adapter. The studio downloads no agent program: you run the command, then open this tab again.">
+                      {notice.before} <code>{notice.command}</code> {notice.after}
+                    </span>
+                  {/each}
+                {/if}
               {/if}
             </div>
           </details>
-          </div>
         {/each}
       </section>
     {/each}
@@ -466,80 +409,88 @@
     margin: 0.6rem 0 0;
     color: var(--text-soft);
   }
-  /* One row per seat: name and command, the On switch, then what it is for in one sentence. The
-     sentence wraps rather than being cut, so nothing in it is hidden behind an ellipsis. */
-  /* S19-44 (his look at 4.4.10): the fold sign and the name sit level with the FIRST line of the sentence, not
-     halfway down its two lines; the shared `.fold > summary` rule centres, so only the Seats rows override it. */
+  /* 28h D58 (g): the left column holds only the role's name and its command; the description, the controls and the warning share the
+     right column. S19-44: the fold sign and the name sit level with the first line of the description. */
   .seat-row > summary {
     flex-wrap: wrap;
     row-gap: 0.2rem;
     align-items: flex-start;
   }
-  /* One width for every name so every sentence starts at one edge: `javadoc-writer (/javadocs)` is the longest
-     (about 17rem) and pushed its own sentence right when the column was 13rem. */
+  .seat-head {
+    flex: 0 0 19rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+  }
   .seat-name {
-    flex: 0 0 18rem;
     font-weight: 600;
   }
   .seat-command {
+    border-radius: 999px;
+    border-color: rgba(var(--accent-rgb), 0.45);
+    background: transparent;
     color: var(--accent-soft);
     font-weight: 500;
+    padding: 0 0.6rem;
   }
-  /* The switch sits BESIDE the fold, not inside its <summary>: a control inside a summary can toggle the
-     fold as well as itself in some engines. */
-  .seat-line {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.6rem;
+  .seat-command.off {
+    border-color: var(--line);
+    color: var(--muted);
+    text-decoration: line-through;
   }
-  .seat-line .seat-row {
-    flex: 1;
-    min-width: 0;
-  }
-  .seat-on {
-    flex: 0 0 3.6rem;
-    margin: 0.65rem 0 0;
-    font-weight: 400;
-  }
-  .seat-first {
+  .seat-text {
     flex: 1 1 22rem;
     font-weight: 400;
   }
-  .seat-off {
+  .seat-off .seat-name,
+  .seat-off .seat-text {
     opacity: 0.6;
   }
-  /* The purpose is what a person decides on, so it reads at body size, not as a muted aside. */
-  .seat-purpose {
-    margin: 0;
-    color: var(--text-soft);
-    font-size: 0.95rem;
-    line-height: 1.45;
-  }
-  .seat-facts {
+  /* The controls fill the width under the description and start at its left edge: the row's own padding and fold sign, the name
+     column and the gap after it. Measured in the rendered page: the description starts 21.45rem in. */
+  .seat-body {
+    margin: 0.5rem 0.9rem 0.7rem 21.45rem;
     display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 0.35rem 0.9rem;
-    margin: 0;
-    font-size: 0.9rem;
+    gap: 0.4rem;
   }
-  .seat-facts dt {
+  .seat-controls {
+    display: flex;
+    gap: 0.9rem;
+    align-items: center;
+  }
+  .seat-model {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
     color: var(--muted);
   }
-  /* A login failure is something to act on, so it reads at the size of the line it sits in. */
-  .seat-facts .project-error {
-    font-size: inherit;
-  }
   .seat-brain {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
+  }
+  .seat-controls button {
+    flex: 0 0 auto;
+  }
+  .seat-warn {
+    margin: 0;
+    color: var(--warn);
+    font-size: 0.9rem;
   }
   .seat-note {
     display: block;
-    margin-top: 0.3rem;
   }
-  .seat-facts dd {
-    display: block;
-    -webkit-line-clamp: unset;
-    line-clamp: unset;
-    overflow: visible;
+  @media (max-width: 900px) {
+    .seat-head {
+      flex-basis: 100%;
+    }
+    .seat-body {
+      margin-left: 0;
+    }
+    .seat-controls {
+      flex-wrap: wrap;
+    }
   }
 </style>
