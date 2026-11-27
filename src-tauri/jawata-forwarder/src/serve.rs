@@ -1,0 +1,526 @@
+//! The forwarder as a server: one tool list for all workspaces, and each call passed to the engine the routing rules name. It never
+//! ends because an engine failed; it says which workspace did not answer and goes on.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::route::{route, Handles, Project, Route, Workspace};
+
+/// Clients cut server instructions here (Claude Code, measured on tool explanations).
+const INSTRUCTIONS_LIMIT: usize = 4_096;
+/// How long a question the forwarder asks for itself may take. A person's call has no limit of ours.
+const OWN_QUESTION: Duration = Duration::from_secs(5);
+const ADDED_KEY: &str = "The key of a project of the workspace this call is for; needed only when no file path in the call and not the session's folder says which.";
+
+/// One running engine, as the routes file names it.
+struct Engine {
+    name: String,
+    url: String,
+    token: String,
+    /// `None` until opened; then the session id the engine gave, if it gave one.
+    session: Mutex<Option<Option<String>>>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// The routes file's text the engines were read from.
+    routes: String,
+    engines: Vec<Arc<Engine>>,
+    /// By workspace name; kept when an engine stops answering, so its calls still go to it and it can be named.
+    projects: HashMap<String, Vec<Project>>,
+    tools: Vec<Value>,
+    /// The tools that declare `projectKey` themselves; from any other it is taken out before the call is passed on.
+    declare_key: HashSet<String>,
+    /// The first reachable engine's own guidance, without its sentence about being one of several servers.
+    guidance: String,
+}
+
+/// One agent session's forwarder.
+pub struct Forwarder {
+    routes_file: PathBuf,
+    session_folder: Option<String>,
+    http: reqwest::blocking::Client,
+    known: Mutex<Known>,
+    handles: Mutex<Handles>,
+    in_flight: Mutex<HashMap<String, Arc<Engine>>>,
+}
+
+fn answer(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn told(text: String) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": true})
+}
+
+impl Forwarder {
+    pub fn new(routes_file: PathBuf, session_folder: Option<String>) -> Self {
+        let http = reqwest::blocking::Client::builder()
+            .timeout(None::<Duration>)
+            .connect_timeout(Duration::from_secs(3))
+            // a connection kept from before an engine restarted would be written to and never answered
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap_or_default();
+        Forwarder {
+            routes_file,
+            session_folder,
+            http,
+            known: Mutex::new(Known::default()),
+            handles: Mutex::new(Handles::default()),
+            in_flight: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Answers one message of the client; a notification has no answer.
+    pub fn handle(&self, message: &Value) -> Option<Value> {
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+        let Some(id) = message.get("id").filter(|id| !id.is_null()) else {
+            if method == "notifications/cancelled" {
+                self.cancel(&params);
+            }
+            return None;
+        };
+        Some(match method {
+            "initialize" => answer(id, self.hello(&params)),
+            "ping" => answer(id, json!({})),
+            "tools/list" => answer(id, json!({"tools": self.tools()})),
+            "tools/call" => answer(id, self.call(id, &params)),
+            _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("jawata has no method {method}")}}),
+        })
+    }
+
+    /// The engines the routes file names now; read again only when the file changed.
+    fn engines(&self) -> Vec<Arc<Engine>> {
+        let text = std::fs::read_to_string(&self.routes_file).unwrap_or_default();
+        let mut known = self.known.lock().unwrap();
+        if known.routes != text {
+            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            known.engines = parsed["workspaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|w| {
+                    let engine = Engine {
+                        name: w["name"].as_str()?.to_string(),
+                        url: w["url"].as_str()?.to_string(),
+                        token: w["token"].as_str().unwrap_or("").to_string(),
+                        session: Mutex::new(None),
+                    };
+                    Some(Arc::new(engine))
+                })
+                .collect();
+            known.projects.clear();
+            known.routes = text;
+        }
+        known.engines.clone()
+    }
+
+    fn post(&self, engine: &Engine, session: Option<&str>, message: &Value, limit: Option<Duration>) -> Result<reqwest::blocking::Response, String> {
+        let mut request = self
+            .http
+            .post(&engine.url)
+            .header("Authorization", format!("Bearer {}", engine.token))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .body(message.to_string());
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        if let Some(limit) = limit {
+            request = request.timeout(limit);
+        }
+        request.send().map_err(|e| e.to_string())
+    }
+
+    /// The engine's session, opening it first when there is none, with what the engine said of itself when it was just opened.
+    fn open(&self, engine: &Engine) -> Result<(Option<String>, Option<String>), String> {
+        let mut session = engine.session.lock().unwrap();
+        if let Some(open) = session.as_ref() {
+            return Ok((open.clone(), None));
+        }
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params":
+            {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "jawata-forwarder", "version": env!("CARGO_PKG_VERSION")}}});
+        let response = self.post(engine, None, &hello, Some(OWN_QUESTION))?;
+        if !response.status().is_success() {
+            return Err(format!("it answered {}", response.status()));
+        }
+        let given = response.headers().get("Mcp-Session-Id").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let body: Value = response.json().map_err(|e| e.to_string())?;
+        *session = Some(given.clone());
+        Ok((given, body["result"]["instructions"].as_str().map(str::to_string)))
+    }
+
+    /// One request to one engine, answering its whole JSON-RPC reply. An engine that no longer knows the session is opened again once.
+    fn ask(&self, engine: &Engine, method: &str, params: Value, limit: Option<Duration>) -> Result<Value, String> {
+        let message = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
+        let mut again = true;
+        loop {
+            let (session, guidance) = self.open(engine)?;
+            if let Some(guidance) = guidance {
+                let own = guidance.split("THIS SERVER'S WORKSPACE").next().unwrap_or("").trim().to_string();
+                self.known.lock().unwrap().guidance = own;
+            }
+            let forget = || *engine.session.lock().unwrap() = None;
+            let response = self.post(engine, session.as_deref(), &message, limit).inspect_err(|_| forget())?;
+            let status = response.status();
+            if status.as_u16() == 404 && again {
+                forget();
+                again = false;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(format!("it answered {status}"));
+            }
+            return response.json().map_err(|e| e.to_string());
+        }
+    }
+
+    /// Every running workspace with the projects its engine reports; an engine is asked once, and again only after the routes changed.
+    fn workspaces(&self, engines: &[Arc<Engine>]) -> Vec<Workspace> {
+        engines
+            .iter()
+            .map(|engine| {
+                let held = self.known.lock().unwrap().projects.get(&engine.name).cloned();
+                let projects = held.unwrap_or_else(|| {
+                    let asked = self.ask(engine, "tools/call", json!({"name": "project", "arguments": {"action": "list"}}), Some(OWN_QUESTION));
+                    let Some(projects) = asked.ok().and_then(|reply| projects_of(&reply)) else {
+                        return Vec::new();
+                    };
+                    self.known.lock().unwrap().projects.insert(engine.name.clone(), projects.clone());
+                    projects
+                });
+                Workspace { name: engine.name.clone(), projects }
+            })
+            .collect()
+    }
+
+    /// The one tool list: the first engine's that answers, each tool able to name a project. The last list is kept for when none does.
+    fn tools(&self) -> Vec<Value> {
+        for engine in self.engines() {
+            let Ok(reply) = self.ask(&engine, "tools/list", json!({}), Some(OWN_QUESTION)) else { continue };
+            let Some(listed) = reply["result"]["tools"].as_array() else { continue };
+            let mut declare_key = HashSet::new();
+            let tools: Vec<Value> = listed
+                .iter()
+                .map(|tool| {
+                    let mut tool = tool.clone();
+                    if tool["inputSchema"]["properties"]["projectKey"].is_object() {
+                        declare_key.insert(tool["name"].as_str().unwrap_or("").to_string());
+                    } else {
+                        tool["inputSchema"]["properties"]["projectKey"] = json!({"type": "string", "description": ADDED_KEY});
+                    }
+                    tool
+                })
+                .collect();
+            let mut known = self.known.lock().unwrap();
+            (known.tools, known.declare_key) = (tools.clone(), declare_key);
+            return tools;
+        }
+        self.known.lock().unwrap().tools.clone()
+    }
+
+    fn hello(&self, params: &Value) -> Value {
+        let engines = self.engines();
+        let workspaces = self.workspaces(&engines);
+        let mut listing = String::from(
+            "ONE SERVER FOR ALL WORKSPACES: a call goes to the workspace its file path or projectKey names, otherwise to the one of the folder this session runs in. Workspaces:",
+        );
+        for workspace in &workspaces {
+            let keys: Vec<&str> = workspace.projects.iter().map(|p| p.key.as_str()).collect();
+            let shown = keys.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+            let more = if keys.len() > 8 { format!(" and {} more", keys.len() - 8) } else { String::new() };
+            listing.push_str(&format!("\n- {}: {shown}{more}", workspace.name));
+        }
+        if workspaces.is_empty() {
+            listing.push_str("\n(none is running; start one in the jawata studio)");
+        }
+        let room = INSTRUCTIONS_LIMIT.saturating_sub(listing.chars().count() + 2);
+        let guidance: String = self.known.lock().unwrap().guidance.chars().take(room).collect();
+        let instructions: String = format!("{guidance}\n\n{listing}").trim().chars().take(INSTRUCTIONS_LIMIT).collect();
+        json!({
+            "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "jawata", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": instructions,
+        })
+    }
+
+    fn call(&self, id: &Value, params: &Value) -> Value {
+        let tool = params["name"].as_str().unwrap_or("").to_string();
+        let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let engines = self.engines();
+        if self.known.lock().unwrap().tools.is_empty() {
+            self.tools();
+        }
+        let workspaces = self.workspaces(&engines);
+        let chosen = route(&workspaces, &tool, &arguments, self.session_folder.as_deref(), &self.handles.lock().unwrap());
+        let mut passed = params.clone();
+        if !self.known.lock().unwrap().declare_key.contains(&tool) {
+            if let Some(arguments) = passed.get_mut("arguments").and_then(Value::as_object_mut) {
+                arguments.remove("projectKey");
+            }
+        }
+        match chosen {
+            Route::Refused(why) => told(why),
+            Route::One(index) => self.pass(id, &engines[index], index, passed).unwrap_or_else(|why| {
+                told(format!(
+                    "The engine of workspace `{}` did not answer ({why}). Start it in the jawata studio, then call again.",
+                    engines[index].name
+                ))
+            }),
+            Route::All => {
+                let mut content = Vec::new();
+                for (index, engine) in engines.iter().enumerate() {
+                    content.push(json!({"type": "text", "text": format!("Workspace {}:", engine.name)}));
+                    match self.pass(id, engine, index, passed.clone()) {
+                        Ok(result) => content.extend(result["content"].as_array().into_iter().flatten().cloned()),
+                        Err(why) => content.push(json!({"type": "text", "text": format!("did not answer ({why})")})),
+                    }
+                }
+                json!({ "content": content })
+            }
+        }
+    }
+
+    /// The call as the engine answers it: its result, or its JSON-RPC error told as a failed call. Handles in the answer are remembered.
+    fn pass(&self, id: &Value, engine: &Arc<Engine>, index: usize, params: Value) -> Result<Value, String> {
+        let request = id.to_string();
+        self.in_flight.lock().unwrap().insert(request.clone(), Arc::clone(engine));
+        let reply = self.ask(engine, "tools/call", params, None);
+        self.in_flight.lock().unwrap().remove(&request);
+        let reply = reply?;
+        if let Some(error) = reply.get("error") {
+            return Ok(told(error["message"].as_str().map(str::to_string).unwrap_or_else(|| error.to_string())));
+        }
+        let result = reply["result"].clone();
+        for text in result["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                self.handles.lock().unwrap().record(&parsed, index);
+            }
+        }
+        Ok(result)
+    }
+
+    /// The engines are asked under the request id 2, so a cancel carries that id to the engine holding the client's request.
+    fn cancel(&self, params: &Value) {
+        let Some(engine) = self.in_flight.lock().unwrap().get(&params["requestId"].to_string()).cloned() else { return };
+        let session = engine.session.lock().unwrap().clone().flatten();
+        let message = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}});
+        let _ = self.post(&engine, session.as_deref(), &message, Some(OWN_QUESTION));
+    }
+}
+
+fn projects_of(reply: &Value) -> Option<Vec<Project>> {
+    let text = reply["result"]["content"][0]["text"].as_str()?;
+    let body: Value = serde_json::from_str(text).ok()?;
+    let projects = body["data"]["projects"].as_array()?;
+    Some(
+        projects
+            .iter()
+            .filter_map(|p| Some(Project { key: p["projectKey"].as_str()?.to_string(), path: p["projectPath"].as_str()?.to_string() }))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// A stand-in engine: it lists two tools, reports one project, and answers each call with its own name, the arguments it got and the
+    /// session id sent with it.
+    struct Engine {
+        name: &'static str,
+        url: String,
+        server: Arc<tiny_http::Server>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Engine {
+        fn start(name: &'static str, key: &'static str, path: String) -> Engine {
+            let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+            let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let (listening, log) = (Arc::clone(&server), Arc::clone(&seen));
+            std::thread::spawn(move || {
+                for mut request in listening.incoming_requests() {
+                    let session = request
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("Mcp-Session-Id"))
+                        .map(|h| h.value.as_str().to_string())
+                        .unwrap_or_default();
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let message: Value = serde_json::from_str(&body).unwrap();
+                    let log = Arc::clone(&log);
+                    let key = key.to_string();
+                    let path = path.clone();
+                    std::thread::spawn(move || {
+                        let method = message["method"].as_str().unwrap_or("");
+                        let tool = message["params"]["name"].as_str().unwrap_or("");
+                        let arguments = &message["params"]["arguments"];
+                        log.lock().unwrap().push(format!("{method} {tool} session={session}"));
+                        if arguments["slow"] == true {
+                            std::thread::sleep(Duration::from_millis(600));
+                        }
+                        let text = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}]});
+                        let result = match (method, tool) {
+                            ("initialize", _) => json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
+                            ("tools/list", _) => json!({"tools": [
+                                {"name": "compile_workspace", "inputSchema": {"type": "object", "properties": {"projectKey": {"type": "string"}}}},
+                                {"name": "health_check", "inputSchema": {"type": "object", "properties": {}}}]}),
+                            ("tools/call", "project") => text(json!({"success": true, "data": {"projects": [{"projectKey": key, "projectPath": path}]}})),
+                            _ => text(json!({"success": true, "data": {"engine": name, "arguments": arguments, "session": session, "undoChangeId": format!("undo-{name}")}})),
+                        };
+                        let mut response = tiny_http::Response::from_string(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string());
+                        if method == "initialize" {
+                            response.add_header(tiny_http::Header::from_bytes("Mcp-Session-Id", format!("session-of-{name}")).unwrap());
+                        }
+                        let _ = request.respond(response);
+                    });
+                }
+            });
+            Engine { name, url, server, seen }
+        }
+    }
+
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            self.server.unblock();
+        }
+    }
+
+    struct Setup {
+        dir: PathBuf,
+        engines: Vec<Engine>,
+    }
+
+    impl Setup {
+        /// Two workspaces, `one` at /w/one and `two` at /w/two.
+        fn new(tag: &str) -> Setup {
+            let dir = std::env::temp_dir().join(format!("jw-forwarder-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let engines = vec![Engine::start("one", "key-one", "/w/one".into()), Engine::start("two", "key-two", "/w/two".into())];
+            let setup = Setup { dir, engines };
+            setup.write_routes();
+            setup
+        }
+
+        fn write_routes(&self) {
+            let workspaces: Vec<Value> =
+                self.engines.iter().map(|e| json!({"name": e.name, "url": e.url, "token": "t"})).collect();
+            std::fs::write(self.dir.join("routes.json"), json!({ "workspaces": workspaces }).to_string()).unwrap();
+        }
+
+        fn forwarder(&self, folder: Option<&str>) -> Forwarder {
+            Forwarder::new(self.dir.join("routes.json"), folder.map(str::to_string))
+        }
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn request(method: &str, params: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+    }
+
+    fn call(forwarder: &Forwarder, tool: &str, arguments: Value) -> Value {
+        forwarder.handle(&request("tools/call", json!({"name": tool, "arguments": arguments}))).expect("a call is answered")
+    }
+
+    /// The `data` of a tool answer.
+    fn data(answer: &Value) -> Value {
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{answer}"));
+        serde_json::from_str::<Value>(text).unwrap_or_else(|_| panic!("{text}"))["data"].clone()
+    }
+
+    #[test]
+    fn one_tool_list_names_the_workspaces_and_lets_every_tool_name_one() {
+        let setup = Setup::new("list");
+        let forwarder = setup.forwarder(None);
+        let hello = forwarder.handle(&request("initialize", json!({"protocolVersion": "2025-06-18"}))).unwrap();
+        let instructions = hello["result"]["instructions"].as_str().unwrap();
+        for needed in ["one", "key-one", "two", "key-two"] {
+            assert!(instructions.contains(needed), "{needed}: {instructions}");
+        }
+        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2, "one list, not one per workspace: {listed}");
+        assert!(tools.iter().all(|t| t["inputSchema"]["properties"]["projectKey"].is_object()), "{listed}");
+        assert!(forwarder.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+    }
+
+    #[test]
+    fn each_call_is_answered_by_its_workspace_on_that_engines_own_session() {
+        let setup = Setup::new("route");
+        let forwarder = setup.forwarder(Some("/w/two/src"));
+        let by_folder = data(&call(&forwarder, "compile_workspace", json!({})));
+        assert_eq!((by_folder["engine"].as_str(), by_folder["session"].as_str()), (Some("two"), Some("session-of-two")));
+        let by_path = data(&call(&forwarder, "compile_workspace", json!({"filePath": "/w/one/A.java"})));
+        assert_eq!((by_path["engine"].as_str(), by_path["session"].as_str()), (Some("one"), Some("session-of-one")));
+        // the key stays for a tool that declares it and is taken out for one the forwarder added it to
+        assert_eq!(data(&call(&forwarder, "compile_workspace", json!({"projectKey": "key-one"})))["arguments"]["projectKey"], "key-one");
+        let stripped = data(&call(&forwarder, "health_check", json!({"projectKey": "key-one"})));
+        assert_eq!(stripped["engine"], "one");
+        assert!(stripped["arguments"].get("projectKey").is_none(), "{stripped}");
+    }
+
+    #[test]
+    fn a_handle_goes_back_and_a_status_question_asks_every_workspace() {
+        let setup = Setup::new("handles");
+        let forwarder = setup.forwarder(Some("/w/one"));
+        call(&forwarder, "compile_workspace", json!({"projectKey": "key-two"}));
+        assert_eq!(data(&call(&forwarder, "refactoring", json!({"action": "undo", "undoChangeId": "undo-two"})))["engine"], "two");
+
+        let everywhere = setup.forwarder(None).handle(&request("tools/call", json!({"name": "health_check", "arguments": {}}))).unwrap();
+        let texts: String = everywhere["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
+        for needed in ["Workspace one", "Workspace two", "\"engine\":\"one\"", "\"engine\":\"two\""] {
+            assert!(texts.contains(needed), "{needed}: {texts}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_waits_does_not_hold_up_another() {
+        let setup = Setup::new("parallel");
+        let forwarder = Arc::new(setup.forwarder(Some("/w/one")));
+        forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let slow = Arc::clone(&forwarder);
+        let waiting = std::thread::spawn(move || call(&slow, "compile_workspace", json!({"slow": true})));
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        call(&forwarder, "compile_workspace", json!({}));
+        assert!(started.elapsed() < Duration::from_millis(400), "{:?}", started.elapsed());
+        waiting.join().unwrap();
+    }
+
+    #[test]
+    fn an_engine_that_is_gone_is_named_and_found_again_when_it_returns() {
+        let mut setup = Setup::new("restart");
+        let forwarder = setup.forwarder(Some("/w/two"));
+        assert_eq!(data(&call(&forwarder, "compile_workspace", json!({})))["engine"], "two");
+
+        let gone = setup.engines.pop().unwrap();
+        drop(gone);
+        let answer = call(&forwarder, "compile_workspace", json!({}));
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("two"), "{answer}");
+        assert_eq!(data(&call(&forwarder, "compile_workspace", json!({"projectKey": "key-one"})))["engine"], "one");
+
+        setup.engines.push(Engine::start("two", "key-two", "/w/two".into()));
+        setup.write_routes();
+        assert_eq!(data(&call(&forwarder, "compile_workspace", json!({})))["engine"], "two");
+        assert!(setup.engines[1].seen.lock().unwrap().iter().any(|line| line.starts_with("initialize")), "a new engine is opened again");
+    }
+}

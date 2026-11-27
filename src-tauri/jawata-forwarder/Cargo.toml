@@ -13,3 +13,13 @@ path = "src/lib.rs"
 
 [dependencies]
 serde_json = "1.0.149"
+# Blocking only, rustls only, as in jawata-hook: no async runtime to start in the agent's session.
+reqwest = { version = "0.12.24", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+
+[dev-dependencies]
+# the stand-in engines of the tests
+tiny_http = "0.12"
+
+[[bin]]
+name = "jawata-forwarder"
+path = "src/main.rs"
