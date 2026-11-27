@@ -543,7 +543,8 @@ impl ManagerService {
         let workspaces: Vec<serde_json::Value> = self
             .knowledge_servers()
             .iter()
-            .map(|server| serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token }))
+            // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again
+            .map(|server| serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token, "projects": server.project_paths }))
             .collect();
         let file = self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE);
         if let Err(error) = write_owner_only(&file, &serde_json::json!({ "workspaces": workspaces }).to_string()) {
@@ -14345,6 +14346,7 @@ judge was never told to give"
         let added = routed();
         assert_eq!(added.len(), 1, "{added:?}");
         assert!(added[0].0 == "alpha-ws" && added[0].1.starts_with("http://127.0.0.1:") && added[0].2, "{added:?}");
+        assert!(fs::read_to_string(&file).unwrap().contains(&display_path(&dir.join("alpha"))), "the project folders are in it");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -46,21 +46,21 @@ const HANDLE_NAMES: [&str; 9] =
 /// Arguments that name a file or folder.
 const PATH_NAMES: [&str; 6] = ["filePath", "path", "folder", "workingDirectory", "projectPath", "boardFile"];
 
-/// The handles engines have issued so far, each with the workspace that issued it.
+/// The handles engines have issued so far, each with the name of the workspace that issued it: a name stays when the list changes.
 #[derive(Debug, Default)]
 pub struct Handles {
-    issued: HashMap<(String, String), usize>,
+    issued: HashMap<(String, String), String>,
 }
 
 impl Handles {
     /// Remembers every handle in an engine's answer, however deep it sits.
-    pub fn record(&mut self, answer: &Value, workspace: usize) {
+    pub fn record(&mut self, answer: &Value, workspace: &str) {
         match answer {
             Value::Object(fields) => {
                 for (name, value) in fields {
                     match value.as_str() {
                         Some(id) if HANDLE_NAMES.contains(&name.as_str()) => {
-                            self.issued.insert((name.clone(), id.to_string()), workspace);
+                            self.issued.insert((name.clone(), id.to_string()), workspace.to_string());
                         }
                         _ => self.record(value, workspace),
                     }
@@ -71,10 +71,10 @@ impl Handles {
         }
     }
 
-    fn issuer(&self, arguments: &Value) -> Option<usize> {
+    fn issuer(&self, arguments: &Value) -> Option<&str> {
         HANDLE_NAMES.iter().find_map(|name| {
             let id = arguments.get(name)?.as_str()?;
-            self.issued.get(&(name.to_string(), id.to_string())).copied()
+            self.issued.get(&(name.to_string(), id.to_string())).map(String::as_str)
         })
     }
 }
@@ -151,7 +151,7 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
     if workspaces.is_empty() {
         return refusal(workspaces, "");
     }
-    if let Some(issuer) = handles.issuer(arguments).filter(|index| *index < workspaces.len()) {
+    if let Some(issuer) = handles.issuer(arguments).and_then(|name| workspaces.iter().position(|w| w.name == name)) {
         return Route::One(issuer);
     }
     let mut holders: Vec<usize> = named_paths(arguments).into_iter().filter_map(|path| holder(workspaces, path)).collect();
@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn a_handle_goes_back_to_the_engine_that_issued_it() {
         let mut handles = Handles::default();
-        handles.record(&json!({"success": true, "data": {"filesModified": [], "undoChangeId": "u-1"}}), 1);
-        handles.record(&json!({"data": {"query_id": "q-1", "candidates": []}}), 2);
+        handles.record(&json!({"success": true, "data": {"filesModified": [], "undoChangeId": "u-1"}}), "old");
+        handles.record(&json!({"data": {"query_id": "q-1", "candidates": []}}), "jats");
         let ask = |tool: &str, arguments: Value| route(&three(), tool, &arguments, Some("/a/beta"), &handles);
         assert_eq!(ask("refactoring", json!({"action": "undo", "undoChangeId": "u-1"})), Route::One(1));
         assert_eq!(ask("experience", json!({"kind": "decide", "query_id": "q-1"})), Route::One(2));

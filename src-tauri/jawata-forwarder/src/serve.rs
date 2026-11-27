@@ -268,7 +268,7 @@ impl Forwarder {
         }
         match chosen {
             Route::Refused(why) => told(why),
-            Route::One(index) => self.pass(id, &engines[index], index, passed).unwrap_or_else(|why| {
+            Route::One(index) => self.pass(id, &engines[index], passed).unwrap_or_else(|why| {
                 told(format!(
                     "The engine of workspace `{}` did not answer ({why}). Start it in the jawata studio, then call again.",
                     engines[index].name
@@ -276,9 +276,9 @@ impl Forwarder {
             }),
             Route::All => {
                 let mut content = Vec::new();
-                for (index, engine) in engines.iter().enumerate() {
+                for engine in &engines {
                     content.push(json!({"type": "text", "text": format!("Workspace {}:", engine.name)}));
-                    match self.pass(id, engine, index, passed.clone()) {
+                    match self.pass(id, engine, passed.clone()) {
                         Ok(result) => content.extend(result["content"].as_array().into_iter().flatten().cloned()),
                         Err(why) => content.push(json!({"type": "text", "text": format!("did not answer ({why})")})),
                     }
@@ -289,19 +289,25 @@ impl Forwarder {
     }
 
     /// The call as the engine answers it: its result, or its JSON-RPC error told as a failed call. Handles in the answer are remembered.
-    fn pass(&self, id: &Value, engine: &Arc<Engine>, index: usize, params: Value) -> Result<Value, String> {
+    fn pass(&self, id: &Value, engine: &Arc<Engine>, params: Value) -> Result<Value, String> {
+        let tool = params["name"].as_str().unwrap_or("").to_string();
+        // after these the engine holds other projects than it reported
+        let changes_projects = tool == "load_project" || (tool == "project" && params["arguments"]["action"].as_str() != Some("list"));
         let request = id.to_string();
         self.in_flight.lock().unwrap().insert(request.clone(), Arc::clone(engine));
         let reply = self.ask(engine, "tools/call", params, None);
         self.in_flight.lock().unwrap().remove(&request);
         let reply = reply?;
+        if changes_projects {
+            self.known.lock().unwrap().projects.remove(&engine.name);
+        }
         if let Some(error) = reply.get("error") {
             return Ok(told(error["message"].as_str().map(str::to_string).unwrap_or_else(|| error.to_string())));
         }
         let result = reply["result"].clone();
         for text in result["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()) {
             if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                self.handles.lock().unwrap().record(&parsed, index);
+                self.handles.lock().unwrap().record(&parsed, &engine.name);
             }
         }
         Ok(result)
@@ -489,6 +495,36 @@ mod tests {
         for needed in ["Workspace one", "Workspace two", "\"engine\":\"one\"", "\"engine\":\"two\""] {
             assert!(texts.contains(needed), "{needed}: {texts}");
         }
+    }
+
+    /// A new workspace listed first moves every other one down; the handle still goes to the engine that issued it.
+    #[test]
+    fn a_handle_follows_its_workspace_when_the_list_changes() {
+        let mut setup = Setup::new("moved");
+        let forwarder = setup.forwarder(Some("/w/one"));
+        call(&forwarder, "compile_workspace", json!({"projectKey": "key-two"}));
+        setup.engines.insert(0, Engine::start("zero", "key-zero", "/w/zero".into()));
+        setup.write_routes();
+        assert_eq!(data(&call(&forwarder, "refactoring", json!({"action": "undo", "undoChangeId": "undo-two"})))["engine"], "two");
+    }
+
+    /// A project added to a workspace is found: after the agent adds it through the engine, and after the studio rewrites the routes.
+    #[test]
+    fn a_project_added_later_is_found() {
+        let setup = Setup::new("added");
+        let forwarder = setup.forwarder(None);
+        let asked = || setup.engines[0].seen.lock().unwrap().iter().filter(|line| line.starts_with("tools/call project")).count();
+        call(&forwarder, "compile_workspace", json!({"projectKey": "key-one"}));
+        assert_eq!(asked(), 1, "the control: one question per engine");
+        call(&forwarder, "project", json!({"action": "add", "projectPath": "/w/one/new", "projectKey": "key-one"}));
+        call(&forwarder, "compile_workspace", json!({"projectKey": "key-one"}));
+        assert_eq!(asked(), 3, "the add itself, and the list asked again");
+
+        let mut routes: Value = serde_json::from_str(&std::fs::read_to_string(setup.dir.join("routes.json")).unwrap()).unwrap();
+        routes["workspaces"][0]["projects"] = json!(["/w/one", "/w/one/other"]);
+        std::fs::write(setup.dir.join("routes.json"), routes.to_string()).unwrap();
+        call(&forwarder, "compile_workspace", json!({"projectKey": "key-one"}));
+        assert_eq!(asked(), 4, "changed routes: asked again");
     }
 
     #[test]
