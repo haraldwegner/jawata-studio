@@ -286,6 +286,23 @@ mod tests {
         }
     }
 
+    /// 28h D58 (c): every role that can hire is told what to do with a hire that reached its context limit: judge what it left and hire a
+    /// successor for the rest.
+    #[test]
+    fn a_seat_that_hires_is_told_what_to_do_at_a_hires_context_limit() {
+        let seats = embedded();
+        for seat in ["main.md", "pm.md", "chief-engineer.md", "test-manager.md"] {
+            let text = seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+            for said in [
+                "A HIRE AT ITS CONTEXT LIMIT IS REPLACED, NOT PARKED (28h D58 (c))",
+                "hire a successor of the same seat",
+                "say so to whoever you report to at once",
+            ] {
+                assert!(text.contains(said), "{seat} does not say: {said}");
+            }
+        }
+    }
+
     /// Additions this slice made beyond the spec's eleven, said plainly and held to the same reading.
     #[test]
     fn the_additions_are_driven_too_and_are_not_the_contract() {
