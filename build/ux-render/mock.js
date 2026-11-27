@@ -171,6 +171,76 @@ const H = {
     ] };
   },
 };
+// Seats scenarios (28h z174 to z187): each clicks through one case and writes what the page then holds into #probe.
+if (scenario === "seatfail") {
+  brains[1].login = "notLoggedIn";
+  H.brain_probe = (a) => ({ brain: a.brain, model: a.model, ok: false, answer: "", error: "usage limit reached", loginCommand: "claude auth login", seconds: 1, modelsUsed: [], costUsd: null });
+}
+if (scenario === "seatpickfail") H.seat_config_apply = () => Promise.reject("these roles kept their choice: pm: no model called gone");
+if (scenario === "seatrowerror") H.seat_change = () => Promise.reject("the engine refused it");
+if (scenario === "seatsaid") {
+  H.seat_config_apply = () => H.seats_view();
+  H.seat_change = () => H.seats_view();
+}
+const after = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const row = (name) => [...document.querySelectorAll("details.seat-row")].find((d) => d.querySelector(".seat-name")?.textContent === name);
+const change = async (select, value) => {
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await after(500);
+};
+const report = (text) => {
+  const probe = document.createElement("div");
+  probe.id = "probe";
+  probe.textContent = text;
+  document.body.appendChild(probe);
+};
+const scenarios = {
+  async seatfail() {
+    const lines = [];
+    for (const [name, other] of [["chief-engineer", "cursor|"], ["developer", "claude|opus"]]) {
+      const d = row(name);
+      d.open = true;
+      await after(100);
+      const select = d.querySelector("select.seat-brain");
+      const before = select.value;
+      const brain = other.split("|")[0];
+      const target = [...select.options].map((o) => o.value).find((v) => v !== before && v.startsWith(`${brain}|`)) ?? other;
+      await change(select, target);
+      lines.push(`${name}: box kept=${select.value === before && select.value !== ""} connect=${!!d.querySelector(".seat-connect")} loginText=${d.textContent.includes("To log in")}`);
+    }
+    report(lines.join(" ; "));
+  },
+  async seatpickfail() {
+    const select = document.querySelector(".seat-config select");
+    await change(select, "weekend");
+    await after(300);
+    report(`config box=[${select.value}]`);
+  },
+  async seatsaveas() {
+    [...document.querySelectorAll(".seat-config button")].find((b) => b.textContent.trim() === "Save as…")?.click();
+    await after(300);
+    const input = document.querySelector(".seat-config input");
+    const save = [...document.querySelectorAll(".seat-config button")].find((b) => b.textContent.trim() === "Save");
+    report(`name selected=${input.selectionStart === 0 && input.selectionEnd === input.value.length && input.value.length > 0} sameLine=${Math.abs(input.offsetTop - save.offsetTop) < 12}`);
+  },
+  async seatrowerror() {
+    const d = row("developer");
+    d.open = true;
+    await after(100);
+    await change(d.querySelector(".seat-size select"), "768k");
+    report(`error in row=${d.textContent.includes("the engine refused it")}`);
+  },
+  async seatsaid() {
+    await change(document.querySelector(".seat-config select"), "weekend");
+    const first = document.querySelector(".seat-config").textContent.includes("The next hire uses");
+    const d = row("developer");
+    d.open = true;
+    await after(100);
+    await change(d.querySelector(".seat-size select"), "768k");
+    report(`said at first=${first} said after an edit=${document.querySelector(".seat-config").textContent.includes("The next hire uses")}`);
+  },
+};
 let cb = 1;
 window.__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
@@ -195,6 +265,7 @@ window.addEventListener("load", () => {
       if (scenario === "deployed") setTimeout(() => click("Deploy to selected"), 200);
       setTimeout(() => {
         if (q.get("open") === "1") document.querySelectorAll("details").forEach((d) => (d.open = true));
+        if (scenarios[scenario]) void scenarios[scenario]().catch((e) => report(`scenario failed: ${e}`));
         document.title = "ready";
       }, scenario === "deployed" || scenario === "predeploy" ? 900 : 0);
     }, 700);

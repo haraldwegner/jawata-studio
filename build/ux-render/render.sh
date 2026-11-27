@@ -56,6 +56,7 @@ shoot "settings-held" "tab=Settings&scenario=held"
 shoot "dashboard-deployed" "tab=Dashboard&scenario=deployed"
 shoot "dashboard-deployed-open" "tab=Dashboard&scenario=deployed&open=1"
 shoot "dashboard-predeploy" "tab=Dashboard&scenario=predeploy"
+for s in seatfail seatpickfail seatsaveas seatrowerror seatsaid; do shoot "$s" "tab=Seats&scenario=$s"; done
 # What a shot SHOWS, as a browser joins it: tags and comments removed with no space put in their place,
 # whitespace runs collapsed. A space lost at the edge of a template block shows up here and nowhere else
 # (S19-24: "189of 11622 rows· 13 cures", "describedin", "answering(62 ms)"). The mock's own figures are fixed,
@@ -124,4 +125,11 @@ expect seats-open "Cursor-Grok cannot be restricted from writing."
 # 28h z35 (his words 2026-11-22: plans are the workspace's, not one folder for the machine): each workspace names its own plans folder.
 expect settings "Plans folder"
 expect settings "/work/plans/javata-dev"
+# 28h z174 to z185: what the page holds after a failure or a click.
+expect seatfail "chief-engineer: box kept=true connect=true loginText=true"
+expect seatfail "developer: box kept=true connect=false loginText=false"
+expect seatpickfail "config box=[week]"
+expect seatsaveas "name selected=true sameLine=true"
+expect seatrowerror "error in row=true"
+expect seatsaid "said at first=true said after an edit=false"
 exit $fail

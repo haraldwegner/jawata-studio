@@ -2,7 +2,7 @@
 // the groups and their roles come, and what the one warning line under a role says.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { seatGroups, seatWarnings } from "./seatLayout.ts";
+import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText } from "./seatLayout.ts";
 
 const seat = (name, command = null, pipeline = false) => ({ name, command, pipeline });
 const SEATS = [
@@ -39,4 +39,25 @@ test("the warning line says that an agent cannot be restricted from writing, onl
   assert.deepEqual(seatWarnings(cursor, true), [], "writing is this role's job");
   assert.deepEqual(seatWarnings({ label: "Claude Code", writesHeldByInstruction: false }, false), []);
   assert.deepEqual(seatWarnings(undefined, false), [], "an agent this machine says nothing about is not warned about");
+});
+
+// 28h z182: the mouseovers say what is true of each role.
+test("the conversation roles are not said to be hired by anyone", () => {
+  assert.match(nameHint({ name: "btw", command: null, pipeline: false }), /side discussion/);
+  assert.doesNotMatch(nameHint({ name: "btw", command: null, pipeline: false }), /hire/i);
+  assert.doesNotMatch(commandHint({ name: "main", command: "/main", enabled: true }), /lead|hire/i);
+  assert.match(commandHint({ name: "pm", command: "/pm", enabled: true }), /A lead can still hire this role/);
+  assert.match(commandHint({ name: "pm", command: "/pm", enabled: false }), /^Off: \/pm/);
+  assert.match(nameHint({ name: "developer", command: null, pipeline: false }), /Another role hires it/);
+});
+
+// 28h z184 and z187: the login instruction only where a login is what is missing; a cost never reads as nothing.
+test("a failed test says to log in only when the program is not logged in, and a small cost is not shown as zero", () => {
+  assert.equal(needsLogin({ login: "loggedIn" }), false);
+  assert.equal(needsLogin({ login: "notLoggedIn" }), true);
+  assert.equal(needsLogin({ login: "unknown" }), true);
+  assert.equal(needsLogin(undefined), false);
+  assert.equal(testedText({ answer: "ok", seconds: 2.34, modelsUsed: ["haiku"], costUsd: 0.0002 }), "Tested: answered “ok” in 2.3 s · haiku · under $0.001");
+  assert.equal(testedText({ answer: "ok", seconds: 1, modelsUsed: [], costUsd: 0.012 }), "Tested: answered “ok” in 1.0 s · $0.012");
+  assert.equal(testedText({ answer: "ok", seconds: 1, modelsUsed: [], costUsd: null }), "Tested: answered “ok” in 1.0 s");
 });

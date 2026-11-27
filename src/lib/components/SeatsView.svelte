@@ -20,7 +20,7 @@
   import { createEventDispatcher, onMount } from "svelte";
   import { adapterNotice } from "../adapterNotice";
   import { canConnect, selectedValue } from "../seatBrainChoice";
-  import { seatGroups, seatWarnings } from "../seatLayout";
+  import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText } from "../seatLayout";
   import { brainCheckError } from "../seatErrors";
   import { loginFailures, type LoginFailure } from "../loginFailures";
   import {
@@ -127,26 +127,37 @@
     }
   }
 
+  /** What a role's own control was answered with, shown in its row: the top of the page is out of view for a lower role. */
+  let rowError: Record<string, string> = {};
+
   async function apply(seat: SeatRow, change: SeatChange) {
     if (busy) return;
     busy = true;
     actionError = "";
+    said = "";
+    rowError = { ...rowError, [seat.name]: "" };
     try {
       view = await seatChange(seat.name, change);
       dispatch("changed");
     } catch (error) {
-      actionError = `${seat.name}: ${String(error)}`;
+      rowError = { ...rowError, [seat.name]: String(error) };
     } finally {
       busy = false;
     }
   }
+
+  /** Selects the filled-in name, so that typing replaces it. */
+  const selectName = (input: HTMLInputElement) => {
+    input.focus();
+    input.select();
+  };
 
   /** The name being typed after "Save as…", or null while nothing is being saved. */
   let newName: string | null = null;
   let said = "";
 
   /** Stores the picked configuration's choices; the next hire reads them. */
-  async function pickConfiguration(name: string) {
+  async function pickConfiguration(name: string, select?: HTMLSelectElement) {
     if (busy || !name) return;
     busy = true;
     actionError = "";
@@ -158,6 +169,7 @@
     } catch (error) {
       actionError = String(error);
       await load();
+      if (select) select.value = view?.current ?? "";
     } finally {
       busy = false;
     }
@@ -245,8 +257,11 @@
 
   /** Test first, save only if the brain answered: a choice that cannot run is never stored. */
   async function chooseBrain(seat: SeatRow, select: HTMLSelectElement) {
-    const saved = `${seat.brain}|${seat.model ?? ""}`;
+    // what the box showed: the listed model the saved name stands for, not the saved name itself, which the list may not hold
+    const saved = selectedValue(seat.brain, seat.model, modelsOf(seat, sessionModels));
     const [brain, model] = select.value.split("|");
+    said = "";
+    rowError = { ...rowError, [seat.name]: "" };
     testing = { ...testing, [seat.name]: true };
     try {
       // A conversation brain's model names are its session's, not its command line's, so its test run uses its default model;
@@ -259,7 +274,7 @@
         select.value = saved; // a choice that did not answer is not shown as made
       }
     } catch (error) {
-      actionError = `${seat.name}: ${String(error)}`;
+      rowError = { ...rowError, [seat.name]: String(error) };
       select.value = saved;
     } finally {
       testing = { ...testing, [seat.name]: false };
@@ -270,20 +285,7 @@
     return brains.find((b) => b.id === id)?.label ?? id;
   }
 
-  function invocationHint(seat: SeatRow): string {
-    if (seat.command) return `Type ${seat.command} in your agent's chat to run this seat.`;
-    return seat.pipeline
-      ? "Runs as one of the two steps of /sprint. It has no command of its own."
-      : "Has no command. Another seat hires it for a job, gives it a brief, and checks what it returns.";
-  }
-
-  function onHint(seat: SeatRow): string {
-    return seat.enabled
-      ? `On: you can type ${seat.command} in your agents. Click to remove it from them, at once. A lead can still hire this role.`
-      : `Off: ${seat.command} is not in your agents. Click to add it again.`;
-  }
-
-  const BRAIN_HINT = "Typed as a command, a seat runs on your own agent; this is the brain a HIRE of it starts: the agent program, and the model, — logged in with your account on this machine. Choosing one first runs a one-word test through it (Claude Code: under a cent, measured) and is saved only if it answers. The list is read from the programs installed here.";
+  const BRAIN_HINT = "Typed as a command, a seat runs on your own agent; this is the brain a HIRE of it starts: the agent program and the model, logged in with your account on this machine. Choosing one first runs a one-word test through it (Claude Code: under a cent, measured) and is saved only if it answers. The list is read from the programs installed here.";
   const CONVERSATION_BRAIN_HINT = "The brain and model a new conversation with this seat starts on. The models listed are the ones that brain's own session offers; the chat can change the model of a running conversation. Choosing one first runs a one-word test through the brain and is saved only if it answers.";
   const RESET_HINT = "Puts this role back to what this studio ships, its compaction size included; the chosen model stays. Your changed file is kept beside it as a backup.";
   const SIZES = [["256k", "256k"], ["512k", "512k"], ["768k", "768k"], ["none", "no limit"]];
@@ -338,7 +340,7 @@
         <select
           value={view.current ?? ""}
           disabled={disabled || busy || view.configurations.length === 0}
-          on:change={(e) => pickConfiguration(e.currentTarget.value)}
+          on:change={(e) => pickConfiguration(e.currentTarget.value, e.currentTarget)}
         >
           {#if !view.current}
             <option value="">{view.configurations.length === 0 ? "none saved" : "pick one"}</option>
@@ -351,16 +353,18 @@
       {#if newName === null}
         <button type="button" disabled={disabled || busy} title={SAVE_HINT} on:click={() => { newName = view?.current ?? ""; said = ""; }}>Save as…</button>
       {:else}
-        <!-- svelte-ignore a11y_autofocus -->
         <input
+          class="seat-config-name"
           bind:value={newName}
+          use:selectName
           aria-label="Name for this configuration"
           placeholder="Name"
-          autofocus
+          title="The name to save under. Enter saves, Escape cancels."
+          on:input={() => (said = "")}
           on:keydown={(e) => { if (e.key === "Enter") void saveConfiguration(); if (e.key === "Escape") newName = null; }}
         />
         <button type="button" disabled={disabled || busy} title={SAVE_HINT} on:click={saveConfiguration}>Save</button>
-        <button type="button" on:click={() => { newName = null; said = ""; }}>Cancel</button>
+        <button type="button" title="Closes this without saving." on:click={() => { newName = null; said = ""; }}>Cancel</button>
       {/if}
       <span class="muted">{said}</span>
     </div>
@@ -372,7 +376,7 @@
           <details class="fold seat-row" class:seat-off={!seat.enabled}>
             <summary>
               <span class="seat-head">
-                <span class="seat-name" title={invocationHint(seat)}>{seat.name}</span>
+                <span class="seat-name" title={nameHint(seat)}>{seat.name}</span>
                 {#if seat.deployable}
                   <!-- The command is its own switch (28h D58 (g)): the click changes it and does not open the row. -->
                   <button
@@ -381,7 +385,7 @@
                     class:off={!seat.enabled}
                     aria-pressed={seat.enabled}
                     disabled={disabled || busy}
-                    title={onHint(seat)}
+                    title={commandHint(seat)}
                     on:click|preventDefault|stopPropagation={() => apply(seat, { setting: "enabled", value: !seat.enabled })}
                   >{seat.command}</button>
                 {/if}
@@ -439,19 +443,24 @@
                 {#if warnings.length > 0}
                   <p class="seat-warn" title={warnings.join(" ")}>⚠ {warnings.join(" ")}</p>
                 {/if}
+                {#if rowError[seat.name]}
+                  <span class="project-error seat-note">{rowError[seat.name]}</span>
+                {/if}
                 {#if testing[seat.name]}
                   <span class="seat-note">Testing — one word through the brain…</span>
                 {:else if lastTest[seat.name]}
                   {@const t = lastTest[seat.name]}
                   {#if t.ok}
-                    <span class="seat-note">
-                      Tested: answered “{t.answer}” in {t.seconds.toFixed(1)} s{#if t.modelsUsed.length > 0} · {t.modelsUsed[0]}{/if}{#if t.costUsd !== null} · ${t.costUsd.toFixed(3)}{/if}
-                    </span>
+                    <span class="seat-note">{testedText(t)}</span>
                   {:else}
                     <span class="project-error seat-note">{brainLabel(t.brain)} did not answer: {t.error}</span>
-                    <span class="seat-note">To log in, run <code>{t.loginCommand}</code> in a terminal, then choose it again. The previous choice is kept.</span>
+                    <span class="seat-note">
+                      {#if needsLogin(brains.find((b) => b.id === t.brain))}To log in, run <code>{t.loginCommand}</code> in a terminal, then choose it again.{/if}
+                      The previous choice is kept.
+                    </span>
                   {/if}
-                {:else if status && canConnect(status)}
+                {/if}
+                {#if !testing[seat.name] && status && canConnect(status)}
                   {#if status.login === "notLoggedIn"}
                     <span class="project-error seat-note">{status.label} is not connected{status.reason ? `: ${status.reason}` : ""}</span>
                   {:else}
@@ -578,6 +587,9 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.6rem;
+  }
+  .seat-config input.seat-config-name {
+    width: 16rem;
   }
   .seat-config label {
     display: flex;

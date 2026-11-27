@@ -61,3 +61,33 @@ export function seatGroups<T extends Placed>(seats: T[]): SeatGroup<T>[] {
 export function seatWarnings(brain: { label: string; writesHeldByInstruction: boolean } | undefined, changesCode: boolean): string[] {
   return brain?.writesHeldByInstruction && !changesCode ? [`${brain.label} cannot be restricted from writing.`] : [];
 }
+
+/** The mouseover of a role's name: how it is reached. */
+export function nameHint(seat: Placed): string {
+  if (seat.name === "btw") return "The side discussion in the panel on the right. You open it there.";
+  if (seat.name === "main") return seat.command ? `Your main agent in the jawata chat. Type ${seat.command} to run it in another agent.` : "Your main agent in the jawata chat.";
+  if (seat.command) return `Type ${seat.command} in your agent's chat to run this role.`;
+  return seat.pipeline
+    ? "Runs as one of the two steps of /sprint. It has no command of its own."
+    : "Has no command. Another role hires it for a job, gives it a brief, and checks what it returns.";
+}
+
+/** The mouseover of a role's command, which is its own switch. */
+export function commandHint(seat: { name: string; command: string | null; enabled: boolean }): string {
+  if (!seat.enabled) return `Off: ${seat.command} is not in your agents. Click to add it again.`;
+  const hired = CONVERSATION.includes(seat.name) ? "" : " A lead can still hire this role.";
+  return `On: you can type ${seat.command} in your agents. Click to remove it from them, at once.${hired}`;
+}
+
+/** Whether a failed test is answered with how to log in: only when the program does not say it is logged in. */
+export function needsLogin(status: { login: string } | undefined): boolean {
+  return !!status && status.login !== "loggedIn";
+}
+
+/** What a test run that answered says. */
+export function testedText(run: { answer: string | null; seconds: number; modelsUsed: string[]; costUsd: number | null }): string {
+  const parts = [`Tested: answered “${run.answer}” in ${run.seconds.toFixed(1)} s`];
+  if (run.modelsUsed.length > 0) parts.push(run.modelsUsed[0]);
+  if (run.costUsd !== null) parts.push(run.costUsd > 0 && run.costUsd < 0.001 ? "under $0.001" : "$" + run.costUsd.toFixed(3));
+  return parts.join(" · ");
+}
