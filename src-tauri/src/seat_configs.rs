@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::seat_settings::{SeatRow, SeatSettings, DEFAULT_LIMIT};
+use crate::seat_settings::{SeatRow, SeatSettings};
 
 /// Beside the seats and the settings, dot-named, never written by `materialize_seats`.
 pub const CONFIGS_FILE: &str = ".configurations.json";
@@ -112,7 +112,7 @@ pub fn apply(
             Some(brain) => settings.set_brain(seat, brain.clone(), choice.model.clone()),
             None => settings.clear_brain(seat),
         }
-        settings.set_limit(seat, choice.limit.clone().filter(|limit| limit != DEFAULT_LIMIT));
+        settings.set_limit(seat, choice.limit.clone());
     }
     settings.save(seats_dir)?;
     crate::conductor::materialize_seats(seats_dir)?;

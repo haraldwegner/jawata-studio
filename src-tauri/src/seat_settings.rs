@@ -229,10 +229,26 @@ impl SeatSettings {
     }
 }
 
+/// The size the seat file itself says a hire is replaced at: its `replace_at` line, else the default.
+fn file_limit(seats_dir: &Path, seat_name: &str) -> String {
+    let content = fs::read_to_string(seats_dir.join(format!("{seat_name}.md"))).unwrap_or_default();
+    let mut fences = 0;
+    for line in content.lines() {
+        if line.trim() == "---" {
+            fences += 1;
+        } else if fences == 1 {
+            if let Some(value) = line.strip_prefix("replace_at:") {
+                return value.trim().to_string();
+            }
+        }
+    }
+    DEFAULT_LIMIT.to_string()
+}
+
 /// The seat file as this app writes it: the shipped content, with the chosen brain and model in
 /// its frontmatter when the user chose one, and `enabled: false` when the user switched the seat
-/// off. Any `brain:` / `model:` lines are replaced only when a brain was chosen (otherwise they are
-/// the file's own); an `enabled:` line is ALWAYS this app's, so it is always replaced. Applying it
+/// off. Any `brain:` / `model:` lines are replaced only when a brain was chosen, and a `replace_at:` line only when a size was chosen (28h
+/// D58 (c)); otherwise they are the file's own. An `enabled:` line is ALWAYS this app's, so it is always replaced. Applying it
 /// twice changes nothing.
 ///
 /// C11-6: the off switch lived only in the settings sidecar, which the deploy reads and nothing
@@ -243,6 +259,7 @@ pub fn seat_file_content(
     brain: Option<(&str, Option<&str>)>,
     enabled: bool,
     workflow: Option<&Workflow>,
+    limit: Option<&str>,
 ) -> String {
     let mut out = String::with_capacity(content.len() + 64);
     let mut fences = 0;
@@ -252,7 +269,7 @@ pub fn seat_file_content(
             fences += 1;
         }
         let in_frontmatter = fences == 1 && trimmed != "---";
-        if in_frontmatter && trimmed.starts_with("enabled:") {
+        if in_frontmatter && (trimmed.starts_with("enabled:") || (limit.is_some() && trimmed.starts_with("replace_at:"))) {
             continue;
         }
         // Setting 5 is this app's too: when the user placed the seat, the three lines are replaced,
@@ -289,6 +306,9 @@ pub fn seat_file_content(
             }
             if !enabled {
                 out.push_str("enabled: false\n");
+            }
+            if let Some(limit) = limit {
+                out.push_str(&format!("replace_at: {limit}\n"));
             }
             if let Some(workflow) = workflow {
                 out.push_str(&format!("parent: {}\nrole: {}\n", workflow.parent, workflow.role));
@@ -484,7 +504,7 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
             brain: seat.brain.clone().unwrap_or_default(),
             model: (!seat.model.is_empty()).then(|| seat.model.clone()),
             limit: (!CONVERSATION_SEATS.contains(&seat.name.as_str()))
-                .then(|| settings.limit(&seat.name).unwrap_or(DEFAULT_LIMIT).to_string()),
+                .then(|| settings.limit(&seat.name).map(str::to_string).unwrap_or_else(|| file_limit(seats_dir, &seat.name))),
             runs_in_agent: crate::conductor::command_for(&seat.name).is_some()
                 || crate::conductor::PIPELINE_SEATS.contains(&seat.name.as_str()),
             enabled: settings.is_enabled(&seat.name),
@@ -560,7 +580,8 @@ pub fn change_seat(
                 return Err(format!("'{value}' is not a size (known: {})", LIMITS.join(", ")));
             }
             let mut settings = SeatSettings::load(seats_dir)?;
-            settings.set_limit(seat_name, (value != DEFAULT_LIMIT).then_some(value));
+            // Kept as chosen, the default included, so the line in the seat file follows the choice.
+            settings.set_limit(seat_name, Some(value));
             settings.save(seats_dir)
         }
         SeatChange::Enabled { value } => {
@@ -728,6 +749,33 @@ mod tests {
         assert!(fs::read_to_string(&edited).unwrap().contains("profiler"));
     }
 
+    /// 28h D58 (c): the size a hire is replaced at is in the seat file the hire reads; an auditor has none unless one is chosen.
+    #[test]
+    fn the_chosen_replacement_size_is_written_into_the_seat_file() {
+        let dir = TestDir::new("jw-seat-settings-replace-at");
+        crate::conductor::materialize_seats(&dir).unwrap();
+        let read = |seat: &str| fs::read_to_string(dir.join(format!("{seat}.md"))).unwrap();
+        let limit_of = |seat: &str| seats_view(&dir).seats.iter().find(|row| row.name == seat).unwrap().limit.clone();
+        assert!(read("spec-auditor").contains("\nreplace_at: none\n"));
+        assert_eq!(limit_of("spec-auditor").as_deref(), Some("none"));
+        assert_eq!(limit_of("developer").as_deref(), Some("512k"));
+
+        change_seat(&dir, "developer", SeatChange::Limit { value: "256k".into() }).unwrap();
+        crate::conductor::materialize_seats(&dir).unwrap();
+        assert!(read("developer").contains("\nreplace_at: 256k\n"), "{}", read("developer"));
+        fs::write(dir.join("developer.md"), format!("{}\nmy own note\n", read("developer"))).unwrap();
+
+        change_seat(&dir, "developer", SeatChange::Limit { value: "512k".into() }).unwrap();
+        crate::conductor::materialize_seats(&dir).unwrap();
+
+        assert_eq!(read("developer").matches("replace_at:").count(), 1, "replaced, not appended");
+        assert!(read("developer").contains("\nreplace_at: 512k\n") && read("developer").contains("my own note"));
+        change_seat(&dir, "spec-auditor", SeatChange::Limit { value: "768k".into() }).unwrap();
+        crate::conductor::materialize_seats(&dir).unwrap();
+        assert!(read("spec-auditor").contains("\nreplace_at: 768k\n") && !read("spec-auditor").contains("replace_at: none"));
+        assert_eq!(limit_of("spec-auditor").as_deref(), Some("768k"));
+    }
+
     #[test]
     fn reset_is_safe_on_a_seat_that_was_never_customised() {
         let dir = tempdir("reset-clean");
@@ -882,13 +930,13 @@ mod tests {
     fn choosing_a_brain_replaces_an_existing_opt_in_instead_of_keeping_or_doubling_it() {
         let existing = "---\nname: pm\nbrain: cursor\naccepts_uncontained_writes: true\ntools: []\n---\nbody\n";
 
-        let to_codex = seat_file_content(existing, Some(("codex", None)), true, None);
+        let to_codex = seat_file_content(existing, Some(("codex", None)), true, None, None);
         assert!(!to_codex.contains("accepts_uncontained_writes"), "stale opt-in kept: {to_codex}");
         assert!(to_codex.contains("\nbrain: codex\n"), "{to_codex}");
 
-        let to_cursor = seat_file_content(existing, Some(("cursor", None)), true, None);
+        let to_cursor = seat_file_content(existing, Some(("cursor", None)), true, None, None);
         assert_eq!(to_cursor.matches("accepts_uncontained_writes:").count(), 1, "doubled: {to_cursor}");
-        assert_eq!(seat_file_content(&to_cursor, Some(("cursor", None)), true, None), to_cursor,
+        assert_eq!(seat_file_content(&to_cursor, Some(("cursor", None)), true, None, None), to_cursor,
             "applying it twice changes nothing");
     }
 

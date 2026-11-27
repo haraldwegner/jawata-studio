@@ -6,6 +6,8 @@ purpose: Checks the spec against your raw notes and refuses it if a requirement 
 fires: inside /sprint, after the editor, looping until sign-off
 # tier justification (POLICY, UNMEASURED: adversarial judgment work assigned the strong tier by rule, not by a measured table — no auditing-fixture probe exists yet)
 effort: high
+# 28h D58 (c): an auditor has no replacement size; it reads one artifact whole and compacts as its agent program does.
+replace_at: none
 tools: []
 gates: []
 max_iterations: 1

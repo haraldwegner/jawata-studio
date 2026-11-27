@@ -446,6 +446,12 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
                 }
             }
             "activities" => activities = parse_inline_list(value)?,
+            // 28h D58 (c): the size at which a hire is replaced, read by the engine; checked here so a wrong value is named.
+            "replace_at" => {
+                if !crate::seat_settings::LIMITS.contains(&value) {
+                    return Err(format!("replace_at '{value}': expected one of {}", crate::seat_settings::LIMITS.join(", ")));
+                }
+            }
             "gates" => {
                 for entry in parse_inline_list(value)? {
                     let class = GateClass::parse(&entry)?;
