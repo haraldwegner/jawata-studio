@@ -1288,6 +1288,11 @@ impl ManagerService {
                     seat.model = None;
                 }
                 view.errors.push(error);
+                // The configurations are the studio's own files: listed, and compared with nothing.
+                match crate::seat_configs::shown_state(&dir, &[]) {
+                    Ok((names, current, _)) => (view.configurations, view.current) = (names, current),
+                    Err(error) => view.errors.push(error),
+                }
             }
         }
         view
@@ -14338,6 +14343,23 @@ judge was never told to give"
         // Stage 21 (c): the VS Code part finds no `code`, no folder and no network unless a test says otherwise.
         service.editor_env = Some(crate::vscode_deploy::EditorEnv::sandbox());
         service
+    }
+
+    /// 28h z181: the saved configurations are the studio's own, so a silent engine does not make the page say there are none.
+    #[test]
+    fn a_silent_engine_leaves_the_saved_configurations_listed() {
+        let dir = unique_tempdir("silent-engine-configs");
+        let service = service_over(&dir);
+        let seats = service.seats_dir();
+        crate::conductor::materialize_seats(&seats).unwrap();
+        crate::seat_configs::save_as(&seats, "week", &crate::seat_settings::seats_view(&seats).seats).unwrap();
+
+        let view = service.seats_view();
+
+        assert!(!view.errors.is_empty(), "the control: no engine answers here");
+        assert_eq!(view.configurations, ["week"]);
+        assert_eq!(view.current.as_deref(), Some("week"));
+        assert!(!view.changed, "blank choices are not a change");
     }
 
     /// 28h D58 (a): the one server finds the engines in the routes file, which follows the workspaces without any deploy.

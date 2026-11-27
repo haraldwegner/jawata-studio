@@ -287,7 +287,7 @@
 
   const BRAIN_HINT = "Typed as a command, a seat runs on your own agent; this is the brain a HIRE of it starts: the agent program and the model, logged in with your account on this machine. Choosing one first runs a one-word test through it (Claude Code: under a cent, measured) and is saved only if it answers. The list is read from the programs installed here.";
   const CONVERSATION_BRAIN_HINT = "The brain and model a new conversation with this seat starts on. The models listed are the ones that brain's own session offers; the chat can change the model of a running conversation. Choosing one first runs a one-word test through the brain and is saved only if it answers.";
-  const RESET_HINT = "Puts this role back to what this studio ships, its compaction size included; the chosen model stays. Your changed file is kept beside it as a backup.";
+  const RESET_HINT = "Puts this role back to what this studio ships: its command switched on, the default compaction size and its place in the workflow. The chosen model stays. Your changed file is kept beside it as a backup.";
   const SIZES = [["256k", "256k"], ["512k", "512k"], ["768k", "768k"], ["none", "no limit"]];
   const SIZE_HINT = "At this size a hired agent finishes its step and reports, and its lead hires a fresh one for what is left. No limit: the agent compacts itself.";
   const PICK_HINT = "Picking a configuration replaces what the roles below show. The next hire uses it. Running hires are not changed.";
@@ -373,6 +373,7 @@
         <h3 title={group.hint}>{group.title}</h3>
         {#each group.seats as seat (seat.name)}
           {@const status = brains.find((b) => b.id === seat.brain)}
+          {@const warnings = seatWarnings(status, seat.changesCode)}
           <details class="fold seat-row" class:seat-off={!seat.enabled}>
             <summary>
               <span class="seat-head">
@@ -397,13 +398,12 @@
             </summary>
 
             <div class="seat-body">
-              {#if brains.length === 0}
-                <p class="muted">
-                  {brainsChecking ? "checking which brains this machine has…" : (seat.brain ? brainLabel(seat.brain) : "no model set")}
-                </p>
-              {:else}
-                {@const warnings = seatWarnings(status, seat.changesCode)}
                 <div class="seat-controls">
+                  {#if brains.length === 0}
+                    <span class="seat-model muted">
+                      Model {brainsChecking ? "— checking which agent programs this machine has…" : (seat.brain ? brainLabel(seat.brain) : view.errors.length > 0 ? "— not known: the engine is not answering" : "— no model set")}
+                    </span>
+                  {:else}
                   <label class="seat-model" title={isConversation(seat) ? CONVERSATION_BRAIN_HINT : BRAIN_HINT}>
                     <span>Model</span>
                     <select
@@ -417,6 +417,7 @@
                       {/each}
                     </select>
                   </label>
+                  {/if}
                   {#if seat.limit !== null}
                     <label class="seat-size" title={SIZE_HINT}>
                       <span>Compaction size</span>
@@ -492,7 +493,6 @@
                     </span>
                   {/each}
                 {/if}
-              {/if}
             </div>
           </details>
         {/each}
