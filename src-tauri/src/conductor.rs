@@ -2093,6 +2093,20 @@ mod tests {
         }
     }
 
+    /// 28h D58 (g): a description is what the person reads on the Seats page and in the command picker, so it is written in plain words,
+    /// with no word in capitals standing for a verdict or a term.
+    #[test]
+    fn a_roles_description_holds_no_word_written_in_capitals() {
+        for seat in seats() {
+            let shouted: Vec<&str> = seat
+                .purpose
+                .split(|c: char| !c.is_alphabetic())
+                .filter(|word| word.len() >= 3 && word.chars().all(char::is_uppercase))
+                .collect();
+            assert!(shouted.is_empty(), "{}: {shouted:?} in: {}", seat.name, seat.purpose);
+        }
+    }
+
     #[test]
     fn the_ux_seat_is_typed_phrased_and_given_a_firing_point() {
         // C7-1: the seat existed and nothing could employ it. Three ways in, each asserted

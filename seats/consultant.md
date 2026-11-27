@@ -2,7 +2,7 @@
 name: consultant
 kind: text
 command: consult
-purpose: Gives a second opinion on a draft, spec or design you name, from another company's agent than your working roles. Answers SIGN-OFF or REFUSE with its findings, and changes nothing.
+purpose: Gives a second opinion on a draft, spec or design you name, from another company's agent than your working roles. Approves it or rejects it, says why, and changes nothing.
 fires: when you name a review
 # tier justification (adversarial judgement of a finished text, the same work as the sprint's auditor, which has the strong tier)
 effort: high

@@ -36,10 +36,10 @@ const settings = {
   globalRuntimeSource: { kind: "managed" }, useSystemTray: true, autostartOnBoot: false,
   mcpClientPaths: {
     cursor: entry("/home/u/.cursor/mcp.json"), claude: entry("/home/u/.claude.json"), codex: entry("/home/u/.codex/config.toml"),
-    copilotCli: entry("/home/u/.copilot/mcp-config.json"), vscode: entry("/home/u/.config/Code/User/mcp.json"), grok: entry("/home/u/.grok/config.toml"),
+    copilotCli: entry("/home/u/.copilot/mcp-config.json"), vscode: entry("/home/u/.config/Code/User/mcp.json"), antigravity: entry("/home/u/.gemini/antigravity/mcp_config.json"),
   },
   mcpMergeMode: "safeMerge", mcpBackupBeforeWrite: true,
-  deployTargets: { cursor: true, claude: true, codex: true, copilotCli: true, vscode: true, grok: true },
+  deployTargets: { cursor: true, claude: true, codex: true, copilotCli: true, vscode: true, antigravity: true },
   releaseRepo: "haraldwegner/jawata-mcp", autoSeedOnDeploy: true, experienceStoreMode: "shared", memoryRoots: [], backupRetention: 5,
   experienceBackupDepth: null, experienceStoriesDir: null,
 };
@@ -118,37 +118,28 @@ const field = {
     coverage: "Claude Code on Linux/macOS only. Cursor fires no before-a-tool-call event and no agent-stop event, so a zero here means not observed.",
   },
 };
-const purposes = {
-  architect: ["/refactor", "Reviews the design of your code and of each change against the target architecture, and proposes refactorings that keep behaviour unchanged. It advises only: nothing is applied without your yes.", "the sprint's DESIGN step, and every checkpoint as a watch-diff"],
-  cataloguer: ["/catalogue", "Writes down what each class member and each package is for, so later questions about the code are answered from those descriptions instead of re-reading it. It changes no code, and a stopped run carries on where it left off.", "on a package nobody has described; resumes where it stopped"],
-  debugger: ["/debug", "Diagnoses one reported bug: recalls what is already known about it, takes one measurement in the running program that tells the possible causes apart, and checks the fix. It replaces adding log lines to the code.", "the runtime reflex: a bug, a bad value, an NPE, instead of hand-adding log lines"],
-  "javadoc-writer": ["/javadocs", "Documents public Java API that has no documentation, using only what the compiler confirms about it. Where the meaning cannot be told from the code it leaves a marked gap for you rather than guessing.", "the DOC gate: public API a change touched, before that change is done"],
-  main: ["/main", "Runs work that has several steps as a workflow: it declares the steps, drives them one at a time, and refuses to call a step done until that step's check has actually run.", "whenever the work has more than one step"],
-  profiler: ["/profile", "Measures a running Java program and names, method by method, where the time goes.", "the runtime reflex: performance, a hotspot"],
-  report: ["/report", "Turns failures jawata has recorded on this machine into a bug report you post from your own GitHub account.", "when failures pile up and you want them filed"],
-  review: ["/review", "Keeps your knowledge store healthy: it repairs the entries it can fix itself and shows you only what it cannot resolve.", "when the store has entries nobody uses"],
-  rottenmeier: ["/rottenmeier", "Reads what made you angry or interrupt in the discussion, names what the agent did wrong, and proposes a rule that would have prevented it.", "after a session in which you corrected the agent"],
-  "test-writer": ["/cover", "Writes tests that pin down how untested code behaves today, before a change that added behaviour is called done.", "the COVERAGE gate"],
-  tester: [null, "Runs the tests and measurements it is briefed with and reports the figures, never a verdict.", "when the test manager has a test run or a measurement to make"],
-  ux: ["/ux","Looks at a changed screen as the person using it: can every part be reached, does each part help you decide or change something, and is each explanation enough to act on.", "any diff that changes a view"],
-  "chief-engineer": [null, "Reads the code a change touches, decides which engine tool performs it and with which arguments, and issues each as an instruction with exactly one possible execution for the worker. It never changes code itself.", "when a change needs a decision about HOW the code is changed, before a worker acts"],
-  observer: [null, "Watches a short window of an agent's recent tool calls beside the work, and says whether the agent is getting around a rule he gave. It never edits and is never waited on.", "beside the work, every few calls, started by the hook"],
-  pm: [null, "Plans a piece of work and hands it to other seats with a brief, checks what comes back against the agreed checks, and records the result. It never writes code itself.", "when a seat's work needs a brain that is not this one"],
-  "test-manager": [null, "Decides which tests a change must run and judges whether a red test is the change's fault.", "after a change, before the suite runs"],
-  worker: [null, "Carries out one instruction exactly as written and reports what happened.", "when an instruction is issued"],
-  "spec-editor": [null, "Writes the clean sprint spec from the raw working document.", "step one of /sprint"],
-  "spec-auditor": [null, "Audits the clean spec against the raw document in a fresh context and refuses it if a requirement was dropped.", "step two of /sprint"],
-};
-const seats = Object.entries(purposes).map(([name, [command, purpose, fires]]) => ({
-  name, command, pipeline: name.startsWith("spec-"), purpose, fires, brain: "claude", model: null, runsInAgent: !!command,
-  enabled: true, deployable: !!command, clients: null, customised: false,
-}));
-const brains = [{ id: "claude", label: "Claude Code", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "claude", models: ["opus", "sonnet"], hirable: true, takesModel: true, writesHeldByInstruction: false }];
+// The roles are read from the shipped role files, so the render never shows descriptions the product no longer has.
+const roleFiles = import.meta.glob("../../seats/*.md", { query: "?raw", import: "default", eager: true });
+const onCursor = ["chief-engineer", "debugger", "consultant"];
+const seats = Object.values(roleFiles).map((text) => {
+  const front = Object.fromEntries(
+    text.split("---")[1].split("\n").filter((line) => /^[a-z_]+:/.test(line)).map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]),
+  );
+  const name = front.name;
+  const command = front.command ? `/${front.command}` : null;
+  return {
+    name, command, pipeline: name.startsWith("spec-"), purpose: front.purpose ?? "", fires: front.fires ?? "",
+    brain: onCursor.includes(name) ? "cursor" : "claude", model: onCursor.includes(name) ? "grok-4.7" : "sonnet",
+    limit: name === "main" || name === "btw" ? null : name === "developer" ? "256k" : "512k",
+    runsInAgent: !!command, enabled: name !== "report", deployable: !!command, customised: name === "developer", changesCode: front.changes_code === "true",
+  };
+});
+const brains = [{ id: "claude", label: "Claude Code", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "claude", models: ["opus", "sonnet"], hirable: true, takesModel: true, writesHeldByInstruction: false }, { id: "cursor", label: "Cursor-Grok", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "agent login", models: ["grok-4.7"], hirable: true, takesModel: true, writesHeldByInstruction: true }];
 const H = {
   get_dashboard: () => dashboard, get_quit_prompt_context: () => ({ workspaces: [] }), field_status: () => field,
   eclipse_workspaces: () => dashboard.eclipseWorkspaces, resolution_status: () => [], workspace_readability: () => ws.map((w) => ({ workspace: w, readable: true })),
   knowledge_status: () => (scenario === "slowmemory" ? new Promise(() => {}) : knowledge), experience_verb: () => ({ ok: true }),
-  seats_view: () => ({ seats, clients: [{ id: "claude", label: "Claude Code" }, { id: "cursor", label: "Cursor" }], errors: [], acpBrains: ["claude"], missingAdapters: [] }),
+  seats_view: () => ({ seats, errors: [], acpBrains: ["claude"], missingAdapters: [], configurations: ["week", "weekend"], current: "week", changed: true }),
   // the engine's catalogue (28h D57 (c)): the names only, its default left out
   conversation_models: () => ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
   workflow_view: () => ({ rows: [
