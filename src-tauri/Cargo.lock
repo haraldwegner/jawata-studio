@@ -1911,6 +1911,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jawata-forwarder"
+version = "4.6.20"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "jawata-hook"
 version = "4.6.20"
 dependencies = [

@@ -17087,6 +17087,7 @@ judge was never told to give"
             ("tauri.conf.json", conf["version"].as_str().map(str::to_string)),
             ("package.json", package["version"].as_str().map(str::to_string)),
             ("jawata-hook/Cargo.toml", toml_version(include_str!("../jawata-hook/Cargo.toml"))),
+            ("jawata-forwarder/Cargo.toml", toml_version(include_str!("../jawata-forwarder/Cargo.toml"))),
         ];
         for (file, version) in found {
             assert_eq!(

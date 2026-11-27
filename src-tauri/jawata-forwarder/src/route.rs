@@ -1,0 +1,302 @@
+//! Which workspace's engine answers one tool call. The first rule that answers: a handle an engine issued, a path the call names, the
+//! project key it names, the session's folder, the only workspace there is, and last the tool's own class. A tool that changes code is
+//! never guessed: when no rule answers, the call is refused with the workspaces and their keys.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde_json::Value;
+
+/// One project as its engine reports it.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub key: String,
+    pub path: String,
+}
+
+/// One running workspace.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    pub name: String,
+    pub projects: Vec<Project>,
+}
+
+/// What a tool needs when nothing in the call or the session says which workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Any engine answers the same: the knowledge store and the agent programs.
+    Any,
+    /// Every engine is asked and the answers are listed.
+    All,
+    /// Only the right workspace may answer.
+    Located,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    One(usize),
+    All,
+    Refused(String),
+}
+
+/// The argument and answer names under which an engine's handles travel.
+const HANDLE_NAMES: [&str; 9] =
+    ["undoChangeId", "changeId", "planId", "hireId", "sessionId", "sweepId", "artifactId", "incidentId", "query_id"];
+
+/// Arguments that name a file or folder.
+const PATH_NAMES: [&str; 6] = ["filePath", "path", "folder", "workingDirectory", "projectPath", "boardFile"];
+
+/// The handles engines have issued so far, each with the workspace that issued it.
+#[derive(Debug, Default)]
+pub struct Handles {
+    issued: HashMap<(String, String), usize>,
+}
+
+impl Handles {
+    /// Remembers every handle in an engine's answer, however deep it sits.
+    pub fn record(&mut self, answer: &Value, workspace: usize) {
+        match answer {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    match value.as_str() {
+                        Some(id) if HANDLE_NAMES.contains(&name.as_str()) => {
+                            self.issued.insert((name.clone(), id.to_string()), workspace);
+                        }
+                        _ => self.record(value, workspace),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| self.record(item, workspace)),
+            _ => {}
+        }
+    }
+
+    fn issuer(&self, arguments: &Value) -> Option<usize> {
+        HANDLE_NAMES.iter().find_map(|name| {
+            let id = arguments.get(name)?.as_str()?;
+            self.issued.get(&(name.to_string(), id.to_string())).copied()
+        })
+    }
+}
+
+/// The class of a published tool, or `None` for a tool this build does not know.
+pub fn class_of(tool: &str, arguments: &Value) -> Option<Class> {
+    let class = match tool {
+        "experience" | "brains" => Class::Any,
+        "health_check" | "plan_steps" | "field" => Class::All,
+        "project" if arguments.get("action").and_then(Value::as_str) == Some("list") => Class::All,
+        "analyze" | "apply_cleanup" | "apply_null_annotations" | "change_method_signature" | "compile_workspace" | "data" | "debug"
+        | "delete_anonymous_implementation" | "dependency" | "extract" | "files" | "find_duplicate_code" | "find_field_writes"
+        | "find_modernization" | "find_pattern_usages" | "find_quality_issue" | "find_references" | "find_string_literals"
+        | "find_tests" | "format" | "generate" | "get_at_position" | "get_call_hierarchy" | "get_diagnostics" | "git"
+        | "go_to_definition" | "hierarchy" | "hire" | "hire_wait" | "inline" | "inspect" | "load_project" | "lookup" | "move"
+        | "organize_imports" | "plan_board" | "profile" | "project" | "quick_fix" | "refactor_to_pattern" | "refactoring"
+        | "refresh_workspace" | "rename_symbol" | "run_tests" | "search_symbols" | "validate_syntax" => Class::Located,
+        _ => return None,
+    };
+    Some(class)
+}
+
+/// The workspace holding `path`: the one with the longest project path that equals it or is a folder above it, by whole folder names.
+fn holder(workspaces: &[Workspace], path: &str) -> Option<usize> {
+    let path = Path::new(path);
+    workspaces
+        .iter()
+        .enumerate()
+        .filter_map(|(index, workspace)| {
+            let depth = workspace.projects.iter().filter(|p| path.starts_with(&p.path)).map(|p| Path::new(&p.path).components().count()).max()?;
+            Some((depth, index))
+        })
+        // the first listed wins a tie, so the answer does not change from call to call
+        .max_by_key(|(depth, index)| (*depth, usize::MAX - *index))
+        .map(|(_, index)| index)
+}
+
+/// The workspace of a session: the one holding its folder, or else the only one with projects below it.
+fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize> {
+    holder(workspaces, folder).or_else(|| {
+        let below: Vec<usize> = workspaces
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.projects.iter().any(|p| Path::new(&p.path).starts_with(folder)))
+            .map(|(index, _)| index)
+            .collect();
+        (below.len() == 1).then(|| below[0])
+    })
+}
+
+fn named_paths(arguments: &Value) -> Vec<&str> {
+    let mut paths: Vec<&str> = PATH_NAMES.iter().filter_map(|name| arguments.get(name)?.as_str()).collect();
+    paths.extend(arguments.get("filePaths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
+    paths.extend(arguments.get("scope").and_then(|scope| scope.get("filePath")).and_then(Value::as_str));
+    paths
+}
+
+fn refusal(workspaces: &[Workspace], why: &str) -> Route {
+    if workspaces.is_empty() {
+        return Route::Refused("No jawata workspace is running. Start one in the jawata studio, then call again.".to_string());
+    }
+    let listed: Vec<String> = workspaces
+        .iter()
+        .map(|w| format!("{} (projectKey: {})", w.name, w.projects.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(", ")))
+        .collect();
+    Route::Refused(format!(
+        "{why} Call again with `projectKey`, or with `filePath` naming a file of the workspace you mean. Workspaces: {}.",
+        listed.join("; ")
+    ))
+}
+
+/// Which workspace answers this call.
+pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_folder: Option<&str>, handles: &Handles) -> Route {
+    if workspaces.is_empty() {
+        return refusal(workspaces, "");
+    }
+    if let Some(issuer) = handles.issuer(arguments).filter(|index| *index < workspaces.len()) {
+        return Route::One(issuer);
+    }
+    let mut holders: Vec<usize> = named_paths(arguments).into_iter().filter_map(|path| holder(workspaces, path)).collect();
+    holders.sort_unstable();
+    holders.dedup();
+    match holders[..] {
+        [only] => return Route::One(only),
+        [] => {}
+        _ => {
+            let names: Vec<&str> = holders.iter().map(|i| workspaces[*i].name.as_str()).collect();
+            return refusal(workspaces, &format!("The call names files of more than one workspace ({}).", names.join(", ")));
+        }
+    }
+    let by_folder = session_folder.and_then(|folder| of_folder(workspaces, folder));
+    if let Some(key) = arguments.get("projectKey").and_then(Value::as_str) {
+        let with_key: Vec<usize> = (0..workspaces.len()).filter(|i| workspaces[*i].projects.iter().any(|p| p.key == key)).collect();
+        return match with_key[..] {
+            [only] => Route::One(only),
+            [] => refusal(workspaces, &format!("No running workspace has a project with the key `{key}`.")),
+            // the same key in two workspaces: the session's folder says which, or nothing does
+            _ => match by_folder.filter(|index| with_key.contains(index)) {
+                Some(index) => Route::One(index),
+                None => refusal(workspaces, &format!("More than one workspace has a project with the key `{key}`.")),
+            },
+        };
+    }
+    // a path outside every workspace that is being added or loaded says nothing about which one gets it
+    let adds = tool == "load_project" || (tool == "project" && arguments.get("action").and_then(Value::as_str) == Some("add"));
+    if let Some(index) = by_folder.filter(|_| !adds) {
+        return Route::One(index);
+    }
+    if workspaces.len() == 1 {
+        return Route::One(0);
+    }
+    match class_of(tool, arguments) {
+        Some(Class::Any) => Route::One(0),
+        Some(Class::All) => Route::All,
+        _ => refusal(workspaces, &format!("Several jawata workspaces are running and nothing in this `{tool}` call or the session's folder says which one is meant.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn workspace(name: &str, projects: &[(&str, &str)]) -> Workspace {
+        Workspace {
+            name: name.into(),
+            projects: projects.iter().map(|(key, path)| Project { key: key.to_string(), path: path.to_string() }).collect(),
+        }
+    }
+
+    /// 0: beta, 1: beta-old, 2: jats (engine-reported keys that are not folder names).
+    fn three() -> Vec<Workspace> {
+        vec![
+            workspace("beta", &[("beta", "/a/beta")]),
+            workspace("old", &[("beta-old", "/a/beta-old")]),
+            workspace("jats", &[("com-x-y", "/j/com.x.y"), ("com-x-z", "/j/com.x.z")]),
+        ]
+    }
+
+    fn asked(tool: &str, arguments: Value, folder: Option<&str>) -> Route {
+        route(&three(), tool, &arguments, folder, &Handles::default())
+    }
+
+    #[test]
+    fn a_path_goes_to_the_project_holding_it_by_whole_folder_names() {
+        assert_eq!(asked("search_symbols", json!({"filePath": "/a/beta-old/src/A.java"}), None), Route::One(1));
+        assert_eq!(asked("search_symbols", json!({"filePath": "/a/beta/src/A.java"}), Some("/j/com.x.y")), Route::One(0));
+        assert_eq!(asked("organize_imports", json!({"scope": {"filePath": "/j/com.x.z/B.java"}}), None), Route::One(2));
+        assert_eq!(asked("apply_cleanup", json!({"filePaths": ["/a/beta/A.java", "/a/beta/B.java"]}), None), Route::One(0));
+    }
+
+    #[test]
+    fn paths_in_two_workspaces_are_refused() {
+        let route = asked("apply_cleanup", json!({"filePaths": ["/a/beta/A.java", "/a/beta-old/B.java"]}), None);
+        assert!(matches!(route, Route::Refused(ref why) if why.contains("beta") && why.contains("old")), "{route:?}");
+    }
+
+    #[test]
+    fn the_key_the_engine_reports_names_the_workspace() {
+        assert_eq!(asked("compile_workspace", json!({"projectKey": "com-x-y"}), Some("/a/beta")), Route::One(2));
+        assert!(matches!(asked("compile_workspace", json!({"projectKey": "nobody"}), None), Route::Refused(_)));
+    }
+
+    #[test]
+    fn the_session_folder_decides_when_the_call_names_nothing() {
+        // inside a project, and above the projects of exactly one workspace
+        assert_eq!(asked("compile_workspace", json!({}), Some("/a/beta/src")), Route::One(0));
+        assert_eq!(asked("compile_workspace", json!({}), Some("/j")), Route::One(2));
+        // above two workspaces: nothing is guessed
+        assert!(matches!(asked("compile_workspace", json!({}), Some("/a")), Route::Refused(_)));
+    }
+
+    #[test]
+    fn a_call_naming_nothing_from_nowhere_is_refused_with_the_workspaces_and_keys() {
+        let Route::Refused(why) = asked("rename_symbol", json!({"newName": "x"}), Some("/elsewhere")) else {
+            panic!("a tool that changes code was guessed")
+        };
+        for needed in ["beta", "old", "jats", "com-x-y", "projectKey", "filePath"] {
+            assert!(why.contains(needed), "{needed}: {why}");
+        }
+    }
+
+    #[test]
+    fn with_one_workspace_running_everything_goes_there() {
+        let one = vec![workspace("solo", &[("solo", "/s")])];
+        assert_eq!(route(&one, "rename_symbol", &json!({}), None, &Handles::default()), Route::One(0));
+    }
+
+    #[test]
+    fn a_handle_goes_back_to_the_engine_that_issued_it() {
+        let mut handles = Handles::default();
+        handles.record(&json!({"success": true, "data": {"filesModified": [], "undoChangeId": "u-1"}}), 1);
+        handles.record(&json!({"data": {"query_id": "q-1", "candidates": []}}), 2);
+        let ask = |tool: &str, arguments: Value| route(&three(), tool, &arguments, Some("/a/beta"), &handles);
+        assert_eq!(ask("refactoring", json!({"action": "undo", "undoChangeId": "u-1"})), Route::One(1));
+        assert_eq!(ask("experience", json!({"kind": "decide", "query_id": "q-1"})), Route::One(2));
+        // an unknown handle falls through to the next rule
+        assert_eq!(ask("refactoring", json!({"action": "undo", "undoChangeId": "u-9"})), Route::One(0));
+    }
+
+    #[test]
+    fn store_and_status_tools_need_no_workspace() {
+        assert_eq!(asked("experience", json!({"kind": "recall"}), None), Route::One(0));
+        assert_eq!(asked("brains", json!({"action": "models"}), None), Route::One(0));
+        assert_eq!(asked("health_check", json!({}), None), Route::All);
+        assert_eq!(asked("project", json!({"action": "list"}), None), Route::All);
+        assert_eq!(asked("plan_steps", json!({}), None), Route::All);
+        assert!(matches!(asked("project", json!({"action": "remove", "projectKey": "nobody"}), None), Route::Refused(_)));
+        assert!(matches!(asked("project", json!({"action": "add", "projectPath": "/new/place"}), None), Route::Refused(_)));
+    }
+
+    /// Red the day the engine adds a tool: somebody has to say which workspace answers it.
+    #[test]
+    fn every_published_tool_has_a_class() {
+        let surface: Value = serde_json::from_str(include_str!("../../engine-surface.json")).unwrap();
+        let unclassed: Vec<&str> = surface["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .filter(|tool| class_of(tool, &json!({})).is_none())
+            .collect();
+        assert!(unclassed.is_empty(), "no class: {unclassed:?}");
+    }
+}

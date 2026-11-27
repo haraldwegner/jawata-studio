@@ -65,7 +65,7 @@ tauri = { version = "2.10.3", features = ["test"] }
 # edge is absent from jawata-hook/Cargo.toml, so `hook -> tauri` and
 # `hook -> jawata_studio_lib` are COMPILE ERRORS, asserted by the build.
 [workspace]
-members = ["jawata-hook"]
+members = ["jawata-hook", "jawata-forwarder"]
 # default-members is NOT optional here. Without it, `cargo build` and
 # `cargo test` — the commands CONTRIBUTING.md and the PR template tell people
 # to run — build ONLY jawata-studio: the hook crate is never compiled, its 76
@@ -73,7 +73,7 @@ members = ["jawata-hook"]
 # test that would have caught it sitting uncompiled. Found by the C5 audit,
 # which also refuted the design doc's claim that "a workspace member is driven
 # by cargo test exactly as a module is".
-default-members = [".", "jawata-hook"]
+default-members = [".", "jawata-hook", "jawata-forwarder"]
 
 # panic = "unwind" is load-bearing, not a default worth inheriting silently: the
 # fail-safe boundary catches a panicking role and still exits 0. Under
