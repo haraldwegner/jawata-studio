@@ -120,6 +120,9 @@ expect seats "Workers hired by their leads"
 expect seats "Specialists you can call yourself"
 expect seats "/consult"
 expect seats-open "Compaction size"
+# 28h S19-8: the mock's talking seats store the short name "sonnet" while the list offers "Sonnet 5.5": no seat is called unavailable.
+reject seats-open "not available on this machine"
+expect seats-open "Claude Code — Sonnet 5.5"
 expect seats-open "Reset to default"
 expect seats-open "Cursor-Grok cannot be restricted from writing."
 # 28h z35 (his words 2026-11-22: plans are the workspace's, not one folder for the machine): each workspace names its own plans folder.
