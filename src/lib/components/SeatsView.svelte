@@ -285,7 +285,7 @@
 
   const BRAIN_HINT = "Typed as a command, a seat runs on your own agent; this is the brain a HIRE of it starts: the agent program, and the model, — logged in with your account on this machine. Choosing one first runs a one-word test through it (Claude Code: under a cent, measured) and is saved only if it answers. The list is read from the programs installed here.";
   const CONVERSATION_BRAIN_HINT = "The brain and model a new conversation with this seat starts on. The models listed are the ones that brain's own session offers; the chat can change the model of a running conversation. Choosing one first runs a one-word test through the brain and is saved only if it answers.";
-  const RESET_HINT = "Puts this role back to what this studio ships, its model and compaction size included. Your changed file is kept beside it as a backup.";
+  const RESET_HINT = "Puts this role back to what this studio ships, its compaction size included; the chosen model stays. Your changed file is kept beside it as a backup.";
   const SIZES = [["256k", "256k"], ["512k", "512k"], ["768k", "768k"], ["none", "no limit"]];
   const SIZE_HINT = "At this size a hired agent finishes its step and reports, and its lead hires a fresh one for what is left. No limit: the agent compacts itself.";
   const PICK_HINT = "Picking a configuration replaces what the roles below show. The next hire uses it. Running hires are not changed.";
