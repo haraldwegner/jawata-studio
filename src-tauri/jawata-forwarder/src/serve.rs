@@ -3,15 +3,20 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::route::{route, Handles, Project, Route, Workspace};
+use crate::route::{of_folder, route, Handles, Project, Route, Workspace};
 
 /// Clients cut server instructions here (Claude Code, measured on tool explanations).
 const INSTRUCTIONS_LIMIT: usize = 4_096;
+/// The id of the question about the client's folders; its answer is not passed anywhere.
+const ROOTS_QUESTION: &str = "jawata-roots";
+/// An engine that was updated lists other tools without the routes changing; this is how often that is looked for.
+const LIST_RECHECK: Duration = Duration::from_secs(60);
 /// How long a question the forwarder asks for itself may take. A person's call has no limit of ours.
 const OWN_QUESTION: Duration = Duration::from_secs(5);
 const ADDED_KEY: &str = "The key of a project of the workspace this call is for; needed only when no file path in the call and not the session's folder says which.";
@@ -42,7 +47,15 @@ struct Known {
 /// One agent session's forwarder.
 pub struct Forwarder {
     routes_file: PathBuf,
+    /// The session's folder as the client's environment names it.
     session_folder: Option<String>,
+    /// The folder the program was started in, which decides only when nothing names the session's folder.
+    started_in: Option<String>,
+    client_has_roots: AtomicBool,
+    roots: Mutex<Vec<String>>,
+    outgoing: Mutex<Vec<Value>>,
+    /// The tool list the client was last given, with the routes it was read under and when.
+    served: Mutex<Option<(Vec<Value>, String, Instant)>>,
     http: reqwest::blocking::Client,
     known: Mutex<Known>,
     handles: Mutex<Handles>,
@@ -69,10 +82,55 @@ impl Forwarder {
         Forwarder {
             routes_file,
             session_folder,
+            started_in: None,
+            client_has_roots: AtomicBool::new(false),
+            roots: Mutex::new(Vec::new()),
+            outgoing: Mutex::new(Vec::new()),
+            served: Mutex::new(None),
             http,
             known: Mutex::new(Known::default()),
             handles: Mutex::new(Handles::default()),
             in_flight: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The folder the client started this program in: decides only when nothing names the session's folder.
+    pub fn started_in(mut self, folder: Option<String>) -> Self {
+        self.started_in = folder;
+        self
+    }
+
+    /// What the forwarder sends the client of its own accord, since the last time this was asked.
+    pub fn take_outgoing(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.outgoing.lock().unwrap())
+    }
+
+    /// Tells the client when the tool list it was given is no longer the engines' list.
+    pub fn check_list(&self) {
+        let Some((served, routes, at)) = self.served.lock().unwrap().clone() else { return };
+        self.engines();
+        let now = self.known.lock().unwrap().routes.clone();
+        if !served.is_empty() && routes == now && at.elapsed() < LIST_RECHECK {
+            return;
+        }
+        let Some(listed) = self.engine_tools() else { return };
+        if listed != served {
+            self.outgoing.lock().unwrap().push(json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
+        }
+        *self.served.lock().unwrap() = Some((listed, now, Instant::now()));
+    }
+
+    /// The session's folder: as the environment names it, else the client's first folder a workspace holds, else where this started.
+    fn folder(&self, workspaces: &[Workspace]) -> Option<String> {
+        self.session_folder
+            .clone()
+            .or_else(|| self.roots.lock().unwrap().iter().find(|root| of_folder(workspaces, root).is_some()).cloned())
+            .or_else(|| self.started_in.clone())
+    }
+
+    fn ask_for_roots(&self) {
+        if self.client_has_roots.load(Ordering::SeqCst) {
+            self.outgoing.lock().unwrap().push(json!({"jsonrpc": "2.0", "id": ROOTS_QUESTION, "method": "roots/list"}));
         }
     }
 
@@ -81,15 +139,30 @@ impl Forwarder {
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
         let Some(id) = message.get("id").filter(|id| !id.is_null()) else {
-            if method == "notifications/cancelled" {
-                self.cancel(&params);
+            match method {
+                "notifications/cancelled" => self.cancel(&params),
+                "notifications/initialized" | "notifications/roots/list_changed" => self.ask_for_roots(),
+                _ => {}
             }
             return None;
         };
+        // an answer of the client to a question of ours
+        if method.is_empty() {
+            if id.as_str() == Some(ROOTS_QUESTION) {
+                let folders = message["result"]["roots"].as_array().into_iter().flatten();
+                *self.roots.lock().unwrap() = folders.filter_map(|root| folder_of_uri(root["uri"].as_str()?)).collect();
+            }
+            return None;
+        }
         Some(match method {
             "initialize" => answer(id, self.hello(&params)),
             "ping" => answer(id, json!({})),
-            "tools/list" => answer(id, json!({"tools": self.tools()})),
+            "tools/list" => {
+                let tools = self.tools();
+                let routes = self.known.lock().unwrap().routes.clone();
+                *self.served.lock().unwrap() = Some((tools.clone(), routes, Instant::now()));
+                answer(id, json!({ "tools": tools }))
+            }
             "tools/call" => answer(id, self.call(id, &params)),
             _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("jawata has no method {method}")}}),
         })
@@ -200,32 +273,61 @@ impl Forwarder {
             .collect()
     }
 
-    /// The one tool list: the first engine's that answers, each tool able to name a project. The last list is kept for when none does.
+    /// The one tool list: the first engine's that answers, else the last one held, else the one kept on disk for a start with none.
     fn tools(&self) -> Vec<Value> {
+        if let Some(tools) = self.engine_tools() {
+            return tools;
+        }
+        let held = self.known.lock().unwrap().tools.clone();
+        if !held.is_empty() {
+            return held;
+        }
+        let kept: Option<Vec<Value>> =
+            std::fs::read_to_string(self.kept_list()).ok().and_then(|text| serde_json::from_str(&text).ok());
+        kept.map(|listed| self.hold(&listed)).unwrap_or_default()
+    }
+
+    fn kept_list(&self) -> PathBuf {
+        self.routes_file.with_file_name("forwarder-tools.json")
+    }
+
+    /// The list of the first engine that answers, kept on disk too; none when no engine answers.
+    fn engine_tools(&self) -> Option<Vec<Value>> {
         for engine in self.engines() {
             let Ok(reply) = self.ask(&engine, "tools/list", json!({}), Some(OWN_QUESTION)) else { continue };
             let Some(listed) = reply["result"]["tools"].as_array() else { continue };
-            let mut declare_key = HashSet::new();
-            let tools: Vec<Value> = listed
-                .iter()
-                .map(|tool| {
-                    let mut tool = tool.clone();
-                    if tool["inputSchema"]["properties"]["projectKey"].is_object() {
-                        declare_key.insert(tool["name"].as_str().unwrap_or("").to_string());
-                    } else {
-                        tool["inputSchema"]["properties"]["projectKey"] = json!({"type": "string", "description": ADDED_KEY});
-                    }
-                    tool
-                })
-                .collect();
-            let mut known = self.known.lock().unwrap();
-            (known.tools, known.declare_key) = (tools.clone(), declare_key);
-            return tools;
+            // written beside and renamed over: several sessions keep the same file
+            let next = self.kept_list().with_extension(format!("{}.next", std::process::id()));
+            if std::fs::write(&next, Value::from(listed.clone()).to_string()).is_ok() {
+                let _ = std::fs::rename(&next, self.kept_list());
+            }
+            return Some(self.hold(listed));
         }
-        self.known.lock().unwrap().tools.clone()
+        None
+    }
+
+    /// Takes an engine's list as the client is given it: each tool able to name a project.
+    fn hold(&self, listed: &[Value]) -> Vec<Value> {
+        let mut declare_key = HashSet::new();
+        let tools: Vec<Value> = listed
+            .iter()
+            .map(|tool| {
+                let mut tool = tool.clone();
+                if tool["inputSchema"]["properties"]["projectKey"].is_object() {
+                    declare_key.insert(tool["name"].as_str().unwrap_or("").to_string());
+                } else {
+                    tool["inputSchema"]["properties"]["projectKey"] = json!({"type": "string", "description": ADDED_KEY});
+                }
+                tool
+            })
+            .collect();
+        let mut known = self.known.lock().unwrap();
+        (known.tools, known.declare_key) = (tools.clone(), declare_key);
+        tools
     }
 
     fn hello(&self, params: &Value) -> Value {
+        self.client_has_roots.store(params["capabilities"]["roots"].is_object(), Ordering::SeqCst);
         let engines = self.engines();
         let workspaces = self.workspaces(&engines);
         let mut listing = String::from(
@@ -245,7 +347,7 @@ impl Forwarder {
         let instructions: String = format!("{guidance}\n\n{listing}").trim().chars().take(INSTRUCTIONS_LIMIT).collect();
         json!({
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {"listChanged": true}},
             "serverInfo": {"name": "jawata", "version": env!("CARGO_PKG_VERSION")},
             "instructions": instructions,
         })
@@ -259,7 +361,8 @@ impl Forwarder {
             self.tools();
         }
         let workspaces = self.workspaces(&engines);
-        let chosen = route(&workspaces, &tool, &arguments, self.session_folder.as_deref(), &self.handles.lock().unwrap());
+        let folder = self.folder(&workspaces);
+        let chosen = route(&workspaces, &tool, &arguments, folder.as_deref(), &self.handles.lock().unwrap());
         let mut passed = params.clone();
         if !self.known.lock().unwrap().declare_key.contains(&tool) {
             if let Some(arguments) = passed.get_mut("arguments").and_then(Value::as_object_mut) {
@@ -320,6 +423,32 @@ impl Forwarder {
         let message = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}});
         let _ = self.post(&engine, session.as_deref(), &message, Some(OWN_QUESTION));
     }
+}
+
+/// The folder a `file://` address names, or none for any other address.
+fn folder_of_uri(uri: &str) -> Option<String> {
+    let path = uri.strip_prefix("file://")?;
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        let escaped = (byte == b'%' && after.len() >= 2)
+            .then(|| std::str::from_utf8(&after[..2]).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()))
+            .flatten();
+        match escaped {
+            Some(decoded) => {
+                bytes.push(decoded);
+                rest = &after[2..];
+            }
+            None => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    let folder = String::from_utf8(bytes).ok()?;
+    // `file:///C:/x` names `C:/x`
+    let drive = folder.len() > 2 && folder.as_bytes()[0] == b'/' && folder.as_bytes()[2] == b':';
+    Some(if drive { folder[1..].to_string() } else { folder })
 }
 
 fn projects_of(reply: &Value) -> Option<Vec<Project>> {
@@ -525,6 +654,63 @@ mod tests {
         std::fs::write(setup.dir.join("routes.json"), routes.to_string()).unwrap();
         call(&forwarder, "compile_workspace", json!({"projectKey": "key-one"}));
         assert_eq!(asked(), 4, "changed routes: asked again");
+    }
+
+    #[test]
+    fn a_start_with_no_engine_answers_with_the_last_list_kept_on_disk() {
+        let mut setup = Setup::new("kept");
+        setup.forwarder(None).handle(&request("tools/list", json!({}))).unwrap();
+        setup.engines.clear();
+        let listed = setup.forwarder(None).handle(&request("tools/list", json!({}))).unwrap();
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2, "{listed}");
+        assert!(tools.iter().all(|t| t["inputSchema"]["properties"]["projectKey"].is_object()), "{listed}");
+    }
+
+    #[test]
+    fn the_client_is_told_once_when_the_tool_list_appears() {
+        let mut setup = Setup::new("appears");
+        let engines: Vec<Engine> = setup.engines.drain(..).collect();
+        setup.write_routes();
+        let forwarder = setup.forwarder(None);
+        let hello = forwarder.handle(&request("initialize", json!({}))).unwrap();
+        assert_eq!(hello["result"]["capabilities"]["tools"]["listChanged"], true, "{hello}");
+        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        assert_eq!(listed["result"]["tools"], json!([]), "the control: nothing to list yet");
+        forwarder.check_list();
+        assert!(forwarder.take_outgoing().is_empty(), "nothing changed yet");
+
+        setup.engines = engines;
+        setup.write_routes();
+        forwarder.check_list();
+        let told: Vec<Value> = forwarder.take_outgoing();
+        assert_eq!(told, vec![json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})]);
+        forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        forwarder.check_list();
+        assert!(forwarder.take_outgoing().is_empty(), "told once");
+    }
+
+    #[test]
+    fn the_clients_folders_are_asked_and_decide_when_nothing_else_names_one() {
+        let setup = Setup::new("roots");
+        let answered_by = |forwarder: &Forwarder| data(&call(forwarder, "compile_workspace", json!({})))["engine"].clone();
+        let greet = |forwarder: &Forwarder| {
+            forwarder.handle(&request("initialize", json!({"capabilities": {"roots": {"listChanged": true}}})));
+            forwarder.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+            let asked = forwarder.take_outgoing();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert_eq!(asked[0]["method"], "roots/list");
+            let reply = json!({"jsonrpc": "2.0", "id": asked[0]["id"], "result": {"roots": [{"uri": "file:///elsewhere"}, {"uri": "file:///w/two%2Fsrc"}]}});
+            assert!(forwarder.handle(&reply).is_none());
+        };
+        let from_roots = setup.forwarder(None).started_in(Some("/w/one".into()));
+        greet(&from_roots);
+        assert_eq!(answered_by(&from_roots), "two");
+        let named = setup.forwarder(Some("/w/one"));
+        greet(&named);
+        assert_eq!(answered_by(&named), "one", "the folder the environment names stands");
+        let started = setup.forwarder(None).started_in(Some("/w/one".into()));
+        assert_eq!(answered_by(&started), "one", "no roots: the folder it was started in");
     }
 
     #[test]

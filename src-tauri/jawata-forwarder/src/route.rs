@@ -113,7 +113,7 @@ fn holder(workspaces: &[Workspace], path: &str) -> Option<usize> {
 }
 
 /// The workspace of a session: the one holding its folder, or else the only one with projects below it.
-fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize> {
+pub(crate) fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize> {
     holder(workspaces, folder).or_else(|| {
         let below: Vec<usize> = workspaces
             .iter()
