@@ -2,7 +2,7 @@
 name: rottenmeier
 kind: code
 command: rottenmeier
-purpose: Reads what made him angry or interrupt in the discussion, names what the agent did wrong, and proposes a rule that would have prevented it. He accepts or rejects each one; an accepted rule is injected into the agents it binds.
+purpose: Reads where you got angry or interrupted, names what the agent did wrong, and proposes a rule against it. You accept or reject each rule.
 fires: when he is rude or interrupts, and when he types /rottenmeier
 # tier justification (the product is a JUDGEMENT about what the agent did wrong and how that is
 # phrased as a standing rule narrow enough to bind the right seat; a wrong rule is injected into

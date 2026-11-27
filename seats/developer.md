@@ -2,7 +2,7 @@
 name: developer
 kind: code
 typed: false
-purpose: Carries out one instruction from the PM or the chief engineer: a structural change as one tool call exactly as written, new behaviour as code it writes test first (a failing test, then the least code that passes, then a tidy-up through jawata tools). It is the only seat that writes code, and it never changes structure by hand.
+purpose: Does the routine development work: one exact instruction from the chief engineer at a time, with jawata's tools, and new code test first. Hired by the chief engineer.
 fires: when the PM or the chief engineer issues an instruction that changes code
 # tier justification (a structural instruction is EXECUTION and a cheap model is the point; a build writes new
 # logic test first. Which model is 28h's by the spec's own split; this file does not state it.)

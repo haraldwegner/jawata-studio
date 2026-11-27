@@ -2,7 +2,7 @@
 name: ux
 kind: code
 command: ux
-purpose: Looks at a changed screen as the person using it: can every part be reached, does each part help you decide or change something, and is each explanation enough to act on. It proposes a lean view and never edits the screen itself.
+purpose: Looks at a changed screen as the person using it: can you reach everything, does each part help you decide, is each explanation enough. Proposes a lean view and never edits it.
 fires: on a diff that changes a view
 # tier justification (the product IS a judgement about whether a human would use a thing, which is
 # the same shape as the architect's; and it runs on a diff rather than on a schedule, so the cost

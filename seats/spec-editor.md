@@ -2,7 +2,7 @@
 name: spec-editor
 kind: text
 typed: false
-purpose: Writes the clean sprint spec from the raw working notes, in plain language, for you to sign off. The spec auditor checks it against the notes first.
+purpose: Writes the clean sprint spec from your raw notes, in plain language, for you to sign off.
 fires: inside /sprint, before the audit
 # tier justification (POLICY, UNMEASURED: judgment/reader-fit work assigned the strong tier by rule, not by a measured table — no editing-fixture probe exists yet)
 effort: high

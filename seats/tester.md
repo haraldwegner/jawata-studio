@@ -2,7 +2,7 @@
 name: tester
 kind: code
 typed: false
-purpose: Runs the tests and the measurements its brief names, exactly as briefed, and reports each figure with the command that produced it. It gives no verdict, decides no gate and changes no file.
+purpose: Runs the tests and measurements it is told to and reports the figures. It gives no verdict. Hired by the test manager.
 fires: when the test manager hands it a run or a measurement its brief names
 effort: low
 tools: [run_tests, files, lookup, brains, profile]

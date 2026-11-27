@@ -2,7 +2,7 @@
 name: main
 kind: code
 command: main
-purpose: Runs work that has several steps as a workflow: it declares the steps, drives them one at a time, and refuses to call a step done until that step's check has actually run.
+purpose: Your main agent in the jawata chat. It runs work with several steps one step at a time, and calls a step done only once its check has run. For bigger work it hires the PM.
 fires: whenever the work has more than one step
 # tier justification (the product is a JUDGEMENT about what the open step is and whether its
 # gate actually passed — the same family as the architect's, and wrong here costs a whole

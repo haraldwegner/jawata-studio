@@ -2,7 +2,7 @@
 name: review
 kind: text
 command: review
-purpose: Keeps your knowledge store healthy: it repairs the entries it can fix itself and shows you only what it cannot resolve. It deletes only the entries you name.
+purpose: Keeps your knowledge store tidy: fixes what it can by itself and shows you only what it cannot.
 fires: on request
 # tier justification (the product is a REPAIR to the user's own knowledge store, and
 # since 28g it runs UNATTENDED on a schedule — each repair is a judgement about what an

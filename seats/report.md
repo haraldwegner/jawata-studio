@@ -2,7 +2,7 @@
 name: report
 kind: text
 command: report
-purpose: Turns failures jawata has recorded on this machine into a bug report you post from your own GitHub account. It only drafts: you read it and decide whether it is posted.
+purpose: Turns failures jawata recorded on this machine into a bug report for you to post on GitHub. It only drafts; you decide.
 fires: when a failure shape has recurred and nobody has filed it
 # tier justification (the product is a PUBLIC post under the user's own name — the
 # sanitizer's judgement and the review text must be right the first time; invoked

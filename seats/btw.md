@@ -3,7 +3,7 @@ name: btw
 kind: text
 typed: false
 accepts_uncontained_writes: true
-purpose: The agent of the side discussion, the btw panel on the right. It answers a question beside the work in a conversation of its own, and the main conversation is not told.
+purpose: A side conversation in the panel on the right, for a quick question beside the work. The main conversation does not see it.
 fires: when you open the btw panel with /btw, the Side question button or Ctrl+Alt+S
 effort: low
 tools: []

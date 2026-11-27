@@ -3,7 +3,7 @@ name: observer
 kind: text
 command: observer
 typed: false
-purpose: Judges a step of a hired worker that did not run as the instruction it was given was written, and says whether the lead that wrote the instruction needs a correction; the correction reaches that lead in the worker's report, naming the instruction's number. It never edits, and it never watches the person's own conversation.
+purpose: Watches a worker's steps. When a step did not run as its instruction said, it tells the lead who wrote the instruction what to correct. jawata puts it on every worker.
 fires: when the engine finds a hired worker's step that did not run as its instruction was written; only that step, and never for a worker that ran every instruction as written
 # tier justification (the product IS a judgement on one step the engine's rules already flagged:
 # whether the difference between the instruction and the calls matters. The rules decide every case

@@ -2,7 +2,7 @@
 name: test-manager
 kind: code
 command: test-manager
-purpose: Decides which tests a change actually needs and runs only those, instead of the whole suite. It runs the tests; whether the result passes is the project manager's decision.
+purpose: The test lead. Decides which tests a change really needs, runs only those, and gets missing tests written. Hired by the PM; hires the test writer and the tester. Whether a result passes is the PM's call.
 fires: at a gate, in place of running everything
 # tier justification (every question this seat answers is MECHANICAL — the engine computes
 # reach, collision and mutation survival, and the seat's job is to drive the instrument and

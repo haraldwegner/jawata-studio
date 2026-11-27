@@ -85,8 +85,11 @@ pub fn command_for(seat_name: &str) -> Option<&'static str> {
         .map(|(_, cmd)| *cmd)
 }
 
+/// A leading sentence shorter than this is a title ("The test lead.") and says nothing about what the role does.
+const TITLE_SENTENCE: usize = 40;
+
 /// What a seat is FOR, as one line for a command picker and the roster — the FIRST SENTENCE
-/// of the seat file's own `purpose:`, plus which seat it is.
+/// of the seat file's own `purpose:`, read on past a bare title, plus which seat it is.
 ///
 /// C11-7: one source. The purpose is what the Seats view shows a person deciding on the
 /// switch; the picker and the roster now say the same thing because they read the same line.
@@ -94,10 +97,12 @@ pub fn command_for(seat_name: &str) -> Option<&'static str> {
 /// is one line. Double quotes are escaped: the result sits inside a quoted YAML value.
 pub fn seat_description(seat: &SeatDefinition) -> String {
     let purpose = seat.purpose.trim();
-    let first = match purpose.find(". ") {
-        Some(end) => &purpose[..=end],
-        None => purpose,
-    };
+    let end = purpose
+        .match_indices(". ")
+        .map(|(at, _)| at + 1)
+        .find(|&end| end >= TITLE_SENTENCE)
+        .unwrap_or(purpose.len());
+    let first = &purpose[..end];
     let lead = if first.is_empty() { String::new() } else { format!("{first} ") };
     format!("{lead}(jawata {} seat)", seat.name).replace('"', "\\\"")
 }
@@ -2005,6 +2010,25 @@ mod tests {
                 assert!(phrases.contains(first), "{seat_name}: and so is its phrase row");
             }
         }
+    }
+
+    /// 28h D58 (g): a description that opens with the role's title says nothing by itself, so the picker and the roster read on.
+    #[test]
+    fn a_description_that_opens_with_the_roles_title_shows_what_the_role_does() {
+        let shown = |purpose: &str| {
+            let mut seat = seats().into_iter().find(|s| s.name == "pm").expect("embedded");
+            seat.purpose = purpose.to_string();
+            seat_description(&seat)
+        };
+        assert_eq!(
+            shown("The test lead. Runs only the tests a change needs. Hired by the PM."),
+            "The test lead. Runs only the tests a change needs. (jawata pm seat)"
+        );
+        assert_eq!(
+            shown("Writes down what each class is for, so later questions are answered from that. Hired by main."),
+            "Writes down what each class is for, so later questions are answered from that. (jawata pm seat)"
+        );
+        assert_eq!(shown("The observer."), "The observer. (jawata pm seat)");
     }
 
     #[test]
