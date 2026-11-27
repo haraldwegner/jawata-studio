@@ -57,9 +57,21 @@ export function seatGroups<T extends Placed>(seats: T[]): SeatGroup<T>[] {
   ].filter((group) => group.seats.length > 0);
 }
 
-/** What the one warning line under a role says about the agent it is set to; empty when there is nothing to warn about. */
-export function seatWarnings(brain: { label: string; writesHeldByInstruction: boolean } | undefined, changesCode: boolean): string[] {
-  return brain?.writesHeldByInstruction && !changesCode ? [`${brain.label} cannot be restricted from writing.`] : [];
+/** The one agent program seen to report how full its context is, which a compaction size is acted on by (28h D58 (c)). */
+const REPORTS_CONTEXT = "claude-code";
+
+/** What the one warning line under a role says about the agent it is set to and its compaction size; empty when there is nothing to warn about. */
+export function seatWarnings(
+  brain: { id?: string; label: string; writesHeldByInstruction: boolean } | undefined,
+  changesCode: boolean,
+  limit: string | null = null,
+): string[] {
+  if (!brain) return [];
+  const warnings = brain.writesHeldByInstruction && !changesCode ? [`${brain.label} cannot be restricted from writing.`] : [];
+  if (limit !== null && limit !== "none" && brain.id !== REPORTS_CONTEXT) {
+    warnings.push(`Only Claude Code is checked to report how full its context is, so with ${brain.label} this compaction size may never take effect.`);
+  }
+  return warnings;
 }
 
 /** The mouseover of a role's name: how it is reached. */

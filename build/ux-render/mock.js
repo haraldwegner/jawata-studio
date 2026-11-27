@@ -129,17 +129,17 @@ const seats = Object.values(roleFiles).map((text) => {
   const command = front.command ? `/${front.command}` : null;
   return {
     name, command, pipeline: name.startsWith("spec-"), purpose: front.purpose ?? "", fires: front.fires ?? "",
-    brain: onCursor.includes(name) ? "cursor" : "claude", model: onCursor.includes(name) ? "grok-4.7" : "sonnet",
+    brain: onCursor.includes(name) ? "cursor" : "claude-code", model: onCursor.includes(name) ? "grok-4.7" : "sonnet",
     limit: name === "main" || name === "btw" ? null : name === "developer" ? "256k" : "512k",
     runsInAgent: !!command, enabled: name !== "report", deployable: !!command, customised: name === "developer", changesCode: front.changes_code === "true",
   };
 });
-const brains = [{ id: "claude", label: "Claude Code", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "claude", models: ["opus", "sonnet"], hirable: true, takesModel: true, writesHeldByInstruction: false }, { id: "cursor", label: "Cursor-Grok", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "agent login", models: ["grok-4.7"], hirable: true, takesModel: true, writesHeldByInstruction: true }];
+const brains = [{ id: "claude-code", label: "Claude Code", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "claude", models: ["opus", "sonnet"], hirable: true, takesModel: true, writesHeldByInstruction: false }, { id: "cursor", label: "Cursor-Grok", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "agent login", models: ["grok-4.7"], hirable: true, takesModel: true, writesHeldByInstruction: true }];
 const H = {
   get_dashboard: () => dashboard, get_quit_prompt_context: () => ({ workspaces: [] }), field_status: () => field,
   eclipse_workspaces: () => dashboard.eclipseWorkspaces, resolution_status: () => [], workspace_readability: () => ws.map((w) => ({ workspace: w, readable: true })),
   knowledge_status: () => (scenario === "slowmemory" ? new Promise(() => {}) : knowledge), experience_verb: () => ({ ok: true }),
-  seats_view: () => ({ seats, errors: [], acpBrains: ["claude"], missingAdapters: [], configurations: ["week", "weekend"], current: "week", changed: true }),
+  seats_view: () => ({ seats, errors: [], acpBrains: ["claude-code"], missingAdapters: [], configurations: ["week", "weekend"], current: "week", changed: true }),
   // the engine's catalogue (28h D57 (c)): the names only, its default left out
   conversation_models: () => ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
   workflow_view: () => ({ rows: [

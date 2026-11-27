@@ -41,6 +41,18 @@ test("the warning line says that an agent cannot be restricted from writing, onl
   assert.deepEqual(seatWarnings(undefined, false), [], "an agent this machine says nothing about is not warned about");
 });
 
+// 28h D58 (c): the page says when a chosen compaction size may never take effect.
+test("the warning line says that a compaction size may never take effect on an agent not checked to report its context", () => {
+  const codex = { id: "codex", label: "Codex", writesHeldByInstruction: false };
+  const claude = { id: "claude-code", label: "Claude Code", writesHeldByInstruction: false };
+  const said = "Only Claude Code is checked to report how full its context is, so with Codex this compaction size may never take effect.";
+  assert.deepEqual(seatWarnings(codex, true, "512k"), [said]);
+  assert.deepEqual(seatWarnings(codex, true, "none"), [], "no limit asks for nothing");
+  assert.deepEqual(seatWarnings(codex, true, null), [], "a conversation has no size");
+  assert.deepEqual(seatWarnings(claude, true, "256k"), []);
+  assert.equal(seatWarnings({ ...codex, writesHeldByInstruction: true }, false, "768k").length, 2, "both warnings");
+});
+
 // 28h z182: the mouseovers say what is true of each role.
 test("the conversation roles are not said to be hired by anyone", () => {
   assert.match(nameHint({ name: "btw", command: null, pipeline: false }), /side discussion/);

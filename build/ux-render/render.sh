@@ -125,6 +125,9 @@ reject seats-open "not available on this machine"
 expect seats-open "Claude Code — Sonnet 5.5"
 expect seats-open "Reset to default"
 expect seats-open "Cursor-Grok cannot be restricted from writing."
+# 28h D58 (c): a size that may never take effect is said on the row.
+expect seats-open "so with Cursor-Grok this compaction size may never take effect."
+reject seats-open "so with Claude Code this compaction size"
 # 28h z35 (his words 2026-11-22: plans are the workspace's, not one folder for the machine): each workspace names its own plans folder.
 expect settings "Plans folder"
 expect settings "/work/plans/javata-dev"
