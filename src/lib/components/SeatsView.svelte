@@ -29,6 +29,8 @@
     brainsStatus,
     conversationModels,
     seatChange,
+    seatConfigApply,
+    seatConfigSave,
     seatsView,
     type BrainStatus,
     type ProbeResult,
@@ -139,6 +141,48 @@
     }
   }
 
+  /** The name being typed after "Save as…", or null while nothing is being saved. */
+  let newName: string | null = null;
+  let said = "";
+
+  /** Stores the picked configuration's choices; the next hire reads them. */
+  async function pickConfiguration(name: string) {
+    if (busy || !name) return;
+    busy = true;
+    actionError = "";
+    said = "";
+    try {
+      view = await seatConfigApply(name);
+      said = `The next hire uses “${name}”.`;
+      dispatch("changed");
+    } catch (error) {
+      actionError = String(error);
+      await load();
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveConfiguration() {
+    const name = (newName ?? "").trim();
+    if (busy) return;
+    if (!name) {
+      said = "Give it a name first.";
+      return;
+    }
+    busy = true;
+    actionError = "";
+    try {
+      view = await seatConfigSave(name);
+      said = `Saved “${name}”.`;
+      newName = null;
+    } catch (error) {
+      actionError = String(error);
+    } finally {
+      busy = false;
+    }
+  }
+
   /** One dropdown entry: a brain a hire can start and is installed here, with one of the models it
    * names for itself, or its own default. The value is `brain|model` (empty model = default). */
   interface BrainOption {
@@ -241,7 +285,11 @@
 
   const BRAIN_HINT = "Typed as a command, a seat runs on your own agent; this is the brain a HIRE of it starts: the agent program, and the model, — logged in with your account on this machine. Choosing one first runs a one-word test through it (Claude Code: under a cent, measured) and is saved only if it answers. The list is read from the programs installed here.";
   const CONVERSATION_BRAIN_HINT = "The brain and model a new conversation with this seat starts on. The models listed are the ones that brain's own session offers; the chat can change the model of a running conversation. Choosing one first runs a one-word test through the brain and is saved only if it answers.";
-  const RESET_HINT = "Puts this role back to what this studio ships, its model included. Your changed file is kept beside it as a backup.";
+  const RESET_HINT = "Puts this role back to what this studio ships, its model and compaction size included. Your changed file is kept beside it as a backup.";
+  const SIZES = [["256k", "256k"], ["512k", "512k"], ["768k", "768k"], ["none", "no limit"]];
+  const SIZE_HINT = "At this size a hired agent finishes its step and reports, and its lead hires a fresh one for what is left. No limit: the agent compacts itself.";
+  const PICK_HINT = "Picking a configuration replaces what the roles below show. The next hire uses it. Running hires are not changed.";
+  const SAVE_HINT = "Stores every role's model and compaction size, as shown, under a name. An existing name is overwritten.";
   onMount(() => {
     void load();
     // A choice made in the chat or in Agent Control is the same entry. The page reads it again without being asked.
@@ -252,7 +300,7 @@
   async function refreshChoices() {
     try {
       const next = await seatsView();
-      view = view ? { ...view, seats: next.seats, errors: next.errors } : next;
+      view = view ? { ...view, ...next, acpBrains: view.acpBrains, missingAdapters: view.missingAdapters } : next;
     } catch {
       // The last reading stays. The next pass says why, if the page is opened again.
     }
@@ -284,6 +332,38 @@
   {/if}
 
   {#if view}
+    <div class="seat-config">
+      <label title={PICK_HINT}>
+        <span>Configuration</span>
+        <select
+          value={view.current ?? ""}
+          disabled={disabled || busy || view.configurations.length === 0}
+          on:change={(e) => pickConfiguration(e.currentTarget.value)}
+        >
+          {#if !view.current}
+            <option value="">{view.configurations.length === 0 ? "none saved" : "pick one"}</option>
+          {/if}
+          {#each view.configurations as name}
+            <option value={name}>{name}{name === view.current && view.changed ? "  (changed, not saved)" : ""}</option>
+          {/each}
+        </select>
+      </label>
+      {#if newName === null}
+        <button type="button" disabled={disabled || busy} title={SAVE_HINT} on:click={() => { newName = view?.current ?? ""; said = ""; }}>Save as…</button>
+      {:else}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          bind:value={newName}
+          aria-label="Name for this configuration"
+          placeholder="Name"
+          autofocus
+          on:keydown={(e) => { if (e.key === "Enter") void saveConfiguration(); if (e.key === "Escape") newName = null; }}
+        />
+        <button type="button" disabled={disabled || busy} title={SAVE_HINT} on:click={saveConfiguration}>Save</button>
+        <button type="button" on:click={() => { newName = null; said = ""; }}>Cancel</button>
+      {/if}
+      <span class="muted">{said}</span>
+    </div>
     {#each groups as group (group.title)}
       <section class="seat-group">
         <h3 title={group.hint}>{group.title}</h3>
@@ -333,6 +413,20 @@
                       {/each}
                     </select>
                   </label>
+                  {#if seat.limit !== null}
+                    <label class="seat-size" title={SIZE_HINT}>
+                      <span>Compaction size</span>
+                      <select
+                        value={seat.limit}
+                        disabled={disabled || busy}
+                        on:change={(e) => apply(seat, { setting: "limit", value: e.currentTarget.value })}
+                      >
+                        {#each SIZES as [value, label]}
+                          <option {value}>{label}</option>
+                        {/each}
+                      </select>
+                    </label>
+                  {/if}
                   <button
                     type="button"
                     disabled={disabled || busy || !seat.customised}
@@ -470,6 +564,26 @@
   .seat-brain {
     flex: 1;
     min-width: 0;
+  }
+  .seat-size {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    color: var(--muted);
+  }
+  .seat-config {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  .seat-config label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 600;
   }
   .seat-controls button {
     flex: 0 0 auto;

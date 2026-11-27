@@ -51,6 +51,7 @@ mod resident;
 // sprint's doc so the decision starts from evidence.
 #[allow(dead_code)]
 mod runner;
+mod seat_configs;
 mod seat_file;
 mod runtime_manager;
 mod seat_settings;
@@ -1058,6 +1059,8 @@ pub fn run() {
             commands::seats_view,
             commands::workflow_view,
             commands::seat_change,
+            commands::seat_config_save,
+            commands::seat_config_apply,
             commands::brains_status,
             commands::brain_probe,
             commands::brain_connect,

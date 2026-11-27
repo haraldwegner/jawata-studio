@@ -1243,6 +1243,11 @@ impl ManagerService {
                         }
                     }
                 }
+                // Only choices the engine answered are compared: blanks from a silent engine would read as a change.
+                match crate::seat_configs::shown_state(&dir, &view.seats) {
+                    Ok((names, current, changed)) => (view.configurations, view.current, view.changed) = (names, current, changed),
+                    Err(error) => view.errors.push(error),
+                }
             }
             Err(error) => {
                 for seat in &mut view.seats {
@@ -1279,6 +1284,23 @@ impl ManagerService {
             engine_store_seat_choice(&self.knowledge_servers(), seat, brain, model.as_deref())?;
         }
         crate::seat_settings::change_seat(&self.seats_dir(), seat, change)?;
+        Ok(self.seats_view())
+    }
+
+    /// Stores every role's choice as shown under a name (28h D58 (d)). Refused when the engine does not answer its stored choices, so a
+    /// page of blanks is never saved.
+    pub fn seat_config_save(&self, name: &str) -> Result<crate::seat_settings::SeatsView, String> {
+        engine_seat_choices(&self.knowledge_servers())?;
+        crate::seat_configs::save_as(&self.seats_dir(), name, &self.seats_view().seats)?;
+        Ok(self.seats_view())
+    }
+
+    /// Stores a saved configuration's choices, each as choosing it one by one does.
+    pub fn seat_config_apply(&self, name: &str) -> Result<crate::seat_settings::SeatsView, String> {
+        let servers = self.knowledge_servers();
+        crate::seat_configs::apply(&self.seats_dir(), name, &mut |seat, brain, model| {
+            engine_store_seat_choice(&servers, seat, brain, model).map(|_| ())
+        })?;
         Ok(self.seats_view())
     }
 

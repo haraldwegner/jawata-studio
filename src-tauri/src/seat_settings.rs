@@ -49,6 +49,13 @@ use crate::seat_file::SeatDefinition;
 /// `materialize_seats`. That omission is what makes every setting survive a redeploy.
 pub const SETTINGS_FILE: &str = ".settings.json";
 
+/// The sizes at which a hire can be replaced, and the default (28h D58 (c); 256k is the smallest, his word).
+pub const LIMITS: [&str; 4] = ["256k", "512k", "768k", "none"];
+pub const DEFAULT_LIMIT: &str = "512k";
+
+/// The seats that are a conversation of their own: nobody hires them, so none is replaced.
+pub const CONVERSATION_SEATS: [&str; 2] = ["main", "btw"];
+
 /// What the user changed about ONE seat. Every field optional: absent means "the seat file's
 /// own value", so nothing here duplicates a shipped default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +72,9 @@ pub struct SeatOverride {
     /// brain answered a test run with — never one somebody typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The context size at which a hire of this seat is replaced (28h D58 (c) and (d)); `None` means the default, 512k.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace_at: Option<String>,
     /// Setting 5 — where the seat sits in the workflow (28h, D51). `None` means the signed tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow: Option<Workflow>,
@@ -85,7 +95,7 @@ impl SeatOverride {
     /// Whether this override says anything at all. An override that says nothing is removed
     /// rather than stored, so the file never accumulates empty entries that read as settings.
     fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.brain.is_none() && self.workflow.is_none()
+        self.enabled.is_none() && self.brain.is_none() && self.workflow.is_none() && self.replace_at.is_none()
     }
 }
 
@@ -160,6 +170,16 @@ impl SeatSettings {
         let entry = self.entry(seat_name);
         entry.brain = Some(brain);
         entry.model = model;
+    }
+
+    /// The replacement size chosen for a hired seat, or none for the default.
+    pub fn limit(&self, seat_name: &str) -> Option<&str> {
+        self.seats.get(seat_name)?.replace_at.as_deref()
+    }
+
+    /// Set the replacement size; `None` goes back to the default.
+    pub fn set_limit(&mut self, seat_name: &str, limit: Option<String>) {
+        self.entry(seat_name).replace_at = limit;
     }
 
     /// Setting 5, read: where the user placed this seat in the workflow, or none for the signed place.
@@ -369,6 +389,8 @@ pub struct SeatRow {
     /// The model asked of that brain, when one was chosen — always a name a test run through the
     /// brain answered with. `None` = the brain's own default.
     pub model: Option<String>,
+    /// The context size at which a hire of this seat is replaced, one of [`LIMITS`]; `None` for the conversation seats, which have none.
+    pub limit: Option<String>,
     /// True for a seat a person calls by command or inside `/sprint`: typed, it runs on whichever
     /// agent it is called from, and `brain` applies only when another seat hires it.
     pub runs_in_agent: bool,
@@ -393,6 +415,11 @@ pub struct SeatsView {
     /// The brains the chat could run on if their adapter were installed, each with the command that installs it (D54 (g)).
     #[serde(rename = "missingAdapters")]
     pub missing_adapters: Vec<crate::agent_brain_settings::MissingAdapter>,
+    /// The names of the saved seat configurations (28h D58 (d)).
+    pub configurations: Vec<String>,
+    /// The configuration last saved or picked, and whether the choices shown differ from it.
+    pub current: Option<String>,
+    pub changed: bool,
 }
 
 /// The shipped seat of this name, parsed from the content embedded in this build.
@@ -448,6 +475,8 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
             // A seat file is not a choice, and a blank line is not Claude. The page fills this from the engine's store.
             brain: seat.brain.clone().unwrap_or_default(),
             model: (!seat.model.is_empty()).then(|| seat.model.clone()),
+            limit: (!CONVERSATION_SEATS.contains(&seat.name.as_str()))
+                .then(|| settings.limit(&seat.name).unwrap_or(DEFAULT_LIMIT).to_string()),
             runs_in_agent: crate::conductor::command_for(&seat.name).is_some()
                 || crate::conductor::PIPELINE_SEATS.contains(&seat.name.as_str()),
             enabled: settings.is_enabled(&seat.name),
@@ -459,7 +488,15 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
         })
         .collect();
     errors.sort();
-    SeatsView { seats: rows, errors, acp_brains: Vec::new(), missing_adapters: Vec::new() }
+    SeatsView {
+        seats: rows,
+        errors,
+        acp_brains: Vec::new(),
+        missing_adapters: Vec::new(),
+        configurations: Vec::new(),
+        current: None,
+        changed: false,
+    }
 }
 
 /// What the view asks for. One variant per setting, so a request cannot name two at once.
@@ -470,6 +507,8 @@ pub enum SeatChange {
     /// Setting 3 — the brain a hire of this seat starts, and the model asked of it (`None` = the
     /// brain's own default). The view sends this only after a test run through it answered.
     Brain { brain: String, model: Option<String> },
+    /// The context size at which a hire of this seat is replaced, one of [`LIMITS`].
+    Limit { value: String },
     /// Setting 4 — drop the overrides and take this build's seat.
     Reset,
     /// Setting 5 — where the seat sits in the workflow (28h, D51). Checked as a whole tree before it
@@ -504,6 +543,17 @@ pub fn change_seat(
             // it. Run that pass now: otherwise the seat is absent from the view, and from the
             // next deploy's input, until something else happens to run it.
             crate::conductor::materialize_seats(seats_dir).map(|_| ())
+        }
+        SeatChange::Limit { value } => {
+            if CONVERSATION_SEATS.contains(&seat_name) {
+                return Err(format!("'{seat_name}' is a conversation; it is not replaced"));
+            }
+            if !LIMITS.contains(&value.as_str()) {
+                return Err(format!("'{value}' is not a size (known: {})", LIMITS.join(", ")));
+            }
+            let mut settings = SeatSettings::load(seats_dir)?;
+            settings.set_limit(seat_name, (value != DEFAULT_LIMIT).then_some(value));
+            settings.save(seats_dir)
         }
         SeatChange::Enabled { value } => {
             let mut settings = SeatSettings::load(seats_dir)?;

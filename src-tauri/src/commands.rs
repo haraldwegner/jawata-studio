@@ -671,6 +671,22 @@ pub async fn conversation_models(app: tauri::AppHandle, brain: String) -> Result
     .map_err(|e| format!("model list failed: {e}"))?
 }
 
+/// Save the seats' shown choices as a named configuration. Off the main thread: it asks the engine.
+#[tauri::command]
+pub async fn seat_config_save(app: tauri::AppHandle, name: String) -> Result<crate::seat_settings::SeatsView, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().manager_service.seat_config_save(&name))
+        .await
+        .map_err(|e| format!("saving the configuration failed: {e}"))?
+}
+
+/// Store a named configuration's choices. Off the main thread: one engine call per role.
+#[tauri::command]
+pub async fn seat_config_apply(app: tauri::AppHandle, name: String) -> Result<crate::seat_settings::SeatsView, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().manager_service.seat_config_apply(&name))
+        .await
+        .map_err(|e| format!("picking the configuration failed: {e}"))?
+}
+
 /// Change ONE setting of ONE seat (on/off, clients, brain, or reset to shipped) and return the
 /// refreshed view. A seat that does not exist, a client the deploy does not write seat commands
 /// for, and an empty brain are refused with a message; nothing is written on a refusal.

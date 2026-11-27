@@ -878,6 +878,8 @@ export interface SeatRow {
   brain: string;
   /** The model asked of that brain — a name a test run answered with; `null` = its own default. */
   model: string | null;
+  /** The context size at which a hire of this seat is replaced; `null` for a conversation, which is not replaced. */
+  limit: string | null;
   /** True for a seat a person calls by command or in `/sprint`: typed, it runs on their agent. */
   runsInAgent: boolean;
   enabled: boolean;
@@ -897,6 +899,10 @@ export interface SeatsView {
   acpBrains: string[];
   /** The brains the chat could run on if their adapter were installed, each with the command that installs it. */
   missingAdapters: { brain: string; install: string }[];
+  /** The saved seat configurations, the one last saved or picked, and whether the shown choices differ from it. */
+  configurations: string[];
+  current: string | null;
+  changed: boolean;
 }
 
 /** One setting per request, so a call cannot name two at once. */
@@ -905,6 +911,8 @@ export type SeatChange =
   /** Send only after `brainProbe` answered for this brain and model. */
   | { setting: "brain"; brain: string; model: string | null }
   | { setting: "reset" }
+  /** The size at which a hire is replaced: 256k, 512k, 768k or none. */
+  | { setting: "limit"; value: string }
   /** 28h D51: where the seat sits in the workflow. Refused with the engine's reasons when the tree would break a rule. */
   | { setting: "workflow"; parent: string; role: string; escalatesTo: string | null }
   /** Takes the seat back to the signed place. */
@@ -991,6 +999,16 @@ export function brainConnect(brain: string): Promise<void> {
  * with a message, and nothing was written. */
 export function seatChange(seat: string, change: SeatChange): Promise<SeatsView> {
   return invoke("seat_change", { seat, change });
+}
+
+/** Stores every role's shown choice under a name; an existing name is overwritten. */
+export function seatConfigSave(name: string): Promise<SeatsView> {
+  return invoke("seat_config_save", { name });
+}
+
+/** Stores a saved configuration's choices. A refused role is named in the error; the page reads the view again. */
+export function seatConfigApply(name: string): Promise<SeatsView> {
+  return invoke("seat_config_apply", { name });
 }
 
 /** Where one seat sits in the tree of who hires whom (28h, D51). */
