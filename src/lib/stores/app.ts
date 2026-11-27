@@ -110,7 +110,7 @@ export function createAppStore() {
         state.selectedProjectId && dashboard.projects.some((project) => project.id === state.selectedProjectId)
           ? state.selectedProjectId
           : dashboard.projects[0]?.id,
-      isBusy: false,
+      // 28h z84: isBusy is cleared only by the action that set it; a settings-changed refresh arrives while "Start all" still runs.
       error: undefined
     }));
   }
@@ -547,8 +547,7 @@ export function createAppStore() {
         runtimeStatuses: {
           ...(state.runtimeStatuses ?? {}),
           [projectId]: status
-        },
-        isBusy: false
+        }
       };
     });
   }
@@ -556,7 +555,6 @@ export function createAppStore() {
   function setProjectError(projectId: string, error: unknown) {
     update((state) => ({
       ...state,
-      isBusy: false,
       projectErrors: {
         ...(state.projectErrors ?? {}),
         [projectId]: normalizeError(error)

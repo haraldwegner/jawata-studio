@@ -126,3 +126,9 @@ test("the store sets a busy flag only through runBusy", () => {
   assert.equal(count("serviceProbeBusy: true"), 1, "serviceProbeBusy is set true in probeServices only");
   assert.equal(count("runBusy"), 5, "import + busyAction + updateManagerSettings + probeServices + deployAction");
 });
+
+test("28h z84: only an action's own release clears isBusy, so a dashboard refresh cannot make a pressed button live again", () => {
+  const source = readFileSync(new URL("./stores/app.ts", import.meta.url), "utf8");
+  // The initial state, busyAction's release and updateManagerSettings' release.
+  assert.equal(source.split("isBusy: false").length - 1, 3, "something besides a release clears isBusy while an action still runs");
+});
