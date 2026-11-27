@@ -64,16 +64,27 @@ pub trait Store {
 }
 
 /// The real one.
-pub struct LiveStore(pub Endpoint);
+pub struct LiveStore(pub Endpoint, pub Option<String>);
 
 impl Store for LiveStore {
     fn hires_running(&self) -> usize {
-        let mut endpoint = self.0.clone();
-        endpoint.timeout = endpoint.timeout.min(std::time::Duration::from_millis(800));
+        let mut own = self.0.clone();
+        own.timeout = own.timeout.min(std::time::Duration::from_millis(800));
         // The hook sends no session id, so as itself it would be told only of plans nobody owns: it asks for every session's (z20).
-        query::call_tool(&endpoint, "plan_steps", serde_json::json!({"all": true}))
-            .map(|answer| hires_running_in(&answer))
-            .unwrap_or(0)
+        let ask = |endpoint: &query::Endpoint| {
+            query::call_tool(endpoint, "plan_steps", serde_json::json!({"all": true}))
+                .map(|answer| hires_running_in(&answer))
+                .unwrap_or(0)
+        };
+        // 28h D58 (a): a hire can run in any workspace's engine; all are asked at once, within the same time limit.
+        let engines = self.1.as_deref().map(|routes| engines_in(routes, own.timeout)).unwrap_or_default();
+        if engines.is_empty() {
+            return ask(&own);
+        }
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = engines.iter().map(|engine| scope.spawn(|| ask(engine))).collect();
+            asked.into_iter().map(|answer| answer.join().unwrap_or(0)).sum()
+        })
     }
 
     fn ask(&self, mut arguments: serde_json::Value) -> Result<Answer, QueryError> {
@@ -107,6 +118,20 @@ impl Store for LiveStore {
         with_budget(&mut arguments, endpoint.timeout);
         query::ask_value(&endpoint, arguments)
     }
+}
+
+/// Every workspace's engine, as the studio's routes file names them; none when there is no file to read.
+fn engines_in(routes: &str, timeout: std::time::Duration) -> Vec<query::Endpoint> {
+    let Ok(text) = std::fs::read_to_string(routes) else { return Vec::new() };
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    parsed["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            Some(query::Endpoint { url: w["url"].as_str()?.to_string(), token: w["token"].as_str()?.to_string(), timeout })
+        })
+        .collect()
 }
 
 /// How many hires of the engine are running, read from the answer of `plan_steps` (28h z20): each plan listed with
@@ -2880,7 +2905,7 @@ mod tests {
             timeout_ms: Some(50),
             field_dir: None,
             recall_gate: None,
-            dup_gate: None, seats_dir: None,
+            dup_gate: None, seats_dir: None, routes_file: None,
         }
     }
 
@@ -4438,7 +4463,7 @@ mod payload_parsing_tests {
             timeout_ms: Some(50),
             field_dir: None,
             recall_gate: None,   // absent = Observe, the shipping default
-            dup_gate: None, seats_dir: None,      // absent = Block, the signed default; left at the real
+            dup_gate: None, seats_dir: None, routes_file: None, // absent = Block, the signed default; left at the real
                                  // default on purpose, so this test would notice the duplicate
                                  // gate answering on a payload the recall gate owns
         }
@@ -4864,7 +4889,7 @@ mod payload_parsing_tests {
             url: "http://127.0.0.1:1/mcp".into(),
             token: "t".into(),
             timeout: Duration::from_millis(1_500),
-        });
+        }, None);
         // `ask` fails (nothing is listening) — the point is that it fails as an
         // Unreachable transport error, having gone through the budget seam,
         // rather than never reaching it.
@@ -4875,6 +4900,46 @@ mod payload_parsing_tests {
         let mut args = serde_json::json!({"kind": "recall"});
         with_budget(&mut args, live.0.timeout);
         assert!(args["budget_ms"].is_number());
+    }
+}
+
+#[cfg(test)]
+mod hires_across_workspaces_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A stand-in engine that answers every question with one hire running.
+    fn engine() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buffer = [0u8; 8192];
+                let _ = stream.read(&mut buffer);
+                let inner = serde_json::json!({"success": true, "data": {"pending": [{"inFlight": true}, {"inFlight": false}]}});
+                let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": inner.to_string()}]}}).to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        url
+    }
+
+    /// 28h D58 (a): with one server for all workspaces a session can hire in any of them, so a stop asks every engine.
+    #[test]
+    fn a_stop_counts_the_running_hires_of_every_workspace_in_the_routes_file() {
+        let (one, two) = (engine(), engine());
+        let dir = std::env::temp_dir().join(format!("jw-hook-routes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let routes = dir.join("routes.json");
+        std::fs::write(&routes, serde_json::json!({"workspaces": [{"url": one, "token": "t"}, {"url": two, "token": "t"}]}).to_string()).unwrap();
+        let own = Endpoint { url: one.clone(), token: "t".into(), timeout: Duration::from_millis(1_500) };
+
+        assert_eq!(LiveStore(own.clone(), Some(routes.display().to_string())).hires_running(), 2);
+        assert_eq!(LiveStore(own.clone(), None).hires_running(), 1, "no routes file: the hook's own engine");
+        assert_eq!(LiveStore(own, Some(dir.join("gone.json").display().to_string())).hires_running(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

@@ -70,6 +70,10 @@ pub struct HookConfig {
     /// means no hired observer; the first tier still runs.
     #[serde(default)]
     pub seats_dir: Option<String>,
+    /// 28h D58 (a): where the studio lists every workspace's engine. A hire can run in any of them, so the stop asks all. Absent (an
+    /// older deploy) means the hook's own engine only.
+    #[serde(default)]
+    pub routes_file: Option<String>,
 }
 
 impl HookConfig {
@@ -231,7 +235,7 @@ mod tests {
             other => panic!("an unknown client must not resolve: {other:?}"),
         }
         assert_eq!(Ok(crate::roles::Client::Cursor),
-            HookConfig { url: "u".into(), token: "t".into(), client: "cursor".into(), timeout_ms: None, field_dir: None, recall_gate: None, dup_gate: None, seats_dir: None }.client());
+            HookConfig { url: "u".into(), token: "t".into(), client: "cursor".into(), timeout_ms: None, field_dir: None, recall_gate: None, dup_gate: None, seats_dir: None, routes_file: None }.client());
     }
 
     #[test]

@@ -32,7 +32,7 @@ fn the_stop_hooks_call_asks_for_every_sessions_plans_and_counts_the_running_ones
         sent.send(String::from_utf8_lossy(&request).into_owned()).unwrap();
     });
 
-    let running = LiveStore(Endpoint { url, token: "t".into(), timeout: Duration::from_secs(5) }).hires_running();
+    let running = LiveStore(Endpoint { url, token: "t".into(), timeout: Duration::from_secs(5) }, None).hires_running();
 
     let request = received.recv_timeout(Duration::from_secs(5)).expect("the call reached the server");
     let json: serde_json::Value = serde_json::from_str(&request[request.find('{').expect("a JSON body")..]).expect("the request body");

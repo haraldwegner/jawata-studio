@@ -70,7 +70,7 @@ pub fn dispatch(argv0: &str) -> Outcome {
         url: config.url.clone(),
         token: config.token.clone(),
         timeout: config.timeout(),
-    });
+    }, config.routes_file.clone());
     pipeline::run(role, &config, &payload, &store)
 }
 

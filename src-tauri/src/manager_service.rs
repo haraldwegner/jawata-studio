@@ -386,6 +386,8 @@ pub(crate) struct ManagedDeployServer {
     /// 28h D58 (a): how the client starts the one server itself. When set, the entry is written as a locally started server, and `url`
     /// and `token` are not part of it.
     launch: Option<StdioLaunch>,
+    /// 28h D58 (a): where every workspace's engine is listed, handed to the hooks. Empty for an entry that is not an engine's.
+    routes_file: String,
     id: String,
     workspace_name: String,
     project_names: Vec<String>,
@@ -3242,6 +3244,7 @@ impl ManagerService {
 
                 Some(ManagedDeployServer {
                     launch: None,
+                    routes_file: display_path(&self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE)),
                     id: server_id,
                     workspace_name,
                     project_names,
@@ -3789,7 +3792,8 @@ impl ManagerService {
                     // silent. The same defect, pointing the other way, fixed on one side.
                     match write_hook_config(hooks_dir, &server.url, &server.token,
                         Some(server.field_dir.as_str()).filter(|d| !d.is_empty()),
-                        Some(self.seats_dir().to_string_lossy().as_ref())) {
+                        Some(self.seats_dir().to_string_lossy().as_ref()),
+                        Some(server.routes_file.as_str())) {
                         Ok(true) => changed_sections.push("hook_config".into()),
                         Ok(false) => {}
                         Err(error) => errors.push(error),
@@ -4026,6 +4030,7 @@ impl ManagerService {
                 &server.url,
                 &server.token,
                 Some(server.field_dir.as_str()).filter(|d| !d.is_empty()),
+                Some(server.routes_file.as_str()),
                 backup_before_write,
                 matches!(mode, DeployMode::Regenerate),
             ) {
@@ -6894,6 +6899,7 @@ fn install_forwarder(state_dir: &Path) -> Result<PathBuf, String> {
 fn forwarder_entry(program: &Path, routes: &Path, servers: &[ManagedDeployServer]) -> ManagedDeployServer {
     ManagedDeployServer {
         launch: Some(StdioLaunch { command: display_path(program), args: vec!["--routes".into(), display_path(routes)] }),
+        routes_file: String::new(),
         id: "jawata".to_string(),
         workspace_name: "all workspaces".to_string(),
         project_names: servers.iter().flat_map(|s| s.project_names.clone()).collect(),
@@ -6957,6 +6963,7 @@ fn build_routing_table(servers: &[ManagedDeployServer]) -> gateway::RoutingTable
 fn gateway_entry(port: u16, token: &str, disabled: bool) -> ManagedDeployServer {
     ManagedDeployServer {
         launch: None,
+        routes_file: String::new(),
         id: "jawata".to_string(),
         workspace_name: "gateway".to_string(),
         project_names: Vec::new(),
@@ -9839,6 +9846,7 @@ fn write_hook_config(
     token: &str,
     field_dir: Option<&str>,
     seats_dir: Option<&str>,
+    routes_file: Option<&str>,
 ) -> Result<bool, String> {
     let client = client_for_hooks_dir(hooks_dir);
     fs::create_dir_all(hooks_dir)
@@ -9862,6 +9870,10 @@ fn write_hook_config(
     // copy of its own. Absent means no hired observer: the first tier still runs.
     if let (Some(dir), Some(map)) = (seats_dir, body.as_object_mut()) {
         map.insert("seats_dir".into(), serde_json::json!(dir));
+    }
+    // 28h D58 (a): a stop counts the running hires of every workspace's engine.
+    if let (Some(file), Some(map)) = (routes_file.filter(|f| !f.is_empty()), body.as_object_mut()) {
+        map.insert("routes_file".into(), serde_json::json!(file));
     }
     let body = body.to_string();
 
@@ -11201,6 +11213,7 @@ fn write_managed_cursor_hooks(
     mcp_url: &str,
     token: &str,
     field_dir: Option<&str>,
+    routes_file: Option<&str>,
     backup_before_write: bool,
     force_rewrite: bool,
 ) -> Result<bool, String> {
@@ -11221,7 +11234,7 @@ fn write_managed_cursor_hooks(
     //    URL and token baked into its text. The cutover to binaries moved the
     //    configuration mechanism and left the configuration behind — the same
     //    half-finished shape as the cutover itself.
-    if let Err(e) = write_hook_config(hooks_dir, mcp_url, token, field_dir, None) {
+    if let Err(e) = write_hook_config(hooks_dir, mcp_url, token, field_dir, None, routes_file) {
         return Err(format!("failed writing the cursor hook config: {e}"));
     }
 
@@ -11619,7 +11632,7 @@ fn write_managed_antigravity_hooks(
     let mut object = read_antigravity_hooks(hooks_json)?.unwrap_or_default();
     let platform = HostPlatform::host();
     let field_dir = Some(server.field_dir.as_str()).filter(|d| !d.is_empty());
-    let config_changed = write_hook_config(hooks_dir, &server.url, &server.token, field_dir, seats_dir)?;
+    let config_changed = write_hook_config(hooks_dir, &server.url, &server.token, field_dir, seats_dir, Some(server.routes_file.as_str()))?;
     let binaries_changed = !deploy_hook_binaries(source, hooks_dir, BINARY_LIVE_ROLES, platform, &[])?.is_empty();
 
     // The stop gate asks for this subagent, so the deploy that installs the gate gives agy the subagent.
@@ -12392,6 +12405,7 @@ mod tests {
     fn url_server(id: &str, port: u16, token: &str, disabled: bool) -> ManagedDeployServer {
         ManagedDeployServer {
             launch: None,
+            routes_file: String::new(),
             id: id.into(),
             workspace_name: id.into(),
             project_names: vec!["P".into()],
@@ -12427,7 +12441,7 @@ mod tests {
         let dir = unique_tempdir("hookcfg-claude").child(".claude").child("jawata-studio");
         fs::create_dir_all(&dir).unwrap();
 
-        write_hook_config(&dir, "http://127.0.0.1:1/mcp", "t", None, None).unwrap();
+        write_hook_config(&dir, "http://127.0.0.1:1/mcp", "t", None, None, None).unwrap();
 
         let body = fs::read_to_string(dir.join("hook_config.json")).unwrap();
         assert!(
@@ -12449,7 +12463,7 @@ mod tests {
         let dir = unique_tempdir("hookcfg-cursor").child(".cursor").child("hooks");
         fs::create_dir_all(&dir).unwrap();
 
-        write_hook_config(&dir, "http://127.0.0.1:1/mcp", "t", None, None).unwrap();
+        write_hook_config(&dir, "http://127.0.0.1:1/mcp", "t", None, None, None).unwrap();
 
         let body = fs::read_to_string(dir.join("hook_config.json")).unwrap();
         assert!(
@@ -14422,6 +14436,9 @@ judge was never told to give"
         assert_eq!(entries["jawata"]["args"][1], display_path(&service.config_store.paths().state_dir.join("routes.json")));
         let hooks = fs::read_to_string(claude_scripts_dir().unwrap().join("hook_config.json")).expect("hook config");
         assert!(hooks.contains("http://127.0.0.1:") && !hooks.contains("jawata-forwarder"), "{hooks}");
+        let routes = display_path(&service.config_store.paths().state_dir.join("routes.json"));
+        let written: serde_json::Value = serde_json::from_str(&hooks).unwrap();
+        assert_eq!(written["routes_file"], serde_json::json!(routes), "the stop asks every engine: {hooks}");
 
         settings.one_server = false;
         service.config_store.write_settings(settings).unwrap();
@@ -15177,6 +15194,7 @@ judge was never told to give"
             "http://127.0.0.1:8800/mcp",
             "tok",
             None,
+            None,
             false,
             false,
         )
@@ -15683,6 +15701,7 @@ judge was never told to give"
     fn seed_server(url: &str, token: &str) -> ManagedDeployServer {
         ManagedDeployServer {
             launch: None,
+            routes_file: String::new(),
             id: "jawata-test".into(),
             workspace_name: "test".into(),
             project_names: vec![],
@@ -16390,7 +16409,7 @@ judge was never told to give"
         .unwrap();
 
         assert!(write_managed_cursor_hooks(
-            &hooks_path, &hooks_dir, "http://127.0.0.1:8899/mcp", "tok", None, false, false
+            &hooks_path, &hooks_dir, "http://127.0.0.1:8899/mcp", "tok", None, None, false, false
         )
         .unwrap());
 
@@ -16454,7 +16473,7 @@ judge was never told to give"
 
         // IDEMPOTENT: unchanged re-deploy is a byte-stable no-op.
         assert!(
-            !write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://127.0.0.1:8899/mcp", "tok", None, false, false).unwrap(),
+            !write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://127.0.0.1:8899/mcp", "tok", None, None, false, false).unwrap(),
             "re-deploy is a no-op"
         );
 
@@ -16475,7 +16494,7 @@ judge was never told to give"
         )
         .unwrap();
 
-        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://u/mcp", "t", None, false, false).unwrap();
+        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://u/mcp", "t", None, None, false, false).unwrap();
         assert!(remove_managed_cursor_hooks(&hooks_path, &hooks_dir, false).unwrap());
 
         // File kept (user content remains); our entries + scripts gone; managed-only event pruned.
@@ -16503,7 +16522,7 @@ judge was never told to give"
         let hooks_dir = cursor.join("hooks");
 
         // Deploy into a virgin ~/.cursor (jawata created the file).
-        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://u/mcp", "t", None, false, false).unwrap();
+        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://u/mcp", "t", None, None, false, false).unwrap();
         assert!(hooks_json.exists());
         assert!(remove_managed_cursor_hooks(&hooks_path, &hooks_dir, false).unwrap());
         assert!(!hooks_json.exists(), "file removed when nothing but ours remained");
@@ -16518,7 +16537,7 @@ judge was never told to give"
         let dir = unique_tempdir("cursor-scripts-exec");
         let hooks_dir = dir.join("hooks");
         let hooks_path = dir.join("hooks.json").to_string_lossy().to_string();
-        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://127.0.0.1:1/mcp", "t", None, false, false).unwrap();
+        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://127.0.0.1:1/mcp", "t", None, None, false, false).unwrap();
 
         use std::process::{Command, Stdio};
         // The GUARD is no longer a script here (Sprint 28a) — its equivalent
@@ -17471,7 +17490,7 @@ judge was never told to give"
         }
         fs::write(&live, &body).unwrap();
 
-        write_hook_config(&dir, "http://u/mcp", "tw", None, None).unwrap();
+        write_hook_config(&dir, "http://u/mcp", "tw", None, None, None).unwrap();
 
         assert!(!live.exists(), "the deploy pass must have rotated the oversized log");
         assert_eq!(
@@ -17488,7 +17507,7 @@ judge was never told to give"
     fn the_hook_config_carries_the_field_directory_when_the_deploy_knows_it() {
         let dir = TestDir::new("jawata-mgr-fielddir");
 
-        write_hook_config(&dir, "http://u/mcp", "t", Some("/w/ws/field"), None).unwrap();
+        write_hook_config(&dir, "http://u/mcp", "t", Some("/w/ws/field"), None, None).unwrap();
         let written = fs::read_to_string(dir.join("hook_config.json")).unwrap();
         assert!(written.contains("\"field_dir\":\"/w/ws/field\""),
             "the hook reads the pile from this path; without it no nudge can ever fire: {written}");
@@ -17496,7 +17515,7 @@ judge was never told to give"
         // And absent stays ABSENT — a gateway deploy fronts every workspace, so
         // naming one would point the hook at another workspace's recording.
         let bare = TestDir::new("jawata-mgr-nofield");
-        write_hook_config(&bare, "http://u/mcp", "t", None, None).unwrap();
+        write_hook_config(&bare, "http://u/mcp", "t", None, None, None).unwrap();
         assert!(!fs::read_to_string(bare.join("hook_config.json")).unwrap().contains("field_dir"),
             "no field dir must mean no key — never a guessed path");
     }
@@ -17507,7 +17526,7 @@ judge was never told to give"
     #[test]
     fn the_hook_config_carries_the_seats_directory_when_the_deploy_knows_it() {
         let dir = TestDir::new("jawata-mgr-seatsdir");
-        write_hook_config(&dir, "http://u/mcp", "t", None, Some("/cfg/seats")).unwrap();
+        write_hook_config(&dir, "http://u/mcp", "t", None, Some("/cfg/seats"), None).unwrap();
         let written = fs::read_to_string(dir.join("hook_config.json")).unwrap();
         assert!(written.contains("\"seats_dir\":\"/cfg/seats\""), "{written}");
         // The studio has no dependency edge to the hook crate by design; the hook crate pins the
@@ -17516,7 +17535,7 @@ judge was never told to give"
         assert_eq!(value["seats_dir"], "/cfg/seats");
 
         let bare = TestDir::new("jawata-mgr-noseatsdir");
-        write_hook_config(&bare, "http://u/mcp", "t", None, None).unwrap();
+        write_hook_config(&bare, "http://u/mcp", "t", None, None, None).unwrap();
         assert!(!fs::read_to_string(bare.join("hook_config.json")).unwrap().contains("seats_dir"));
     }
 
@@ -17554,7 +17573,7 @@ judge was never told to give"
         // DEPLOY. This makes that state unreachable.
         let dir = unique_tempdir("hookcfg-race");
         let hooks = dir.join("hooks");
-        write_hook_config(&hooks, "http://u/mcp", "t0", None, None).unwrap();
+        write_hook_config(&hooks, "http://u/mcp", "t0", None, None, None).unwrap();
         let target = hooks.join("hook_config.json");
 
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -17586,7 +17605,7 @@ judge was never told to give"
         });
 
         for i in 0..300 {
-            write_hook_config(&hooks, "http://u/mcp", &format!("token-{i}"), None, None)
+            write_hook_config(&hooks, "http://u/mcp", &format!("token-{i}"), None, None, None)
                 .unwrap();
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -17619,7 +17638,7 @@ judge was never told to give"
         assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
 
         // Byte-stable: rewriting the same content changes nothing.
-        assert!(!write_hook_config(&hooks, "http://u/mcp", "token-299", None, None).unwrap(),
+        assert!(!write_hook_config(&hooks, "http://u/mcp", "token-299", None, None, None).unwrap(),
             "an unchanged rewrite must be a no-op");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -18418,6 +18437,7 @@ judge was never told to give"
             "http://127.0.0.1:8899/mcp",
             "tok",
             None,
+            None,
             false,
             false,
         )
@@ -18740,7 +18760,7 @@ judge was never told to give"
         let hooks_json = cursor.join("hooks.json");
         let hooks_path = hooks_json.to_string_lossy().to_string();
         let hooks_dir = cursor.join("hooks");
-        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://u/mcp", "t", None, false, false).unwrap();
+        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://u/mcp", "t", None, None, false, false).unwrap();
 
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&hooks_json).unwrap()).unwrap();
@@ -20275,6 +20295,7 @@ judge was never told to give"
     fn ws_server(id: &str, ws: &str, port: u16, token: &str, paths: &[&str]) -> ManagedDeployServer {
         ManagedDeployServer {
             launch: None,
+            routes_file: String::new(),
             id: id.into(),
             workspace_name: ws.into(),
             project_names: vec!["P".into()],
@@ -21000,6 +21021,7 @@ mod stage2_live_probe {
         let out = std::env::var("JAWATA_PROBE_OUT").expect("JAWATA_PROBE_OUT");
         let mk = |id: &str, port: u16, token: &str| ManagedDeployServer {
             launch: None,
+            routes_file: String::new(),
             id: id.into(),
             workspace_name: id.into(),
             project_names: vec!["P".into()],
