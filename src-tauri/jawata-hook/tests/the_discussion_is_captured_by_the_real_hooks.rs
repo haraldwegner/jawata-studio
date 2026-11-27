@@ -311,3 +311,38 @@ fn a_compaction_with_the_transcript_saved_but_no_story_list_goes_ahead_and_the_l
     let after = run_as("primer", &home, &resident.url, &payload(&path, json!({"source": "compact"})));
     assert!(after.contains("s-e2e.stories") && after.contains("nothing worth storing"), "the list is asked for after the compaction: {after}");
 }
+
+// ---- 28h z170 (D58 (e)): recalled knowledge, once -----------------------------------------------
+
+fn tool_call(kind: &str, symbol: &str) -> String {
+    json!({"session_id": "s-e2e", "hook_event_name": "PreToolUse", "tool_name": "mcp__jawata-ws__experience",
+           "tool_input": {"kind": kind, "symbol": symbol}})
+    .to_string()
+}
+
+#[test]
+fn a_saving_call_brings_back_no_recalled_knowledge() {
+    let home = scratch("save-quiet");
+    let resident = Resident::start(json!({}));
+    for kind in ["record", "promote", "amend_rule", "delete"] {
+        let out = run_as("recall", &home, &resident.url, &tool_call(kind, "com.example.Clean#greet"));
+        assert!(out.trim().is_empty(), "{kind} writes knowledge, so nothing is recalled for it: {out}");
+    }
+    assert!(resident.requests_of("recall").is_empty(), "and the store is not even asked: {:?}", resident.kinds());
+    let out = run_as("recall", &home, &resident.url, &tool_call("recall", "com.example.Clean#greet"));
+    assert!(out.contains("no size cap"), "PROOF OF LIFE: a reading call still gets it: {out}");
+}
+
+#[test]
+fn a_recalled_item_is_shown_once_in_a_session_and_again_after_a_compaction() {
+    let home = scratch("shown-once");
+    let path = write_transcript(&home, "Understood.");
+    let resident = Resident::start(json!({}));
+    let first = run_as("recall", &home, &resident.url, &tool_call("recall", "com.example.Clean#greet"));
+    assert!(first.contains("no size cap"), "{first}");
+    let second = run_as("recall", &home, &resident.url, &tool_call("recall", "com.example.Other#run"));
+    assert!(!second.contains("no size cap"), "the same stored item is not shown twice: {second}");
+    run_as("primer", &home, &resident.url, &payload(&path, json!({"source": "compact"})));
+    let after = run_as("recall", &home, &resident.url, &tool_call("recall", "com.example.Clean#greet"));
+    assert!(after.contains("no size cap"), "after a compaction the context no longer holds it: {after}");
+}

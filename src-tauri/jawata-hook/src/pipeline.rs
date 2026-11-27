@@ -178,6 +178,12 @@ pub(crate) fn run_for(client: Client, role: Role, config: &HookConfig, payload: 
         // every window the transcript still holds is stored, and the last things he said ride on
         // top of the primer. Any other start asks the engine nothing extra.
         Role::Primer => {
+            // 28h z170: after a compaction the context no longer holds what the recall showed, so it may be shown again.
+            if payload_says_compact(payload) {
+                if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
+                    crate::shownmemo::forget(&home, &session);
+                }
+            }
             let base = primer(client, config, store);
             match crate::transcript::after_compaction(client, payload, store) {
                 None => base,
@@ -202,10 +208,10 @@ pub(crate) fn run_for(client: Client, role: Role, config: &HookConfig, payload: 
         // about the same member before the injection is ever reached. Every one of the four
         // steps here is keyed to a symbol the describing call names — and a crawl names one
         // per unit, so each unit paid for the lot.
-        Role::ToolRecall if is_describing_call(payload) => Outcome::Silent(
+        Role::ToolRecall if is_writing_call(payload) => Outcome::Silent(
             SilenceReason::NotThisLanesMoment(
-                "a describing call writes a member's job; prior rows about that same member \
-                 are not candidates it can weigh, and the crawl pays for them per unit"
+                "a call that writes knowledge brings back none: a describing call writes a member's job, and a save or a change \
+                 of an entry is not a question; the crawl and a step of many saves paid for it per call"
                     .into(),
             ),
         ),
@@ -710,7 +716,11 @@ pub(crate) fn tool_name_in(payload: &str) -> Option<String> {
     None
 }
 
-/// Whether this tool call is the cataloguer WRITING a description.
+/// The `experience` verbs that write: a call with one of them is not a question, so nothing is recalled for it (28h z170).
+const WRITING_VERBS: &[&str] =
+    &["describe", "record", "promote", "promote_rule", "amend_rule", "retire_rule", "delete", "set_form", "transcript_append", "decide"];
+
+/// Whether this tool call WRITES knowledge (the cataloguer's description first, then every save).
 ///
 /// Keyed on the VERB rather than on the tool, because `experience` carries `recall`,
 /// `nominate` and `record` too and a nominee is what those are for. The tool name is matched
@@ -721,7 +731,7 @@ pub(crate) fn tool_name_in(payload: &str) -> Option<String> {
 /// It reads `kind` under `tool_input` AND at the top level, which is the duplicate gate's own
 /// recorded lesson: one client nests the call's arguments and the other does not, and a reader
 /// of only the nested shape answers "not describing" for every call from the other.
-fn is_describing_call(payload: &str) -> bool {
+fn is_writing_call(payload: &str) -> bool {
     match tool_name_in(payload) {
         Some(tool) if tool.ends_with("experience") => {}
         _ => return false,
@@ -733,8 +743,13 @@ fn is_describing_call(payload: &str) -> bool {
         .into_iter()
         .flatten()
         .filter_map(|scope| scope.get("kind").and_then(|k| k.as_str()))
-        .any(|kind| kind == "describe");
+        .any(|kind| WRITING_VERBS.contains(&kind));
     describing
+}
+
+/// Whether a session start follows a compaction.
+fn payload_says_compact(payload: &str) -> bool {
+    parse_payload(payload).is_ok_and(|v| v.get("source").and_then(|s| s.as_str()) == Some("compact"))
 }
 
 /// The file an editing tool is about to write.
@@ -1175,6 +1190,7 @@ fn recall(
     // through to the next cue, which is why an observed absence must be
     // distinguishable from a failure here.
     let mut last_failure: Option<QueryError> = None;
+    let mut all_shown = false;
     for (key, cue) in symbols
         .iter()
         .map(|c| ("symbol", c))
@@ -1210,6 +1226,17 @@ fn recall(
                 {
                     continue;
                 }
+                // 28h z170: each stored item once per session, and no more than a step's budget.
+                let text = match home_dir().filter(|_| !session.is_empty()) {
+                    Some(home) => match crate::shownmemo::fresh(&home, &session, &text, now_millis()) {
+                        Some(fresh) => fresh,
+                        None => {
+                            all_shown = true;
+                            continue;
+                        }
+                    },
+                    None => text,
+                };
                 return finish(
                     client,
                     role,
@@ -1236,8 +1263,15 @@ fn recall(
             SilenceReason::ContractMismatch(format!("ours={ours} theirs={theirs}")),
         ),
         Some(e) => Outcome::Silent(unusable_or_failed(e)),
+        None if all_shown => Outcome::Silent(SilenceReason::NotThisLanesMoment(
+            "every item the store answered was shown earlier in this session, or this step's limit is spent".into(),
+        )),
         None => Outcome::Silent(SilenceReason::StoreHadNothing),
     }
+}
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
 }
 
 fn finish(
@@ -4014,21 +4048,25 @@ mod tests {
         );
     }
 
-    /// THE CONTROL, and it is the whole reason the suppression is keyed to the verb.
+    /// THE CONTROL: the suppression is keyed to the verb, so a question on the same member still recalls.
     ///
-    /// `experience` also carries `record`, and a write is exactly the moment a prior row about
-    /// the same member IS worth seeing. Keying this off the tool name instead would have
-    /// turned the check off at the one call that needs it — and the duplicate it exists to
-    /// catch is the one this sprint measured.
+    /// Until 28h z170 a `record` call recalled too, to show a prior row about the same member before it was written twice. Saving now
+    /// draws nothing (D58 (e)): one step with twenty saves drew twenty blocks and stalled the session, and the engine's own answer to a
+    /// `record` already says what the store holds about that member.
     #[test]
-    fn a_recording_call_on_the_same_member_still_recalls() {
-        let out = run(
-            Role::ToolRecall,
-            &config("claude-code"),
-            r#"{"tool_name":"mcp__jawata-javata-dev__experience","tool_input":{"kind":"record","type":"lesson","symbol":"com.example.Thing#close"}}"#,
-            &Stub(Ok(Answer::Text("[lesson] a prior row".into()))),
-        );
-        assert!(matches!(out, Outcome::Emitted(_)), "{out:?}");
+    fn a_recording_call_draws_nothing_and_a_question_about_the_same_member_still_does() {
+        let ask = |kind: &str| {
+            run(
+                Role::ToolRecall,
+                &config("claude-code"),
+                &format!(r#"{{"tool_name":"mcp__jawata-javata-dev__experience","tool_input":{{"kind":"{kind}","symbol":"com.example.Thing#close"}}}}"#),
+                &Stub(Ok(Answer::Text("[lesson] a prior row".into()))),
+            )
+        };
+        let saved = ask("record");
+        assert!(matches!(saved, Outcome::Silent(_)), "{saved:?}");
+        let asked = ask("recall");
+        assert!(matches!(asked, Outcome::Emitted(_)), "{asked:?}");
     }
 
     /// The other client's payload shape: the arguments at the top level rather than nested.
@@ -4038,14 +4076,14 @@ mod tests {
     /// suppression that silently holds for one client and not the other.
     #[test]
     fn a_describing_call_is_recognised_unnested_too() {
-        assert!(is_describing_call(
+        assert!(is_writing_call(
             r#"{"tool_name":"mcp__jawata-patterns__experience","kind":"describe","unit":"com.example.Thing#close"}"#
         ));
-        assert!(!is_describing_call(
+        assert!(!is_writing_call(
             r#"{"tool_name":"mcp__jawata-patterns__experience","kind":"recall","symbol":"com.example.Thing#close"}"#
         ));
         assert!(
-            !is_describing_call(r#"{"tool_name":"Edit","tool_input":{"kind":"describe"}}"#),
+            !is_writing_call(r#"{"tool_name":"Edit","tool_input":{"kind":"describe"}}"#),
             "a non-experience tool naming a kind is not the cataloguer"
         );
     }

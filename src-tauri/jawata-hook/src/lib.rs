@@ -40,6 +40,7 @@ pub mod recallgate;
 pub mod recallledger;
 pub mod roles;
 pub mod safety;
+pub mod shownmemo;
 pub mod silence;
 pub mod stop;
 pub mod surface;
