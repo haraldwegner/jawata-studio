@@ -256,6 +256,44 @@ mod tests {
         }
     }
 
+    /// 28h Stage 28 (i): the pm enters its sprint plan into the engine as plan steps before its first hire, and the rule is one line.
+    #[test]
+    fn the_pm_enters_its_sprint_plan_with_plan_steps_before_its_first_hire() {
+        let seats = embedded();
+        let pm = seats.iter().find(|(n, _)| *n == "pm.md").map(|(_, t)| *t).unwrap_or_default();
+        let heading = "ENTER YOUR PLAN BEFORE YOUR FIRST HIRE (28h Stage 28 (i)).";
+        let last = "your report starts with the plan's standing.";
+        assert!(pm.contains(heading), "pm.md does not carry the heading");
+        assert!(pm.contains("plan_steps(action=\"enter\""), "pm.md does not name plan_steps(action=\"enter\"");
+        assert!(pm.contains("a step that waits for the person has person=true and no check"), "pm.md does not say how a waiting step is entered");
+        assert!(pm.contains(last), "pm.md does not carry the closing sentence");
+        assert!(pm.lines().any(|l| l.contains(heading) && l.contains(last)), "the heading and the closing sentence are not on one line");
+    }
+
+    /// 28h Stage 28 (j): a role that hires, changes code or writes the store is told to run in the foreground; the set of such roles is
+    /// computed from each file's own front matter, so a new role that hires is held to the rule without a name written here.
+    #[test]
+    fn every_role_that_hires_or_changes_code_or_writes_the_store_runs_in_the_foreground() {
+        let begin = "RUN IN THE FOREGROUND (28h Stage 28 (j)):";
+        let sentence = "RUN IN THE FOREGROUND (28h Stage 28 (j)): nothing wakes you when a background job ends, so run every command and test in the foreground and wait for it; a turn that ends with a job still running loses the job.";
+        let roles: Vec<(&str, &str)> = embedded().into_iter().filter(|(n, _)| n.ends_with(".md")).collect();
+        let in_set: Vec<&(&str, &str)> = roles
+            .iter()
+            .filter(|(_, text)| {
+                // the front matter: the lines between the first two `---` lines
+                let front: Vec<&str> = text.lines().skip_while(|l| *l != "---").skip(1).take_while(|l| *l != "---").collect();
+                tools_of(text).contains("hire") || front.iter().any(|l| *l == "changes_code: true" || *l == "writes_store: true")
+            })
+            .collect();
+        assert!(!in_set.is_empty(), "no role hires, changes code or writes the store, so the test would pass by finding none");
+        let lacking: Vec<&str> = in_set
+            .iter()
+            .filter(|(_, text)| !text.lines().any(|l| l.starts_with(begin) && l.contains(sentence)))
+            .map(|(n, _)| *n)
+            .collect();
+        assert!(lacking.is_empty(), "these roles lack the foreground line: {}", lacking.join(", "));
+    }
+
     /// 28h z86: every seat answers first and says how it knows; main replies before its first research call, and the pm hires a
     /// measurement out without reading code first.
     #[test]
