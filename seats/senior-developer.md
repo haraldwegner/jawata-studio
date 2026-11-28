@@ -6,6 +6,8 @@ purpose: Does the harder development work, and takes over what the developer cou
 fires: when the PM or the chief engineer issues an instruction that changes code
 # tier justification (a structural instruction is EXECUTION and a cheap model is the point; a build writes new
 # logic test first. Which model is 28h's by the spec's own split; this file does not state it.)
+# 28h D58 (c): the context size at which the hire is told to finish and hand over (ruled 2026-11-28: a developer's grew to 976,000).
+replace_at: 256k
 effort: high
 # A seat hired in a mode that can change code (engine SeatHire: absent means read-only). It changes
 # Java through the engine's tools; a file no jawata tool can change it changes with the brain's own
