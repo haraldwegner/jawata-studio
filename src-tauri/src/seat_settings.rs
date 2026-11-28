@@ -790,18 +790,19 @@ mod tests {
         let limit_of = |seat: &str| seats_view(&dir).seats.iter().find(|row| row.name == seat).unwrap().limit.clone();
         assert!(read("spec-auditor").contains("\nreplace_at: none\n"));
         assert_eq!(limit_of("spec-auditor").as_deref(), Some("none"));
-        assert_eq!(limit_of("developer").as_deref(), Some("512k"));
+        assert_eq!(limit_of("developer").as_deref(), Some("256k"));
+        assert_eq!(limit_of("tester").as_deref(), Some("512k"));
 
-        change_seat(&dir, "developer", SeatChange::Limit { value: "256k".into() }).unwrap();
+        change_seat(&dir, "tester", SeatChange::Limit { value: "256k".into() }).unwrap();
         crate::conductor::materialize_seats(&dir).unwrap();
-        assert!(read("developer").contains("\nreplace_at: 256k\n"), "{}", read("developer"));
-        fs::write(dir.join("developer.md"), format!("{}\nmy own note\n", read("developer"))).unwrap();
+        assert!(read("tester").contains("\nreplace_at: 256k\n"), "{}", read("tester"));
+        fs::write(dir.join("tester.md"), format!("{}\nmy own note\n", read("tester"))).unwrap();
 
-        change_seat(&dir, "developer", SeatChange::Limit { value: "512k".into() }).unwrap();
+        change_seat(&dir, "tester", SeatChange::Limit { value: "512k".into() }).unwrap();
         crate::conductor::materialize_seats(&dir).unwrap();
 
-        assert_eq!(read("developer").matches("replace_at:").count(), 1, "replaced, not appended");
-        assert!(read("developer").contains("\nreplace_at: 512k\n") && read("developer").contains("my own note"));
+        assert_eq!(read("tester").matches("replace_at:").count(), 1, "replaced, not appended");
+        assert!(read("tester").contains("\nreplace_at: 512k\n") && read("tester").contains("my own note"));
         change_seat(&dir, "spec-auditor", SeatChange::Limit { value: "768k".into() }).unwrap();
         crate::conductor::materialize_seats(&dir).unwrap();
         assert!(read("spec-auditor").contains("\nreplace_at: 768k\n") && !read("spec-auditor").contains("replace_at: none"));

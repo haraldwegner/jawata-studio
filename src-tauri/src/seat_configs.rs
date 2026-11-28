@@ -273,7 +273,9 @@ mod tests {
     fn a_hired_role_shows_the_default_size_and_a_conversation_has_none() {
         let dir = seats("sizes");
         let view = seats_view(&dir).seats;
-        assert_eq!(row(&view, "developer").limit.as_deref(), Some("512k"));
+        assert_eq!(row(&view, "tester").limit.as_deref(), Some("512k"));
+        // the developers hand over earlier (28h D58 (c)), by what their role file says
+        assert_eq!(row(&view, "developer").limit.as_deref(), Some("256k"));
         assert_eq!(row(&view, "main").limit, None);
         assert!(change_seat(&dir, "main", SeatChange::Limit { value: "256k".into() }).is_err());
         assert!(change_seat(&dir, "developer", SeatChange::Limit { value: "128k".into() }).is_err());

@@ -19921,7 +19921,8 @@ judge was never told to give"
         };
         for seat in ["pm", "architect", "ux", "chief-engineer", "test-manager"] {
             let tools = tools_of(seat);
-            let writing: Vec<&String> = tools.iter().filter(|t| changing.contains(t)).collect();
+            // the architect and ux hold jawata's command line by the person's ruling (28h z31); it is no editor, and refuses Java writes
+            let writing: Vec<&String> = tools.iter().filter(|t| changing.contains(t) && t.as_str() != "shell").collect();
             assert!(writing.is_empty(), "{seat} is a non-writing seat and declares {writing:?}");
         }
         // The hire path is read-only unless the seat's own file says `changes_code: true` (engine SeatHire), so
