@@ -256,6 +256,20 @@ mod tests {
         }
     }
 
+    /// 28h z31: a worker that runs things holds jawata's shell, because its own is switched off; no lead holds it.
+    #[test]
+    fn the_workers_that_run_things_hold_jawatas_shell_and_no_lead_does() {
+        let seats = embedded();
+        let text = |name: &str| seats.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).unwrap_or_default();
+        for worker in ["developer.md", "senior-developer.md", "test-writer.md", "tester.md"] {
+            assert!(tools_of(text(worker)).contains("shell"), "{worker} does not hold the shell tool");
+            assert!(text(worker).contains("YOUR SHELL IS JAWATA'S"), "{worker} is not told its own shell is off");
+        }
+        for lead in ["main.md", "pm.md", "chief-engineer.md", "test-manager.md"] {
+            assert!(!tools_of(text(lead)).contains("shell"), "{lead} is a lead and holds a shell");
+        }
+    }
+
     /// 28h Stage 28 (i): the pm enters its sprint plan into the engine as plan steps before its first hire, and the rule is one line.
     #[test]
     fn the_pm_enters_its_sprint_plan_with_plan_steps_before_its_first_hire() {
