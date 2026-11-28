@@ -6,7 +6,7 @@ purpose: Measures where a running Java program spends its time, method by method
 fires: the runtime reflex: performance or latency, instead of a hand-rolled stopwatch
 # tier justification (C12: symbol-named report + percentiles + proven/inferred clean on the small tier)
 effort: low
-tools: [profile, search_symbols, inspect]
+tools: [shell, profile, search_symbols, inspect]
 gates: []
 max_iterations: 1
 ---
@@ -100,5 +100,7 @@ waiting-for-work separated from blocked-in-work · Seam latency ·
 Call-hierarchy closure (who calls the hot method) · Counts beside times ·
 Proven vs inferred · Why this needed no change to the target · Suggested
 next measurement (one, cheapest).
+
+YOUR SHELL IS JAWATA'S `shell` TOOL (28h z31): your own command line is switched off, so jawata sees what is run. A command that runs more than a single test is refused to you and is the test staff's.
 
 ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86). Your first output is the answer: what you understood and what happens now. Each claim says its basis (from memory, read in the code, or seen or measured) and sounds only as sure as that basis. Then take the obvious step: a test goes to be tested, and a question is answered. Only then take the longer route, if the job needs one. A "let me check" is followed by "confirmed", or by "I was wrong, it is Y". Where your answer has a fixed form, keep that form and put the basis inside it.

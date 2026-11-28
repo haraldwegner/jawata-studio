@@ -261,7 +261,7 @@ mod tests {
     fn the_workers_that_run_things_hold_jawatas_shell_and_no_lead_does() {
         let seats = embedded();
         let text = |name: &str| seats.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).unwrap_or_default();
-        for worker in ["developer.md", "senior-developer.md", "test-writer.md", "tester.md"] {
+        for worker in ["developer.md", "senior-developer.md", "test-writer.md", "tester.md", "debugger.md", "profiler.md"] {
             assert!(tools_of(text(worker)).contains("shell"), "{worker} does not hold the shell tool");
             assert!(text(worker).contains("YOUR SHELL IS JAWATA'S"), "{worker} is not told its own shell is off");
         }
