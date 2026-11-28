@@ -3066,7 +3066,7 @@ mod tests {
             srv=http.server.HTTPServer(('127.0.0.1',0),H)\n\
             print(srv.server_address[1]); sys.stdout.flush()\n\
             srv.serve_forever()\n";
-        let mut child = Command::new("python3")
+        let mut child = crate::login_env::without_python_env(Command::new("python3"))
             .arg("-c")
             .arg(script)
             .stdout(Stdio::piped())

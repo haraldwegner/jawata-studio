@@ -86,6 +86,14 @@ pub fn children_path(own: Option<&OsStr>, shell: Option<&OsStr>) -> Option<OsStr
     merge_paths(own, login.as_deref())
 }
 
+/// The command, with PYTHONHOME and PYTHONPATH removed from the child's environment. An AppImage sets both for its own bundled
+/// python; a script the studio starts (a bash script that calls python3, or python3 itself) that inherited them would look for its
+/// standard library in the bundle and print nothing.
+pub fn without_python_env(mut command: std::process::Command) -> std::process::Command {
+    command.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
+    command
+}
+
 /// Set this process's PATH to [`children_path`], once, at the studio's start. Unix only: Windows has no login shell to ask, and a program
 /// started from its menu has the person's own environment already.
 #[cfg(unix)]
@@ -194,5 +202,29 @@ mod tests {
         let children = children_path(Some(own), Some(shell.as_os_str()));
         assert_eq!(Some(mvn), crate::brains::program_on_path("jawata-fake-mvn", children.as_deref()), "the children's PATH resolves it");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// z202: a child that was given PYTHONHOME and PYTHONPATH does not see them after `without_python_env`.
+    #[cfg(unix)]
+    #[test]
+    fn z202_a_child_does_not_inherit_pythonhome_or_pythonpath() {
+        let mut command = std::process::Command::new("sh");
+        command
+            .env("PYTHONHOME", "/nonexistent/z202")
+            .env("PYTHONPATH", "/nonexistent/z202")
+            .arg("-c")
+            .arg("printf \"%s|%s\" \"${PYTHONHOME-unset}\" \"${PYTHONPATH-unset}\"");
+        let out = without_python_env(command).output().unwrap();
+        assert_eq!("unset|unset", String::from_utf8_lossy(&out.stdout));
+    }
+
+    /// z202: the rest of the child's environment is left as it was.
+    #[cfg(unix)]
+    #[test]
+    fn z202_a_child_keeps_the_rest_of_its_environment() {
+        let mut command = std::process::Command::new("sh");
+        command.env("HOME", "/nonexistent/z202-home").arg("-c").arg("printf \"%s\" \"$HOME\"");
+        let out = without_python_env(command).output().unwrap();
+        assert_eq!("/nonexistent/z202-home", String::from_utf8_lossy(&out.stdout));
     }
 }

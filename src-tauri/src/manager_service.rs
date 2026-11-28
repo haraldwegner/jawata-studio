@@ -9169,9 +9169,9 @@ fn list_resident_verbs(
 fn selftest_command(script: &Path) -> std::process::Command {
     use std::process::Command;
     if path_is_role_binary(script) {
-        Command::new(script)
+        crate::login_env::without_python_env(Command::new(script))
     } else {
-        let mut c = Command::new("bash");
+        let mut c = crate::login_env::without_python_env(Command::new("bash"));
         c.arg(script);
         c
     }
@@ -11890,6 +11890,28 @@ fn aggregate_workspace_phase(phases: &[RuntimePhase]) -> RuntimePhase {
 mod tests {
     use super::*;
 
+    /// z202: the value `Command::get_envs` lists for a variable that was removed is `None`.
+    fn z202_removed(command: &std::process::Command, name: &str) -> bool {
+        command.get_envs().any(|(k, v)| k == std::ffi::OsStr::new(name) && v.is_none())
+    }
+
+    /// z202: the self-check of a script does not hand the script PYTHONHOME or PYTHONPATH.
+    #[test]
+    fn z202_the_selftest_of_a_script_removes_pythonhome_and_pythonpath() {
+        let command = selftest_command(Path::new("/nonexistent/z202/jawata-session-primer.sh"));
+        assert!(z202_removed(&command, "PYTHONHOME"), "PYTHONHOME is removed: {:?}", command.get_envs().collect::<Vec<_>>());
+        assert!(z202_removed(&command, "PYTHONPATH"), "PYTHONPATH is removed: {:?}", command.get_envs().collect::<Vec<_>>());
+    }
+
+    /// z202: the self-check of a role binary does not hand it PYTHONHOME or PYTHONPATH either.
+    #[test]
+    fn z202_the_selftest_of_a_role_binary_removes_pythonhome_and_pythonpath() {
+        let command = selftest_command(Path::new("/nonexistent/z202/jawata-hook-guard"));
+        assert_eq!(std::ffi::OsStr::new("/nonexistent/z202/jawata-hook-guard"), command.get_program(), "CONTROL: this path ran as a role binary");
+        assert!(z202_removed(&command, "PYTHONHOME"), "PYTHONHOME is removed: {:?}", command.get_envs().collect::<Vec<_>>());
+        assert!(z202_removed(&command, "PYTHONPATH"), "PYTHONPATH is removed: {:?}", command.get_envs().collect::<Vec<_>>());
+    }
+
     /// Sprint 28f D2 — the restore button can reach the resident at all.
     ///
     /// The bridge refuses any verb outside `EXPERIENCE_KINDS` before a request is
@@ -13366,7 +13388,7 @@ mod tests {
         let dir = unique_tempdir("stop-gate");
         let script = dir.join("stop-gate.sh");
         fs::write(&script, build_stop_script("http://127.0.0.1:1/mcp", "t")).unwrap();
-        let out = std::process::Command::new("bash")
+        let out = crate::login_env::without_python_env(std::process::Command::new("bash"))
             .arg(&script)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -13500,7 +13522,7 @@ mod tests {
         let script = home.join("observer.sh");
         // A dead URL: posting fails silently (fail-open); state mechanics still run.
         fs::write(&script, build_observer_script("http://127.0.0.1:1/mcp", "t")).unwrap();
-        let out = std::process::Command::new("bash")
+        let out = crate::login_env::without_python_env(std::process::Command::new("bash"))
             .arg(&script)
             .env("HOME", home)
             .stdin(std::process::Stdio::piped())
@@ -16665,7 +16687,7 @@ judge was never told to give"
         // asserts the Cursor permission dialect, rather than only that empty
         // stdin yields valid JSON.
         // primer: selftest mode -> valid JSON carrying additional_context.
-        if let Ok(out) = Command::new("bash")
+        if let Ok(out) = crate::login_env::without_python_env(Command::new("bash"))
             .arg(hooks_dir.join("jawata-session-primer.sh"))
             .env("JAWATA_HOOK_SELFTEST", "1")
             .stdin(Stdio::null())
@@ -16938,7 +16960,7 @@ judge was never told to give"
         std::fs::write(&script, build_userprompt_script("http://127.0.0.1:8890/mcp", "tok")).unwrap();
 
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        let out = std::process::Command::new("bash")
+        let out = crate::login_env::without_python_env(std::process::Command::new("bash"))
             .arg(&script)
             .env("PATH", path)
             .stdin(std::process::Stdio::piped())
@@ -18194,7 +18216,7 @@ judge was never told to give"
         let dir = unique_tempdir("refusal-parity");
         let script = dir.join("counter.py");
         fs::write(&script, &program).unwrap();
-        let mut child = std::process::Command::new("python3")
+        let mut child = crate::login_env::without_python_env(std::process::Command::new("python3"))
             .arg(&script)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -18923,7 +18945,7 @@ judge was never told to give"
         std::fs::write(&script, build_cursor_guard_script()).unwrap();
 
         let run = |payload: &str| -> String {
-            let mut child = Command::new("bash")
+            let mut child = crate::login_env::without_python_env(Command::new("bash"))
                 .arg(&script)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

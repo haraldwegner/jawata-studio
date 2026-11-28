@@ -570,6 +570,27 @@ fn mark_failed_tools(capture: &mut WindowCapture, v: &serde_json::Value) {
     }
 }
 
+/// A Write or Edit of a `.java` file whose own tool result is an error (the guard held it, or the host refused it) never reached
+/// the file: take it back out of the edits and, when no other edit names the file, out of the changed files.
+fn drop_failed_java_edits(turn: &mut Turn, calls: &[(String, JavaEdit)], v: &serde_json::Value) {
+    let Some(blocks) = v.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array())
+    else {
+        return;
+    };
+    for b in blocks {
+        let failed = b.get("type").and_then(|t| t.as_str()) == Some("tool_result")
+            && b.get("is_error").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let Some(id) = b.get("tool_use_id").and_then(|i| i.as_str()).filter(|_| failed) else { continue };
+        let Some((_, edit)) = calls.iter().find(|(call, _)| call == id) else { continue };
+        if let Some(at) = turn.java_edits.iter().rposition(|e| e == edit) {
+            turn.java_edits.remove(at);
+        }
+        if !turn.java_edits.iter().any(|e| e.path == edit.path) {
+            turn.changed_java_files.retain(|p| *p != edit.path);
+        }
+    }
+}
+
 /// Close the window `turn` holds into its history and hand the history on, for the record that
 /// is about to open a new window.
 fn history_through(turn: &mut Turn, keep: usize) -> Vec<WindowCapture> {
@@ -1821,6 +1842,8 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
     // property of the client, and a per-record answer would read "absent" as "unanswerable".
     let origin_stated = client_states_turn_origin(transcript_text);
     let mut turn = Turn::default();
+    // The `.java` edits by the id of the call that made them, so a call whose result is an error can be taken back out.
+    let mut java_edit_calls: Vec<(String, JavaEdit)> = Vec::new();
     for line in transcript_text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -1919,6 +1942,7 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                 turn.degraded_consumed += degraded_stamps_in(&v);
                 // A failed call is marked on its line; the output itself is never kept.
                 mark_failed_tools(&mut turn.capture, &v);
+                drop_failed_java_edits(&mut turn, &java_edit_calls, &v);
                 // THE HARNESS'S ANSWER TO A LAUNCH (v4.1.3). "Async agent
                 // launched successfully" and "Command running in background
                 // with ID:" are the client's own sentences for a launch it will
@@ -2170,7 +2194,11 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                                     } else {
                                         None
                                     };
-                                    turn.java_edits.push(JavaEdit { path: p.clone(), new_text });
+                                    let edit = JavaEdit { path: p.clone(), new_text };
+                                    if let Some(id) = b.get("id").and_then(|i| i.as_str()) {
+                                        java_edit_calls.push((id.to_string(), edit.clone()));
+                                    }
+                                    turn.java_edits.push(edit);
                                     if !turn.changed_java_files.contains(&p) {
                                         turn.changed_java_files.push(p);
                                     }
@@ -3573,6 +3601,37 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
             }]}
         })
         .to_string()
+    }
+
+    /// z199: an `Edit` of `/p/Held.java` whose own tool result is `result` (an error or a success), then a closing answer.
+    fn z199_window(result_is_error: bool, result_text: &str) -> String {
+        let edit = serde_json::json!({
+            "type": "assistant",
+            "message": {"content": [{
+                "type": "tool_use", "id": "toolu_E", "name": "Edit",
+                "input": {"file_path": "/p/Held.java", "old_string": "a", "new_string": "int held = 1;"}
+            }]}
+        });
+        let result = serde_json::json!({
+            "type": "user",
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "toolu_E", "is_error": result_is_error, "content": result_text
+            }]}
+        });
+        format!("{}\n{}\n{}\n{}\n", human_line("go"), edit, result, assistant_line("done"))
+    }
+
+    /// z199: an edit the guard HELD never reached the file, so the file is not a changed file and the hook must not ask for
+    /// jobs on its members; a control with a successful result keeps the file and the edit.
+    #[test]
+    fn z199_an_edit_the_guard_held_is_not_a_changed_file() {
+        let held = read_turn(&z199_window(true, "USE A JAWATA REFACTOR TOOL — hand-editing a .java file is refused")).expect("parses");
+        assert_eq!(Vec::<String>::new(), held.changed_java_files, "a held edit is not a changed file");
+        assert!(held.java_edits.is_empty(), "a held edit is not a written range: {:?}", held.java_edits);
+
+        let done = read_turn(&z199_window(false, "The file /p/Held.java has been updated successfully.")).expect("parses");
+        assert_eq!(vec!["/p/Held.java".to_string()], done.changed_java_files, "CONTROL: a successful edit is a changed file");
+        assert_eq!(1, done.java_edits.len(), "CONTROL: and one written range");
     }
 
     fn assistant_line(text: &str) -> String {
