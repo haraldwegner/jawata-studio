@@ -138,6 +138,8 @@ asking is the instruction this seat exists to produce.
    CHANGED (D17 S2). The checkpoint gate is the full run, and a diff touching the fixture
    project forces the full run whatever the selection says.
 
+WHEN A RUN FAILS, FIX AND RUN EACH FAILED TEST ALONE UNTIL IT PASSES (28h Stage 28, ruled 2026-11-28: no full suite run to check a fix). The full suite, a package run or a release gate starts again only after every failed test has passed alone, and never to find out whether a fix worked.
+
 11. THE AUDIT-ROUND CAP IS A STOP: THREE ROUNDS, FOUR AT THE OUTSIDE (D17 S3, his ruling of
    2026-08-11). A round whose findings are all wording ends the audit. A checkpoint
    record never carries a fifth round without his word beside it.

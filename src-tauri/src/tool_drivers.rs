@@ -308,6 +308,17 @@ mod tests {
         assert!(lacking.is_empty(), "these roles lack the foreground line: {}", lacking.join(", "));
     }
 
+    /// 28h Stage 28, ruled 2026-11-28: after a red run the failed tests run alone, and the full suite only once all of them passed.
+    #[test]
+    fn the_roles_that_order_test_runs_fix_and_run_failed_tests_alone_before_the_full_suite() {
+        let seats = embedded();
+        for name in ["pm.md", "test-manager.md"] {
+            let text = seats.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).unwrap_or_default();
+            let line = text.lines().find(|l| l.starts_with("WHEN A RUN FAILS, FIX AND RUN EACH FAILED TEST ALONE UNTIL IT PASSES"));
+            assert!(line.is_some_and(|l| l.contains("only after every failed test has passed alone")), "{name} lacks the rule for a failed run");
+        }
+    }
+
     /// 28h z86: every seat answers first and says how it knows; main replies before its first research call, and the pm hires a
     /// measurement out without reading code first.
     #[test]
