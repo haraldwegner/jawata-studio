@@ -345,6 +345,38 @@ fn without_workflow_lines(content: &str) -> String {
     out
 }
 
+/// The frontmatter keys this app writes into a seat file itself (see [`seat_file_content`]): a chosen brain and model,
+/// the opt-in that goes with a brain, the off switch, the replacement size, and the three workflow lines.
+pub const APP_LINE_KEYS: [&str; 8] = [
+    "brain:",
+    "model:",
+    "accepts_uncontained_writes:",
+    "enabled:",
+    "replace_at:",
+    "parent:",
+    "role:",
+    "escalates_to:",
+];
+
+/// The seat file without the frontmatter lines this app writes itself ([`APP_LINE_KEYS`]): what is left is the role
+/// the release ships and the person may have edited. Used to tell a settings-only difference from a real edit.
+pub fn without_app_lines(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut fences = 0;
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            fences += 1;
+        }
+        let in_frontmatter = fences == 1 && trimmed != "---";
+        if in_frontmatter && APP_LINE_KEYS.iter().any(|key| trimmed.starts_with(key)) {
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// SETTING 4, in full — discard the user's customisation of one seat and take this build's.
 ///
 /// Two halves, because the user can have customised two different things: the OVERRIDES here,

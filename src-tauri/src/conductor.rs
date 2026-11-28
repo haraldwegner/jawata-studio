@@ -145,6 +145,68 @@ fn content_hash(body: &str) -> String {
     format!("{h:016x}")
 }
 
+/// The shipped seat text with the settings lines the deployed file carries (the keys in
+/// [`crate::seat_settings::APP_LINE_KEYS`]): each key the shipped file has a line for gets the deployed file's line(s)
+/// of that key at the same place; a key the shipped file has no line for gets them directly after its `name:` line, in
+/// the order they stand in the deployed file; a key the deployed file does not have keeps the shipped file's line.
+fn with_app_lines_of(shipped: &str, deployed: &str) -> String {
+    let key_of = |line: &str| -> Option<&'static str> {
+        let trimmed = line.trim();
+        crate::seat_settings::APP_LINE_KEYS.iter().copied().find(|key| trimmed.starts_with(key))
+    };
+    let mut carried: Vec<(&'static str, String)> = Vec::new();
+    let mut fences = 0;
+    for line in deployed.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            fences += 1;
+        } else if fences == 1 {
+            if let Some(key) = key_of(line) {
+                let mut kept = line.to_string();
+                if !kept.ends_with('\n') {
+                    kept.push('\n');
+                }
+                carried.push((key, kept));
+            }
+        }
+    }
+
+    let mut shipped_keys: Vec<&'static str> = Vec::new();
+    fences = 0;
+    for line in shipped.split_inclusive('\n') {
+        if line.trim() == "---" {
+            fences += 1;
+        } else if fences == 1 {
+            shipped_keys.extend(key_of(line));
+        }
+    }
+
+    let mut out = String::with_capacity(shipped.len() + 64);
+    let mut placed: Vec<&'static str> = Vec::new();
+    let mut named = false;
+    fences = 0;
+    for line in shipped.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            fences += 1;
+        }
+        let in_frontmatter = fences == 1 && trimmed != "---";
+        if let Some(key) = key_of(line).filter(|key| in_frontmatter && carried.iter().any(|(k, _)| k == key)) {
+            if !placed.contains(&key) {
+                placed.push(key);
+                carried.iter().filter(|(k, _)| *k == key).for_each(|(_, kept)| out.push_str(kept));
+            }
+            continue;
+        }
+        out.push_str(line);
+        if in_frontmatter && !named && trimmed.starts_with("name:") {
+            named = true;
+            carried.iter().filter(|(k, _)| !shipped_keys.contains(k)).for_each(|(_, kept)| out.push_str(kept));
+        }
+    }
+    out
+}
+
 /// Materialize the embedded seats into `seats_dir` — and keep UNEDITED copies
 /// CURRENT.
 ///
@@ -157,8 +219,13 @@ fn content_hash(body: &str) -> String {
 ///
 /// The refined contract, per file:
 /// - absent                          → seed it, record its hash;
-/// - hash matches the manifest       → an unedited seed: refresh it whenever
-///   this build's content differs, and re-record;
+/// - hash matches the manifest       → an unedited seed, exactly as the app wrote
+///   it: refresh it whenever this build's content differs (the settings sidecar
+///   is the word on its settings lines), and re-record;
+/// - hash differs, but only by the settings lines the app itself writes (z196;
+///   `<file>.text` in the manifest holds the hash of the seed without them) → an
+///   unedited seed too: refresh it whenever this build's content differs, KEEPING
+///   those settings lines (they are the person's), and record the seed, not the file;
 /// - hash differs from the manifest  → the user edited it: PRESERVE it, and
 ///   report the shadowing loudly when this build ships different content;
 /// - no manifest entry (pre-manifest install): identical to this build →
@@ -189,24 +256,56 @@ pub fn materialize_seats(seats_dir: &Path) -> Result<SeatMaterialization, String
         let limit = settings.limit(file.trim_end_matches(".md"));
         let derived = crate::seat_settings::seat_file_content(shipped, choice, enabled, placement, limit);
         let body: &str = &derived;
-        let write_current = |report_bucket: &mut Vec<String>,
+        // Two hashes are recorded for what this app writes: the whole file, and the file without the settings lines
+        // the app itself puts in it, so a difference made of those lines alone can be told from an edit of the role.
+        let text_key = format!("{file}.text");
+        let record = |content: &str, manifest: &mut std::collections::BTreeMap<String, String>| {
+            manifest.insert(file.to_string(), content_hash(content));
+            manifest.insert(text_key.clone(), content_hash(&crate::seat_settings::without_app_lines(content)));
+        };
+        let write_current = |content: &str,
+                             report_bucket: &mut Vec<String>,
                              manifest: &mut std::collections::BTreeMap<String, String>|
          -> Result<(), String> {
-            fs::write(&path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-            manifest.insert(file.to_string(), content_hash(body));
+            fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            record(content, manifest);
             report_bucket.push(file.to_string());
             Ok(())
         };
 
         let Ok(existing) = fs::read_to_string(&path) else {
-            write_current(&mut report.seeded, &mut manifest)?;
+            write_current(body, &mut report.seeded, &mut manifest)?;
             continue;
         };
-        match manifest.get(file) {
-            Some(seeded_hash) if *seeded_hash == content_hash(&existing) => {
-                // Unedited seed — keep it current.
-                if existing != body {
-                    write_current(&mut report.refreshed, &mut manifest)?;
+        let recorded = manifest.get(file).cloned();
+        let is_unedited_seed = recorded.as_ref().is_some_and(|recorded_hash| {
+            let without_app_lines = content_hash(&crate::seat_settings::without_app_lines(&existing));
+            *recorded_hash == content_hash(&existing)
+                || match manifest.get(&text_key) {
+                    Some(text_hash) => *text_hash == without_app_lines,
+                    None => without_app_lines == *recorded_hash,
+                }
+        });
+        match recorded {
+            Some(recorded_hash) if is_unedited_seed => {
+                if recorded_hash == content_hash(&existing) {
+                    // Exactly what the app wrote: it holds no line of the person's to carry, and the settings
+                    // sidecar is the word on its settings lines (a cleared brain must leave the file).
+                    if existing != body {
+                        write_current(body, &mut report.refreshed, &mut manifest)?;
+                    }
+                } else {
+                    // Differs from the recorded seed by settings lines alone: follow the release and keep them.
+                    // What is recorded is the seed (`body`), not the file, so the next run finds the file differing
+                    // from the record again, the text hash still matching, and nothing to write: the kept lines
+                    // are never taken for the app's own and wiped by the branch above.
+                    let carried = with_app_lines_of(shipped, &existing);
+                    let target = crate::seat_settings::seat_file_content(&carried, choice, enabled, placement, limit);
+                    if existing != target {
+                        fs::write(&path, &target).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                        record(body, &mut manifest);
+                        report.refreshed.push(file.to_string());
+                    }
                 }
             }
             Some(_) => {
@@ -227,14 +326,14 @@ pub fn materialize_seats(seats_dir: &Path) -> Result<SeatMaterialization, String
             None => {
                 if existing == body {
                     // Pre-manifest but identical: adopt.
-                    manifest.insert(file.to_string(), content_hash(body));
+                    record(body, &mut manifest);
                 } else {
                     // Pre-manifest and different: provenance unknowable.
                     // Back up, refresh, say so.
                     let backup = seats_dir.join(format!("{file}.pre-refresh"));
                     fs::copy(&path, &backup)
                         .map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
-                    write_current(&mut report.migrated, &mut manifest)?;
+                    write_current(body, &mut report.migrated, &mut manifest)?;
                 }
             }
         }
@@ -246,6 +345,7 @@ pub fn materialize_seats(seats_dir: &Path) -> Result<SeatMaterialization, String
         if unedited {
             fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
             manifest.remove(file);
+            manifest.remove(&format!("{file}.text"));
         }
     }
     let rendered = serde_json::to_string_pretty(&manifest)
@@ -2519,6 +2619,188 @@ mod tests {
         let refreshed = fs::read_to_string(&stale).unwrap();
         let embedded = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "architect.md").unwrap().1;
         assert_eq!(refreshed, embedded, "the file now carries this build's content");
+    }
+
+    /// The embedded `chief-engineer.md`, and the same text with its whole `tools:` line replaced by an older, shorter
+    /// list: what an older release deployed. The controls say the embedded text is the one the tests assume.
+    fn chief_engineer_embedded_and_older() -> (String, String) {
+        let embedded = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "chief-engineer.md").unwrap().1;
+        let tools_line = embedded.lines().find(|l| l.starts_with("tools:")).expect("a tools line");
+        let listed: Vec<&str> = tools_line.split(['[', ']', ',']).map(str::trim).collect();
+        assert!(listed.contains(&"hire"), "control: the embedded tools line lists hire: {tools_line}");
+        assert!(
+            !embedded.lines().any(|l| l.trim().starts_with("replace_at:")),
+            "control: the embedded chief engineer has a replace_at line"
+        );
+        let mut replaced = false;
+        let older: String = embedded
+            .split_inclusive('\n')
+            .map(|line| {
+                if !replaced && line.starts_with("tools:") {
+                    replaced = true;
+                    "tools: [files, lookup]\n"
+                } else {
+                    line
+                }
+            })
+            .collect();
+        (embedded.to_string(), older)
+    }
+
+    /// `text` with `line` as its own line directly after its `name:` line.
+    fn after_the_name_line(text: &str, line: &str) -> String {
+        let mut out = String::new();
+        let mut done = false;
+        for l in text.split_inclusive('\n') {
+            out.push_str(l);
+            if !done && l.starts_with("name:") {
+                out.push_str(line);
+                out.push('\n');
+                done = true;
+            }
+        }
+        assert!(done, "the text has a name line");
+        out
+    }
+
+    /// Writes into the seed manifest what a run of a build would have recorded: `file` holds `recorded`'s hash and, when
+    /// given, `file.text` holds `text_recorded`'s hash.
+    fn record_in_manifest(seats_dir: &Path, file: &str, recorded: &str, text_recorded: Option<&str>) {
+        let manifest_path = seats_dir.join(".seeded.json");
+        let mut manifest: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest.insert(file.into(), content_hash(recorded));
+        manifest.remove(&format!("{file}.text"));
+        if let Some(text) = text_recorded {
+            manifest.insert(format!("{file}.text"), content_hash(text));
+        }
+        fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+    }
+
+    /// z196: a seat file whose only difference from the seed this app recorded is the settings lines the app itself
+    /// writes was taken for the person's edit and frozen, so a chief engineer hired from it kept an older tool list and
+    /// was refused `hire`. It follows the release now, and keeps the setting.
+    #[test]
+    fn materialize_follows_the_release_for_a_settings_only_difference_and_keeps_the_settings() {
+        let seats_dir = unique_tempdir("materialize-settings-only").child("seats");
+        materialize_seats(&seats_dir).unwrap();
+        let (embedded, older) = chief_engineer_embedded_and_older();
+        let deployed = seats_dir.join("chief-engineer.md");
+        fs::write(&deployed, &older).unwrap();
+        record_in_manifest(
+            &seats_dir,
+            "chief-engineer.md",
+            &older,
+            Some(&crate::seat_settings::without_app_lines(&older)),
+        );
+        let with_setting = after_the_name_line(&older, "replace_at: 512k");
+        fs::write(&deployed, &with_setting).unwrap();
+
+        let second = materialize_seats(&seats_dir).unwrap();
+        assert!(second.refreshed.contains(&"chief-engineer.md".to_string()), "must follow the release: {second:?}");
+        assert!(!second.shadowed.contains(&"chief-engineer.md".to_string()), "a setting is not an edit: {second:?}");
+        let after = fs::read_to_string(&deployed).unwrap();
+        assert_eq!(
+            after.lines().find(|l| l.starts_with("tools:")),
+            embedded.lines().find(|l| l.starts_with("tools:")),
+            "the tools line is the embedded one"
+        );
+        assert_eq!(after.lines().filter(|l| l.trim() == "replace_at: 512k").count(), 1, "the setting is kept once");
+
+        let third = materialize_seats(&seats_dir).unwrap();
+        let name = "chief-engineer.md".to_string();
+        assert!(
+            !third.refreshed.contains(&name)
+                && !third.shadowed.contains(&name)
+                && !third.seeded.contains(&name)
+                && !third.migrated.contains(&name),
+            "a converged run reports nothing for the seat: {third:?}"
+        );
+        assert_eq!(fs::read_to_string(&deployed).unwrap(), after, "and leaves the file as it was");
+    }
+
+    /// The other half of z196: the settings lines are the app's, the role text is the person's. A real edit of the role
+    /// text stays frozen and is reported as shadowed, whatever else differs.
+    #[test]
+    fn materialize_keeps_an_edited_role_text_frozen_and_reports_it_shadowed() {
+        let seats_dir = unique_tempdir("materialize-edited-role").child("seats");
+        materialize_seats(&seats_dir).unwrap();
+        let (_, older) = chief_engineer_embedded_and_older();
+        let deployed = seats_dir.join("chief-engineer.md");
+        record_in_manifest(
+            &seats_dir,
+            "chief-engineer.md",
+            &older,
+            Some(&crate::seat_settings::without_app_lines(&older)),
+        );
+        let edited_body = older.replacen("You are the chief engineer seat.", "You are the chief engineer seat, as the person wrote it.", 1);
+        assert_ne!(edited_body, older, "control: the role text was edited");
+        let written = after_the_name_line(&edited_body, "replace_at: 512k");
+        fs::write(&deployed, &written).unwrap();
+
+        let second = materialize_seats(&seats_dir).unwrap();
+        let name = "chief-engineer.md".to_string();
+        assert!(second.shadowed.contains(&name), "an edited role text is reported as shadowed: {second:?}");
+        assert!(!second.refreshed.contains(&name), "an edited role text is not refreshed: {second:?}");
+        let after = fs::read_to_string(&deployed).unwrap();
+        assert_eq!(after, written, "the person's file is left as they wrote it");
+        assert_eq!(
+            after.lines().find(|l| l.starts_with("tools:")),
+            Some("tools: [files, lookup]"),
+            "the tools line is still the older one"
+        );
+    }
+
+    /// A manifest an earlier run of this fix wrote has no `.text` key; the recorded hash there was taken of the file as
+    /// the app wrote it, which carries no settings lines of the person's. The text without the app's lines then stands in.
+    #[test]
+    fn materialize_recognises_a_settings_only_difference_in_a_manifest_without_text_records() {
+        let seats_dir = unique_tempdir("materialize-no-text-record").child("seats");
+        materialize_seats(&seats_dir).unwrap();
+        let (embedded, older) = chief_engineer_embedded_and_older();
+        let deployed = seats_dir.join("chief-engineer.md");
+        record_in_manifest(&seats_dir, "chief-engineer.md", &crate::seat_settings::without_app_lines(&older), None);
+        let with_setting = after_the_name_line(&older, "replace_at: 512k");
+        fs::write(&deployed, &with_setting).unwrap();
+
+        let second = materialize_seats(&seats_dir).unwrap();
+        let name = "chief-engineer.md".to_string();
+        assert!(second.refreshed.contains(&name), "must follow the release: {second:?}");
+        assert!(!second.shadowed.contains(&name), "a setting is not an edit: {second:?}");
+        let after = fs::read_to_string(&deployed).unwrap();
+        assert_eq!(
+            after.lines().find(|l| l.starts_with("tools:")),
+            embedded.lines().find(|l| l.starts_with("tools:")),
+            "the tools line is the embedded one"
+        );
+        assert_eq!(after.lines().filter(|l| l.trim() == "replace_at: 512k").count(), 1, "the setting is kept once");
+    }
+
+    /// z196, found by the fix for it: a file exactly as the app wrote it has no line of the person's to carry over, so
+    /// clearing a brain (as `seat_configs` does when a saved configuration has none for a role) must take the `brain:`
+    /// line out of the file again, as it did before settings lines were carried over.
+    #[test]
+    fn materialize_removes_a_cleared_brains_line_from_a_seat_the_app_wrote() {
+        let seats_dir = unique_tempdir("materialize-cleared-brain").child("seats");
+        materialize_seats(&seats_dir).unwrap();
+        let embedded = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "architect.md").unwrap().1;
+        assert!(!embedded.lines().any(|l| l.starts_with("brain:")), "control: the embedded architect has a brain line");
+        let deployed = seats_dir.join("architect.md");
+
+        let mut settings = crate::seat_settings::SeatSettings::load(&seats_dir).unwrap();
+        settings.set_brain("architect", "claude-code".into(), None);
+        settings.save(&seats_dir).unwrap();
+        materialize_seats(&seats_dir).unwrap();
+        let chosen = fs::read_to_string(&deployed).unwrap();
+        assert!(chosen.lines().any(|l| l.starts_with("brain:")), "control: the chosen brain is in the file");
+
+        settings.clear_brain("architect");
+        settings.save(&seats_dir).unwrap();
+        let report = materialize_seats(&seats_dir).unwrap();
+        let cleared = fs::read_to_string(&deployed).unwrap();
+        assert!(!cleared.lines().any(|l| l.starts_with("brain:")), "a cleared brain left its line in the file");
+        assert_eq!(cleared, embedded, "no other choice is set, so the file is the embedded text");
+        assert!(!report.shadowed.contains(&"architect.md".to_string()), "the app's own file is not an edit: {report:?}");
     }
 
     /// The install this defect was found on: seats seeded by a pre-manifest
