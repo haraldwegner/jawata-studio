@@ -1140,6 +1140,55 @@ mod tests {
         }
     }
 
+    /// 28h-bugfixes D4a (row 28hb-32). His words, 2026-11-29: *"The raw should not been
+    /// deleted! … It contains the buglist"*. The sprint rule told the editor to delete the raw
+    /// at sign-off in five places; a plan written from it then has nothing left to compare
+    /// against. Every sentence of the deployed /sprint command, and of the two seats that
+    /// live inside it, that speaks of deleting a raw, a spec or a plan must say it is NOT done;
+    /// and the command must state the rule.
+    #[test]
+    fn the_sprint_rule_never_tells_anyone_to_delete_a_raw_a_spec_or_a_plan() {
+        let rendered = utility_render("sprint", "the pipeline", "");
+        let seat = |file: &str| {
+            EMBEDDED_SEATS
+                .iter()
+                .find(|(name, _)| *name == file)
+                .map(|(_, body)| *body)
+                .unwrap_or_else(|| panic!("the {file} seat is embedded"))
+        };
+        let texts = [
+            ("/sprint as deployed", rendered.as_str()),
+            ("spec-editor seat", seat("spec-editor.md")),
+            ("spec-auditor seat", seat("spec-auditor.md")),
+        ];
+        let documents = ["raw", "spec", "plan", "sign-off", "clean"];
+        let negations = ["never", "not", "nothing", "no"];
+        for (what, text) in texts {
+            let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for sentence in folded.split(|c| c == '.' || c == ';' || c == '|') {
+                let lower = sentence.to_lowercase();
+                if !lower.contains("delet") {
+                    continue;
+                }
+                let words: Vec<&str> = lower
+                    .split(|c: char| !c.is_alphanumeric() && c != '-')
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                let names_a_document = documents.iter().any(|d| words.iter().any(|w| w.contains(d)));
+                let is_negated = negations.iter().any(|n| words.contains(n));
+                assert!(
+                    !names_a_document || is_negated,
+                    "the {what} tells someone to delete a sprint document: {sentence:?}"
+                );
+            }
+        }
+        let fold = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            fold(&rendered).contains("raws, specs and plans are never deleted"),
+            "the deployed /sprint command does not state that raws, specs and plans are kept"
+        );
+    }
+
     fn unique_tempdir(label: &str) -> TestDir {
         TestDir::new(&format!("jawata-conductor-test-{label}"))
     }
@@ -1499,13 +1548,13 @@ mod tests {
              capture and the disposition cannot be checked"
         );
         // D54 (k), as 28h Stage 27 (z9) amended it: one folder per sprint in the workspace's planning folder, the plan in it, never in a
-        // code repository or under ~/.claude/plans, and the raw committed before it is deleted.
+        // code repository or under ~/.claude/plans, and the raw committed and kept (28h-bugfixes D4a: never deleted).
         for clause in [
             "One folder per sprint",
             "`<planning folder>/<sprint>/`",
             "never a code repository",
             "never under `~/.claude/plans/`",
-            "The raw is COMMITTED before\nit is deleted at sign-off",
+            "The raw is COMMITTED and\nkept, never deleted",
         ] {
             assert!(sprint.contains(clause), "the /sprint skill lost the folder rule clause {clause:?}");
         }

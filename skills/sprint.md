@@ -11,8 +11,10 @@ while dropping the doc's goal).
   drafts, even implementation details. Nothing is filtered out and nothing is descoped:
   *in the raw we just talk* — difficulty is not allowed to touch it. When `/sprint` runs,
   the existing working doc **is renamed with the `-raw` suffix** and becomes the
-  audit baseline. **On the user's sign-off of the clean spec, the raw is
-  DELETED** — the clean supersedes it.
+  audit baseline. **The raw is KEPT for the whole sprint: raws, specs and plans are never
+  deleted** (Harald, 2026-11-29: *"The raw should not been deleted! … It contains the
+  buglist"*). After sign-off the clean is the canonical spec, and the raw stays beside it
+  as the record of what was asked.
   **Immutability is ONE-DIRECTIONAL, and a requirement arriving mid-run goes HERE**
   (Harald, 2026-08-11). The editor may never remove, reword or soften a raw item — that
   is the property the whole audit rests on. The USER may always add: a requirement that
@@ -22,7 +24,7 @@ while dropping the doc's goal).
   found this: a requirement from discussion went directly into the clean, so the auditor
   had no row to compare it against and could only check it for internal soundness —
   which is exactly what a well-built wrong thing has. Appending costs nothing (the raw is
-  deleted at sign-off anyway) and it keeps every deliverable inside the one check that
+  the record anyway) and it keeps every deliverable inside the one check that
   matters.
 - **CLEAN** (the canonical `<name>.md`) — the sprint spec the EDITOR derives from the
   raw. **Reader: the USER.** Plain language throughout. MAY contain high-level design:
@@ -42,8 +44,8 @@ reports, and the evidence. The folder is named by the sprint, not by a product: 
 touches several products, and its spec lists them. The planning folder is the workspace's own
 private repository for plans (for the jawata workspace, `jawata-plans`): never a code repository,
 because a code repository may be public, and never under `~/.claude/plans/`, which a reader of
-the repository cannot open and which a brain other than Claude does not read. The raw is COMMITTED before
-it is deleted at sign-off, so what the sprint started from stays in the history. A sprint that
+the repository cannot open and which a brain other than Claude does not read. The raw is COMMITTED and
+kept, never deleted, so what the sprint started from stays readable beside the spec. A sprint that
 already exists in an older layout is moved by whoever owns that sprint, with every reference to
 its files updated; it is not moved while another branch is editing it.
 
@@ -124,7 +126,7 @@ its files updated; it is not moved while another branch is editing it.
   skipping a check it could have run in a minute. Only the fourth class — scope narrowed
   against the raw — genuinely needs a second pair of eyes.
 - **The user signs off LAST (GATE 1)**, ratifying a gate that already did the forensics
-  against their own words. On sign-off: the raw is deleted.
+  against their own words. On sign-off the raw is kept beside the spec, never deleted.
 - **The audit trail records verdicts AFTER they are given — never pre-written** (writing
   "signed off" before the verdict exists is pre-claiming; caught live 2026-07-10).
 
@@ -522,7 +524,7 @@ to narrative. Clean elements mapping to no raw item = scope creep, flag.
    auditor reading a moving file reports on a version that no longer exists.
    Everything else continues.
 4. **GATE 1 — user sign-off.** STOP and wait.
-5. On sign-off: **delete the raw**; the clean is canonical.
+5. On sign-off: the clean is canonical; **the raw is kept, never deleted**.
 
 ## The design-mode step (mandatory, between GATE 1 and Phase B)
 
@@ -1080,7 +1082,7 @@ Interim, user-level harness of Sprint 29 G5 — GOJA + ORB shared; productized w
 in Sprints 25 + 29. Redesigns: 2026-07-09 (raw≠clean, auditor gates against raw,
 refuse-loop, raw-anchored matrix, user-last) after the rebrand scope-drop; 2026-07-10
 (reader split · risks-in-spec-only · disposition check · two-docs-only with -raw suffix
-and delete-on-sign-off · mechanics to editor notes · bare section names, no condescension
+and delete-on-sign-off (reversed 2026-11-29: raws, specs and plans are never deleted) · mechanics to editor notes · bare section names, no condescension
 · plan management summary with critical path · no pre-written verdicts) after Harald's
 process review; 2026-07-22 (end-of-sprint architect run over the COMPLETE deliverable
 set naming the production code that CALLS each capability · end-to-end through the
