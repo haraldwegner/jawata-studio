@@ -105,6 +105,7 @@ Rules (each one is binding):
    Then hire a successor of the same seat for what is left, with a brief naming what is done, what is left, what was changed and what failed, and name the
    earlier hire in `fixes`. The work stays open until its checks pass. If you cannot go on yourself, say so to whoever you report to at once,
    with those four things.
+   EVERY HIRE NAMES ITS TASK (28h-bugfixes D4). Give `hire` a `task` of a few plain words saying what this hire is to do, such as `task="implementing compaction size"`: the person reads it on the hire's card as "Working on:", and a hire without it is refused. A later hire of the same role that continues its earlier session is the same agent with a new task: give it its new task the same way.
 
    A HIRE'S RESULT IS KEPT FILE BY FILE (28h Stage 28 (h)). Judge what came back against its checks and keep what passes. Throw away
    only the broken files, with `git(action="discard", folder=<the repository>, planId=<that hire's plan id>, files=[<each broken file>])`: it
