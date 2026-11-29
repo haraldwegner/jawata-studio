@@ -11,7 +11,6 @@ mod client_dialect;
 mod commands;
 mod config;
 mod field_view;
-mod gateway;
 mod intellij;
 mod jsonc_edit;
 mod lombok;

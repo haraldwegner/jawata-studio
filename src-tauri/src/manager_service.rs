@@ -7,7 +7,6 @@ use crate::{
         display_path, AddProjectInput, BootstrapStatus, ConfigStore, DeployTargetFlags,
         ManagerSettings, McpMergeMode, ProjectRecord, RuntimeSource, SourceRoots, UpdateSettingsInput,
     },
-    gateway,
     release_manager::{ManagedRuntimeRecord, ReleaseManager, ReleaseStatus},
     runtime_manager::{
         RuntimeLaunchRequest, RuntimeManager, RuntimePhase, RuntimeReference, RuntimeStatusRecord,
@@ -429,9 +428,6 @@ pub struct ManagerService {
     /// HTTP round-trips against a JVM — `field_status` is polled by an open
     /// view, and a view that probed on every poll would be a load generator.
     canary: Arc<RwLock<Vec<crate::field_view::CanaryResult>>>,
-    /// Sprint 16b/B: shared routing table the single-service gateway reads.
-    /// Empty until the first deploy populates it.
-    routing_table: Arc<RwLock<gateway::RoutingTable>>,
     /// Sprint 28 (v3.6.2): true while a release check/install is in flight.
     ///
     /// The download is 112 MB. Without this, every operation that refreshed release
@@ -475,20 +471,6 @@ impl ManagerService {
         release_manager: ReleaseManager,
         runtime_manager: RuntimeManager,
     ) -> Self {
-        let routing_table = Arc::new(RwLock::new(gateway::RoutingTable::default()));
-
-        // Sprint 16b/B: start the single-service gateway when enabled. Default
-        // OFF, so this is a no-op for the existing per-workspace deploy model.
-        let settings = config_store.get_settings();
-        if settings.gateway_enabled {
-            let token = ensure_gateway_token(&config_store, &settings);
-            match gateway::spawn(settings.gateway_port, token, Arc::clone(&routing_table)) {
-                Ok(handle) => {
-                    eprintln!("[jawata-studio] gateway listening on 127.0.0.1:{}", handle.port)
-                }
-                Err(error) => eprintln!("[jawata-studio] gateway failed to start: {error}"),
-            }
-        }
 
         // 2026-09-13: every resident that comes up reloads its store from its story folder.
         // Only a deploy used to, so an engine update restarted every resident onto a new
@@ -519,7 +501,6 @@ impl ManagerService {
             config_store,
             release_manager,
             runtime_manager,
-            routing_table,
             canary: Arc::new(RwLock::new(Vec::new())),
             release_sync_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_release_sync: Arc::new(Mutex::new(None)),
@@ -1373,34 +1354,13 @@ impl ManagerService {
         let projects = self.config_store.list_projects();
         let (servers, mut resolve_errors) = self.build_deploy_servers(&settings, &projects);
 
-        // Sprint 16b/B: with the gateway on, refresh its routing table and write
-        // ONE `jawata` entry to clients instead of N per-workspace entries. Off by
-        // default → `client_servers` is just `servers` (unchanged behaviour).
-        let client_servers: Vec<ManagedDeployServer> = if settings.gateway_enabled {
-            *self
-                .routing_table
-                .write()
-                .expect("routing table lock poisoned") = build_routing_table(&servers);
-            let disabled = !settings.autostart_on_boot
-                && matches!(
-                    settings.mcp_disabled_writer_mode,
-                    crate::config::WriterMode::Disable
-                );
-            let token = ensure_gateway_token(&self.config_store, &settings);
-            vec![gateway_entry(settings.gateway_port, &token, disabled)]
-        } else if settings.one_server {
-            // 28h D58 (a): one entry, which each session starts itself. If the program cannot be laid down, the workspace entries
-            // stay and the deploy says why: an entry naming no program would leave the agents with no jawata at all.
-            match install_forwarder(&self.config_store.paths().state_dir) {
-                Ok(program) => vec![forwarder_entry(&program, &self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE), &servers)],
-                Err(error) => {
-                    resolve_errors.push(format!("the one jawata server was not deployed: {error}"));
-                    servers.clone()
-                }
-            }
-        } else {
-            servers.clone()
-        };
+        // 28h-bugfixes D2: ONE jawata entry, the only path (his words: "Make one server the only path. Remove the setting and the
+        // old gateway."). Each session starts the forwarder itself; it routes every call to the workspace's engine. A program that
+        // cannot be laid down fails the deploy: no other shape is written, so no agent is left on an old one.
+        let program = install_forwarder(&self.config_store.paths().state_dir)
+            .map_err(|error| format!("the jawata server program could not be laid down, so nothing was deployed: {error}"))?;
+        let client_servers: Vec<ManagedDeployServer> =
+            vec![forwarder_entry(&program, &self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE), &servers)];
 
         let clients = self.deploy_targets_for_settings(&settings);
         let requested_targets = normalize_requested_deploy_targets(input.target_clients.as_ref())?;
@@ -1497,6 +1457,22 @@ impl ManagerService {
         // Sprint 16 (bugs.md #14b): resolve failures ride on every written
         // client result + the summary line — partial deploys are visible.
         merge_resolve_errors(&mut results, &resolve_errors);
+
+        // 28h-bugfixes D2: after the switch to the one server, nothing a deploy wrote may still name an old per-workspace server. The
+        // managed parts never do; a line the person wrote may, and only the person can change it, so the deploy names the file and the
+        // old name beside the result of that client instead of leaving the agent to fail on a tool that no longer exists.
+        let old_names: Vec<String> = servers.iter().map(|server| server.id.clone()).collect();
+        for result in results.iter_mut() {
+            let files = [Some(result.target_path.clone()), derive_rule_path(&result.client, &result.target_path), derive_global_rule_path(&result.client)];
+            for file in files.into_iter().flatten() {
+                let Ok(text) = std::fs::read_to_string(&file) else { continue };
+                for old in old_names.iter().filter(|old| text.contains(old.as_str())) {
+                    result.validation_errors.push(format!(
+                        "{file} still names the old jawata server '{old}': jawata's tools are now named mcp__jawata__<tool>, so change that line"
+                    ));
+                }
+            }
+        }
 
         // Sprint 28h S15 (D5): the three places where an ACP client is told how to start jawata
         // as its agent. They are not MCP clients of the roster (no settings flag, no seat files),
@@ -3057,17 +3033,8 @@ impl ManagerService {
 
         // D54 (f): the names the studio gives its servers in the person's agents, one per workspace, so an agent program that loads the
         // person's own servers can be told to leave them off (Copilot's CLI cannot carry three of them and answer).
-        let mut deployed_servers: Vec<String> = self
-            .config_store
-            .list_projects()
-            .iter()
-            .map(|p| mcp_server_id_for_workspace(&p.workspace_name))
-            .collect();
-        if settings.one_server {
-            deployed_servers.push("jawata".to_string());
-        }
-        deployed_servers.sort();
-        deployed_servers.dedup();
+        // 28h-bugfixes D2: the studio gives agents one server, `jawata`.
+        let deployed_servers: Vec<String> = vec!["jawata".to_string()];
 
         // studio#28: resolved here, once, so both runtime-source arms below get
         // the same answer and neither can construct a reference without one.
@@ -6881,9 +6848,7 @@ const FORWARDER_PROGRAM: &str = if cfg!(windows) { "jawata-forwarder.exe" } else
 /// Copies the one server's program, which ships beside the hook program, to a fixed place the agents' configs name. Unlinked first: a
 /// running session may be executing it.
 fn install_forwarder(state_dir: &Path) -> Result<PathBuf, String> {
-    let hook = hook_binary_source().ok_or_else(|| "the programs this studio ships were not found".to_string())?;
-    let name = hook.file_name().and_then(|n| n.to_str()).unwrap_or_default().replace("jawata-hook", "jawata-forwarder");
-    let source = hook.with_file_name(name);
+    let source = forwarder_source()?;
     let target = state_dir.join("bin").join(FORWARDER_PROGRAM);
     let copy = || -> std::io::Result<()> {
         std::fs::create_dir_all(state_dir.join("bin"))?;
@@ -6936,55 +6901,6 @@ fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
     }
     options.open(&next)?.write_all(content.as_bytes())?;
     std::fs::rename(&next, path)
-}
-
-/// Sprint 16b/B: ensure the gateway has a persisted Bearer token, generating and
-/// saving one on first use.
-fn ensure_gateway_token(config_store: &ConfigStore, settings: &ManagerSettings) -> String {
-    if let Some(token) = settings.gateway_token.clone() {
-        return token;
-    }
-    let token = crate::resident::generate_token();
-    let mut updated = settings.clone();
-    updated.gateway_token = Some(token.clone());
-    let _ = config_store.write_settings(updated);
-    token
-}
-
-/// Sprint 16b/B: convert the per-workspace deploy set into the gateway's routing
-/// table — one route per resident, carrying its project roots for path routing.
-fn build_routing_table(servers: &[ManagedDeployServer]) -> gateway::RoutingTable {
-    gateway::RoutingTable::new(
-        servers
-            .iter()
-            .map(|server| gateway::GatewayRoute {
-                workspace_name: server.workspace_name.clone(),
-                url: server.url.clone(),
-                token: server.token.clone(),
-                project_paths: server.project_paths.clone(),
-            })
-            .collect(),
-    )
-}
-
-/// Sprint 16b/B: the single client-facing `jawata` entry that points at the gateway.
-fn gateway_entry(port: u16, token: &str, disabled: bool) -> ManagedDeployServer {
-    ManagedDeployServer {
-        launch: None,
-        routes_file: String::new(),
-        id: "jawata".to_string(),
-        workspace_name: "gateway".to_string(),
-        project_names: Vec::new(),
-        project_paths: Vec::new(),
-        url: format!("http://127.0.0.1:{port}/mcp"),
-        token: token.to_string(),
-        // The gateway fronts every workspace, so there is no single field
-        // directory to name — and naming one would point the hook at another
-        // workspace's recording. Empty means the deploy writes no field_dir,
-        // which the hook reads as "no nudge here" (never a guessed path).
-        field_dir: String::new(),
-        disabled,
-    }
 }
 
 fn write_managed_rule_block(
@@ -9078,7 +8994,7 @@ fn auto_seed_targets(enabled: bool, servers: &[ManagedDeployServer]) -> Vec<(Str
 }
 
 /// Sprint 21a (item D): one-shot JSON-RPC `tools/call` against a resident `/mcp` —
-/// the small sibling of `gateway::forward` (reqwest blocking POST with Bearer). Used by
+/// a reqwest blocking POST with Bearer. Used by
 /// auto-seed and by the Knowledge view's maintenance actions (item F).
 fn call_resident_tool(
     url: &str,
@@ -9545,6 +9461,22 @@ fn hook_source_candidates(exe_dir: &Path) -> Vec<PathBuf> {
 thread_local! {
     /// A test's stand-in for the shipped hook binary; unset, the search below runs.
     static TEST_HOOK_SOURCE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// A test's stand-in for the shipped forwarder, which `service_over` lays down; a hook stand-in, when set, wins, so a test that
+    /// ships both programs side by side reads the one beside its hook.
+    static TEST_FORWARDER_SOURCE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The forwarder program this studio ships, beside its hook program.
+fn forwarder_source() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if TEST_HOOK_SOURCE.with(|s| s.borrow().is_none()) {
+        if let Some(stand_in) = TEST_FORWARDER_SOURCE.with(|s| s.borrow().clone()) {
+            return Ok(stand_in);
+        }
+    }
+    let hook = hook_binary_source().ok_or_else(|| "the programs this studio ships were not found".to_string())?;
+    let name = hook.file_name().and_then(|n| n.to_str()).unwrap_or_default().replace("jawata-hook", "jawata-forwarder");
+    Ok(hook.with_file_name(name))
 }
 
 fn hook_binary_source() -> Option<PathBuf> {
@@ -14370,9 +14302,7 @@ judge was never told to give"
     ///
     /// The three pieces are cheap and touch nothing outside `dir`:
     /// `ReleaseManager::new` builds two HTTP clients and makes no request,
-    /// `RuntimeManager::new` reads one optional state file, and the gateway
-    /// spawn inside `ManagerService::new` is behind `gateway_enabled`, which a
-    /// default settings file leaves off.
+    /// and `RuntimeManager::new` reads one optional state file.
     pub(super) fn service_over(dir: &Path) -> ManagerService {
         let store = crate::config::ConfigStore::over(dir);
         let paths = store.paths();
@@ -14385,7 +14315,27 @@ judge was never told to give"
         service.client_roots = Some((dir.join("home"), dir.join("home").join("cfg")));
         // Stage 21 (c): the VS Code part finds no `code`, no folder and no network unless a test says otherwise.
         service.editor_env = Some(crate::vscode_deploy::EditorEnv::sandbox());
+        // 28h-bugfixes D2: a deploy writes only the one server, whose program must be there; a stand-in, inside the sandbox.
+        let stand_in = dir.join("shipped").join("jawata-forwarder");
+        fs::create_dir_all(stand_in.parent().unwrap()).unwrap();
+        fs::write(&stand_in, b"a forwarder").unwrap();
+        TEST_FORWARDER_SOURCE.with(|s| *s.borrow_mut() = Some(stand_in));
         service
+    }
+
+    /// 28h-bugfixes D2: with no program for the one server, nothing is deployed and the run says why; no other shape is written.
+    #[test]
+    fn a_deploy_without_the_one_servers_program_deploys_nothing_and_says_why() {
+        let dir = unique_tempdir("one-server-missing");
+        let service = service_over(&dir);
+        TEST_FORWARDER_SOURCE.with(|s| *s.borrow_mut() = Some(dir.join("no-such-program")));
+        let mut settings = service.config_store.get_settings();
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        let refused = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        let error = refused.expect_err("a deploy without the program went on");
+        assert!(error.contains("nothing was deployed"), "{error}");
+        assert!(!dir.join("client-claude.json").exists(), "and no client file was written");
     }
 
     /// 28h z181: the saved configurations are the studio's own, so a silent engine does not make the page say there are none.
@@ -14525,10 +14475,10 @@ judge was never told to give"
         assert!(routed().is_empty(), "{:?}", routed());
     }
 
-    /// 28h D58 (a): with the one server switched on, a deploy writes it as the only jawata entry, while the hooks keep an engine's own
-    /// address; switched off again, the workspace entries come back.
+    /// 28h-bugfixes D2: a deploy writes the one server as the only jawata entry, the hooks keep an engine's own address, and no file
+    /// the deploy writes names a per-workspace server (`jawata-<workspace>`), so no agent is left on the old path.
     #[test]
-    fn a_deploy_with_the_one_server_writes_one_entry_and_the_hooks_keep_an_engine_address() {
+    fn a_deploy_writes_only_the_one_server_and_no_file_it_writes_names_a_workspace_server() {
         let dir = unique_tempdir("one-server-deploy");
         let service = service_over(&dir);
         let jar = dir.join("jawata.jar");
@@ -14540,8 +14490,7 @@ judge was never told to give"
         let mut settings = service.config_store.get_settings();
         settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
         settings.deploy_targets.claude = true;
-        settings.one_server = true;
-        service.config_store.write_settings(settings.clone()).unwrap();
+        service.config_store.write_settings(settings).unwrap();
         for (name, workspace) in [("alpha", "alpha-ws"), ("beta", "beta-ws")] {
             service
                 .add_project(crate::config::AddProjectInput {
@@ -14552,33 +14501,65 @@ judge was never told to give"
                 .expect("a project");
         }
         let config = dir.join("client-claude.json");
-        let jawata_entries = || -> serde_json::Map<String, serde_json::Value> {
-            let body: serde_json::Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
-            body["mcpServers"].as_object().unwrap().clone()
-        };
-        let deploy = || {
-            TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
-            let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
-            TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
-            result.expect("deployed")
-        };
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        let result = result.expect("deployed");
 
-        let result = deploy();
-        let entries = jawata_entries();
+        let body: serde_json::Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        let entries = body["mcpServers"].as_object().unwrap().clone();
         assert_eq!(entries.keys().collect::<Vec<_>>(), ["jawata"], "{} {entries:?}", result.detail);
         let command = entries["jawata"]["command"].as_str().unwrap();
         assert!(command.ends_with("jawata-forwarder") && fs::read(command).unwrap() == b"a forwarder", "{command}");
-        assert_eq!(entries["jawata"]["args"][1], display_path(&service.config_store.paths().state_dir.join("routes.json")));
         let hooks = fs::read_to_string(claude_scripts_dir().unwrap().join("hook_config.json")).expect("hook config");
         assert!(hooks.contains("http://127.0.0.1:") && !hooks.contains("jawata-forwarder"), "{hooks}");
-        let routes = display_path(&service.config_store.paths().state_dir.join("routes.json"));
-        let written: serde_json::Value = serde_json::from_str(&hooks).unwrap();
-        assert_eq!(written["routes_file"], serde_json::json!(routes), "the stop asks every engine: {hooks}");
 
-        settings.one_server = false;
+        let rule = derive_rule_path("claude", &display_path(&config)).expect("claude has an instruction file");
+        for (what, text) in [("client config", fs::read_to_string(&config).unwrap()), ("instruction file", fs::read_to_string(&rule).unwrap())] {
+            for old in ["jawata-alpha-ws", "jawata-beta-ws"] {
+                assert!(!text.contains(old), "the {what} the deploy wrote still names the old server {old}");
+            }
+        }
+    }
+
+    /// 28h-bugfixes D2: after a deploy, the deploy itself confirms that nothing in the files it wrote names an old per-workspace server,
+    /// and says so for a line it did not write (the person's own text), because only the person can change that line.
+    #[test]
+    fn a_deploy_names_a_line_that_still_names_an_old_workspace_server() {
+        let dir = unique_tempdir("one-server-old-name");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
         service.config_store.write_settings(settings).unwrap();
-        deploy();
-        assert_eq!(jawata_entries().keys().collect::<Vec<_>>(), ["jawata-alpha-ws", "jawata-beta-ws"]);
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let config = dir.join("client-claude.json");
+        let rule = derive_rule_path("claude", &display_path(&config)).unwrap();
+        fs::write(&rule, "My own rule: always call mcp__jawata-alpha-ws__search_symbols first.\n").unwrap();
+
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        let result = result.expect("deployed");
+
+        let claude = result.clients.iter().find(|c| c.client == "claude").expect("claude was deployed");
+        assert!(
+            claude.validation_errors.iter().any(|e| e.contains("jawata-alpha-ws") && e.contains("mcp__jawata__")),
+            "the deploy does not name the line that still uses the old server: {:?}",
+            claude.validation_errors
+        );
     }
 
     /// 28h S15 (the carry from S12 slice 7): every reference the studio resolves for an engine it starts
@@ -20311,10 +20292,11 @@ judge was never told to give"
         // required a hyphen — so an undeploy left it in place and said
         // "nothing to remove". Asserted against the PRODUCTION constructor,
         // not a literal, so renaming the entry cannot quietly re-open it.
-        let entry = gateway_entry(8790, "gtok", false);
+        // 28h-bugfixes D2: the one server's entry, the only one a deploy writes, is keyed the same bare `jawata`.
+        let entry = super::forwarder_entry(Path::new("/s/bin/jawata-forwarder"), Path::new("/s/routes.json"), &[]);
         assert!(
             is_managed_mcp_key(&entry.id),
-            "the gateway writes id {:?}, which the removal predicate does not \
+            "the deploy writes id {:?}, which the removal predicate does not \
              recognise as ours — undeploy would leave it behind",
             entry.id
         );
@@ -20441,38 +20423,6 @@ judge was never told to give"
             field_dir: String::new(),
             disabled: false,
         }
-    }
-
-    #[test]
-    fn gateway_entry_is_single_jawata_pointing_at_gateway_port() {
-        let entry = gateway_entry(8790, "gtok", false);
-        assert_eq!(entry.id, "jawata");
-        assert_eq!(entry.url, "http://127.0.0.1:8790/mcp");
-        assert_eq!(entry.token, "gtok");
-        // The client sees exactly one entry with the standard http shape.
-        let json = build_client_mcp_json("cursor", &[entry]);
-        let servers = json["mcpServers"].as_object().unwrap();
-        assert_eq!(servers.len(), 1, "client sees ONE service");
-        assert_eq!(servers["jawata"]["url"], "http://127.0.0.1:8790/mcp");
-        assert_eq!(servers["jawata"]["headers"]["Authorization"], "Bearer gtok");
-    }
-
-    #[test]
-    fn routing_table_maps_each_workspace_and_routes_by_path() {
-        let servers = vec![
-            ws_server("jawata-a", "a", 8800, "ta", &["/p/a"]),
-            ws_server("jawata-b", "b", 8801, "tb", &["/p/b"]),
-        ];
-        let table = build_routing_table(&servers);
-        assert_eq!(table.routes.len(), 2);
-
-        let params = serde_json::json!({"arguments": {"filePath": "/p/b/src/X.java"}});
-        let route = match table.resolve("tools/call", Some(&params)) {
-            crate::gateway::Resolution::Route(route) => route,
-            other => panic!("expected Route, got {other:?}"),
-        };
-        assert_eq!(route.url, "http://127.0.0.1:8801/mcp");
-        assert_eq!(route.token, "tb");
     }
 
     #[test]
