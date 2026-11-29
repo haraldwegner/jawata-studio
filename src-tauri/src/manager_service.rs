@@ -1463,8 +1463,7 @@ impl ManagerService {
         // old name beside the result of that client instead of leaving the agent to fail on a tool that no longer exists.
         let old_names: Vec<String> = servers.iter().map(|server| server.id.clone()).collect();
         for result in results.iter_mut() {
-            let files = [Some(result.target_path.clone()), derive_rule_path(&result.client, &result.target_path), derive_global_rule_path(&result.client)];
-            for file in files.into_iter().flatten() {
+            for file in files_a_deploy_writes(&result.client, &result.target_path) {
                 let Ok(text) = std::fs::read_to_string(&file) else { continue };
                 for old in old_names.iter().filter(|old| text.contains(old.as_str())) {
                     result.validation_errors.push(format!(
@@ -7268,6 +7267,30 @@ fn test_home() -> PathBuf {
         static HOME: TestDir = TestDir::new("jawata-studio-test-home");
     }
     HOME.with(|home| home.to_path_buf())
+}
+
+/// Every file a deploy writes or keeps for one client (28h-bugfixes D2), which the deploy reads back for a line that still names an old
+/// per-workspace server: the client's MCP config, its instruction files, its hooks file, the jawata scripts' own config, every role command
+/// and the stop judge's agent file. A file that does not exist on this machine is skipped by the reader.
+fn files_a_deploy_writes(client: &str, target_path: &str) -> Vec<String> {
+    let mut files = vec![target_path.to_string()];
+    files.extend(derive_rule_path(client, target_path));
+    files.extend(derive_global_rule_path(client));
+    files.extend(derive_hook_settings_path(client));
+    files.extend(derive_cursor_hooks_path(client));
+    if let Some((hooks, _scripts)) = derive_antigravity_hooks(client, target_path) {
+        files.push(display_path(&hooks));
+    }
+    if client == "claude" {
+        files.extend(claude_scripts_dir().map(|dir| display_path(&dir.join("hook_config.json"))));
+    }
+    if let Some(dir) = derive_seat_commands_dir(client, target_path) {
+        files.extend(seat_artifact_paths(client, &dir).into_iter().map(|(_, path)| display_path(&path)));
+    }
+    if let Some(dir) = derive_agents_dir(client, target_path) {
+        files.push(display_path(&dir.join("autocontinue.md")));
+    }
+    files
 }
 
 fn derive_hook_settings_path(client: &str) -> Option<String> {
@@ -14502,6 +14525,8 @@ judge was never told to give"
                 .expect("a project");
         }
         let config = dir.join("client-claude.json");
+        // A machine deployed before the one server: its config still holds the two per-workspace entries, and a server of the person's own.
+        fs::write(&config, r#"{"mcpServers":{"jawata-alpha-ws":{"type":"http","url":"http://127.0.0.1:1/mcp"},"jawata-beta-ws":{"type":"http","url":"http://127.0.0.1:2/mcp"},"someone-else":{"command":"other"}}}"#).unwrap();
         TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
         let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
         TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
@@ -14509,16 +14534,22 @@ judge was never told to give"
 
         let body: serde_json::Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
         let entries = body["mcpServers"].as_object().unwrap().clone();
-        assert_eq!(entries.keys().collect::<Vec<_>>(), ["jawata"], "{} {entries:?}", result.detail);
+        let mut names = entries.keys().cloned().collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["jawata", "someone-else"], "the old per-workspace entries were not removed, or the person's own was: {} {entries:?}", result.detail);
         let command = entries["jawata"]["command"].as_str().unwrap();
         assert!(command.ends_with("jawata-forwarder") && fs::read(command).unwrap() == b"a forwarder", "{command}");
         let hooks = fs::read_to_string(claude_scripts_dir().unwrap().join("hook_config.json")).expect("hook config");
         assert!(hooks.contains("http://127.0.0.1:") && !hooks.contains("jawata-forwarder"), "{hooks}");
 
-        let rule = derive_rule_path("claude", &display_path(&config)).expect("claude has an instruction file");
-        for (what, text) in [("client config", fs::read_to_string(&config).unwrap()), ("instruction file", fs::read_to_string(&rule).unwrap())] {
+        // every file the deploy writes for the client, its role commands and hooks included, names no per-workspace server
+        let written = files_a_deploy_writes("claude", &display_path(&config));
+        let read: Vec<&String> = written.iter().filter(|file| Path::new(file.as_str()).exists()).collect();
+        assert!(read.len() >= 5, "the control: the deploy wrote the config, the instruction file, the hooks and the role commands: {read:?}");
+        for file in read {
+            let text = fs::read_to_string(file).unwrap_or_default();
             for old in ["jawata-alpha-ws", "jawata-beta-ws"] {
-                assert!(!text.contains(old), "the {what} the deploy wrote still names the old server {old}");
+                assert!(!text.contains(old), "{file}, which the deploy wrote, still names the old server {old}");
             }
         }
     }
@@ -14549,18 +14580,25 @@ judge was never told to give"
         let config = dir.join("client-claude.json");
         let rule = derive_rule_path("claude", &display_path(&config)).unwrap();
         fs::write(&rule, "My own rule: always call mcp__jawata-alpha-ws__search_symbols first.\n").unwrap();
+        // the person's own entry in Claude's settings file, which the deploy keeps beside its hooks
+        let settings_file = PathBuf::from(derive_hook_settings_path("claude").unwrap());
+        fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+        let kept = fs::read_to_string(&settings_file).ok();
+        fs::write(&settings_file, r#"{"note":"use mcp__jawata-alpha-ws__find_references for callers"}"#).unwrap();
 
         TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
         let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
         TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        match kept {
+            Some(text) => fs::write(&settings_file, text).unwrap(),
+            None => fs::remove_file(&settings_file).unwrap(),
+        }
         let result = result.expect("deployed");
 
         let claude = result.clients.iter().find(|c| c.client == "claude").expect("claude was deployed");
-        assert!(
-            claude.validation_errors.iter().any(|e| e.contains("jawata-alpha-ws") && e.contains("mcp__jawata__")),
-            "the deploy does not name the line that still uses the old server: {:?}",
-            claude.validation_errors
-        );
+        let named = |file: &str| claude.validation_errors.iter().any(|e| e.contains(file) && e.contains("jawata-alpha-ws") && e.contains("mcp__jawata__"));
+        assert!(named(&rule), "the deploy does not name the instruction file's line: {:?}", claude.validation_errors);
+        assert!(named(&display_path(&settings_file)), "the deploy does not name the settings file's line: {:?}", claude.validation_errors);
     }
 
     /// 28h-bugfixes D3: the compaction size chosen for main is kept in the studio's settings file and nowhere else; a deploy writes it into no
