@@ -168,7 +168,9 @@ impl SeatSettings {
         self.entry(seat_name).enabled = Some(enabled);
     }
 
-    /// Setting 3, read: the chosen brain and, if any, the model asked of it.
+    /// Setting 3, read: the chosen brain and, if any, the model asked of it. Only tests read it: since 28h-bugfixes D1 the studio writes
+    /// the choice into no role text, and the engine reads it from the settings file itself.
+    #[cfg(test)]
     pub fn brain(&self, seat_name: &str) -> Option<(&str, Option<&str>)> {
         let o = self.seats.get(seat_name)?;
         o.brain.as_deref().map(|b| (b, o.model.as_deref()))

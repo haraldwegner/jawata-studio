@@ -1,4 +1,3 @@
-src/gateway.rs|field `workspace_name` is never read
 src/manager_service.rs|constant `JAWATA_STOP_SENTINEL` is never used
 src/runner.rs|associated function `from_config_dir` is never used
 src/runner.rs|associated function `java_files_under` is never used
