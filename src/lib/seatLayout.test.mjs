@@ -53,6 +53,18 @@ test("the warning line says that a compaction size may never take effect on an a
   assert.equal(seatWarnings({ ...codex, writesHeldByInstruction: true }, false, "768k").length, 2, "both warnings");
 });
 
+// 28h-bugfixes D3: main and btw compact at their chosen size only on a program the engine describes as taking one; the page says where not.
+test("the warning line says where a conversation's compaction size cannot take effect, from the engine's description of the program", () => {
+  const cursor = { id: "cursor", label: "Cursor-Grok", writesHeldByInstruction: false, takesCompactionSize: false };
+  const claude = { id: "claude-code", label: "Claude Code", writesHeldByInstruction: false, takesCompactionSize: true };
+  const said = "Cursor-Grok takes no compaction size, so this conversation compacts where Cursor-Grok does by itself.";
+  assert.deepEqual(seatWarnings(cursor, false, "256k", true), [said]);
+  assert.deepEqual(seatWarnings(cursor, false, "none", true), [], "no size asks for nothing");
+  assert.deepEqual(seatWarnings(claude, false, "256k", true), [], "Claude Code takes the size");
+  assert.deepEqual(seatWarnings({ ...claude, takesCompactionSize: undefined }, false, "256k", true), [],
+    "an engine that does not say whether the program takes one is not answered with a guess");
+});
+
 // 28h z182: the mouseovers say what is true of each role.
 test("the conversation roles are not said to be hired by anyone", () => {
   assert.match(nameHint({ name: "btw", command: null, pipeline: false }), /side discussion/);

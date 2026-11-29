@@ -270,14 +270,24 @@ mod tests {
     }
 
     #[test]
-    fn a_hired_role_shows_the_default_size_and_a_conversation_has_none() {
+    fn a_hired_role_shows_the_default_size_and_a_conversation_compacts_at_none_until_one_is_chosen() {
         let dir = seats("sizes");
         let view = seats_view(&dir).seats;
         assert_eq!(row(&view, "tester").limit.as_deref(), Some("512k"));
         // the developers hand over earlier (28h D58 (c)), by what their role file says
         assert_eq!(row(&view, "developer").limit.as_deref(), Some("256k"));
-        assert_eq!(row(&view, "main").limit, None);
-        assert!(change_seat(&dir, "main", SeatChange::Limit { value: "256k".into() }).is_err());
+        // 28h-bugfixes D3: main and btw get a compaction size too, none until the person chooses one
+        assert_eq!(row(&view, "main").limit.as_deref(), Some("none"));
+        assert_eq!(row(&view, "btw").limit.as_deref(), Some("none"));
+        change_seat(&dir, "main", SeatChange::Limit { value: "256k".into() }).unwrap();
+        change_seat(&dir, "btw", SeatChange::Limit { value: "768k".into() }).unwrap();
+        let view = seats_view(&dir).seats;
+        assert_eq!(row(&view, "main").limit.as_deref(), Some("256k"), "main's size was not stored");
+        assert_eq!(row(&view, "btw").limit.as_deref(), Some("768k"), "btw's size was not stored");
+        let stored = std::fs::read_to_string(dir.join(crate::seat_settings::SETTINGS_FILE)).unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(stored["seats"]["main"]["replace_at"], "256k", "the engine reads main's size from the settings file: {stored}");
+        assert!(!std::fs::read_to_string(dir.join("main.md")).unwrap().contains("replace_at"), "the size was written into main's role text");
         assert!(change_seat(&dir, "developer", SeatChange::Limit { value: "128k".into() }).is_err());
     }
 }

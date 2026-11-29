@@ -8499,7 +8499,8 @@ mod engine_brains_tests {
     fn the_brains_are_listed_a_to_z_by_label() {
         let brain = |id: &str, label: &str| crate::brains::BrainStatus {
             id: id.to_string(), label: label.to_string(), installed: true, version: None, login: crate::brains::Login::LoggedIn, reason: None,
-            login_command: String::new(), models: None, hirable: true, takes_model: true, writes_held_by_instruction: false,
+            login_command: String::new(), models: None, hirable: true, takes_model: true, takes_compaction_size: None,
+            writes_held_by_instruction: false,
         };
         let sorted = in_label_order(vec![brain("claude-code", "Claude Code"), brain("copilot", "Copilot"), brain("cursor", "Cursor-Grok"), brain("antigravity", "Antigravity")]);
         assert_eq!(sorted.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), vec!["antigravity", "claude-code", "copilot", "cursor"]);
@@ -14560,6 +14561,59 @@ judge was never told to give"
             "the deploy does not name the line that still uses the old server: {:?}",
             claude.validation_errors
         );
+    }
+
+    /// 28h-bugfixes D3: the compaction size chosen for main is kept in the studio's settings file and nowhere else; a deploy writes it into no
+    /// client's settings, Claude's included, which every agent reads, hired ones too. The engine gives it to main's own process when it starts it.
+    #[test]
+    fn a_deploy_writes_mains_compaction_size_into_no_clients_settings() {
+        let dir = unique_tempdir("main-size-not-global");
+        let service = service_over(&dir);
+        let seats = service.seats_dir();
+        crate::conductor::materialize_seats(&seats).unwrap();
+        crate::seat_settings::change_seat(&seats, "main", crate::seat_settings::SeatChange::Limit { value: "256k".into() }).unwrap();
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        let settings_file = seats.join(crate::seat_settings::SETTINGS_FILE);
+        let mut carrying = Vec::new();
+        let mut walk = vec![dir.to_path_buf()];
+        while let Some(at) = walk.pop() {
+            for entry in fs::read_dir(&at).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk.push(path);
+                } else if path != settings_file {
+                    let text = fs::read_to_string(&path).unwrap_or_default();
+                    if text.contains("CLAUDE_CODE_AUTO_COMPACT_WINDOW") || text.contains("autoCompactWindow") || text.contains("256000") {
+                        carrying.push(path);
+                    }
+                }
+            }
+        }
+        assert!(fs::read_to_string(&settings_file).unwrap().contains("256k"), "the control: main's size is stored");
+        assert!(dir.join("client-claude.json").exists(), "the control: the deploy wrote Claude's client file");
+        assert!(carrying.is_empty(), "main's compaction size reached a file a deploy writes: {carrying:?}");
     }
 
     /// 28h S15 (the carry from S12 slice 7): every reference the studio resolves for an engine it starts

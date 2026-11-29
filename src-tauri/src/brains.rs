@@ -43,6 +43,10 @@ pub struct BrainStatus {
     pub hirable: bool,
     /// Whether a hire passes this brain a model; the others choose their own (the engine's answer).
     pub takes_model: bool,
+    /// Whether a compaction size chosen for main or btw takes effect on it, from the engine's description of the program (28h-bugfixes D3);
+    /// `None` from an engine that does not say, which the page answers with no warning rather than a guess.
+    #[serde(default)]
+    pub takes_compaction_size: Option<bool>,
     /// Whether this brain's writes are held only by an instruction to the model
     /// (`HELD_BY_AN_INSTRUCTION`), so a seat choosing it runs with that bound and no other.
     pub writes_held_by_instruction: bool,

@@ -1005,6 +1005,8 @@ export interface BrainStatus {
   hirable: boolean;
   /** Whether a hire passes this brain a model; the others choose their own. */
   takesModel: boolean;
+  /** Whether a compaction size chosen for main or btw takes effect on it (the engine's description of the program); null when the engine does not say. */
+  takesCompactionSize: boolean | null;
   /** Whether this brain's writes are held only by an instruction to the model, not by a mechanism. */
   writesHeldByInstruction: boolean;
 }

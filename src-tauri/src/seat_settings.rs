@@ -53,7 +53,8 @@ pub const SETTINGS_FILE: &str = ".settings.json";
 pub const LIMITS: [&str; 4] = ["256k", "512k", "768k", "none"];
 pub const DEFAULT_LIMIT: &str = "512k";
 
-/// The seats that are a conversation of their own: nobody hires them, so none is replaced.
+/// The seats that are a conversation of their own: nobody hires them, so none is replaced. Their size is where the conversation compacts
+/// (28h-bugfixes D3), none until the person chooses one; the engine gives it to that conversation's own process.
 pub const CONVERSATION_SEATS: [&str; 2] = ["main", "btw"];
 
 /// What the user changed about ONE seat. Every field optional: absent means "the seat file's
@@ -416,7 +417,8 @@ pub struct SeatRow {
     /// The model asked of that brain, when one was chosen — always a name a test run through the
     /// brain answered with. `None` = the brain's own default.
     pub model: Option<String>,
-    /// The context size at which a hire of this seat is replaced, one of [`LIMITS`]; `None` for the conversation seats, which have none.
+    /// One of [`LIMITS`]: for a hired seat the context size at which a hire of it is replaced, for main and btw the size at which the
+    /// conversation compacts ("none" until one is chosen, 28h-bugfixes D3). Always present; kept optional for the page's older readers.
     pub limit: Option<String>,
     /// True for a seat a person calls by command or inside `/sprint`: typed, it runs on whichever
     /// agent it is called from, and `brain` applies only when another seat hires it.
@@ -612,8 +614,9 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
             // A seat file is not a choice, and a blank line is not Claude. The page fills this from the engine's store.
             brain: seat.brain.clone().unwrap_or_default(),
             model: (!seat.model.is_empty()).then(|| seat.model.clone()),
-            limit: (!CONVERSATION_SEATS.contains(&seat.name.as_str()))
-                .then(|| settings.limit(&seat.name).map(str::to_string).unwrap_or_else(|| file_limit(seats_dir, &seat.name))),
+            limit: Some(settings.limit(&seat.name).map(str::to_string).unwrap_or_else(|| {
+                if CONVERSATION_SEATS.contains(&seat.name.as_str()) { "none".to_string() } else { file_limit(seats_dir, &seat.name) }
+            })),
             runs_in_agent: crate::conductor::command_for(&seat.name).is_some()
                 || crate::conductor::PIPELINE_SEATS.contains(&seat.name.as_str()),
             enabled: settings.is_enabled(&seat.name),
@@ -688,9 +691,6 @@ pub fn change_seat(
             crate::conductor::materialize_seats(seats_dir).map(|_| ())
         }
         SeatChange::Limit { value } => {
-            if CONVERSATION_SEATS.contains(&seat_name) {
-                return Err(format!("'{seat_name}' is a conversation; it is not replaced"));
-            }
             if !LIMITS.contains(&value.as_str()) {
                 return Err(format!("'{value}' is not a size (known: {})", LIMITS.join(", ")));
             }

@@ -305,6 +305,7 @@
   const RESET_HINT = "Puts this role back to what this studio ships: its command switched on, the default compaction size, its place in the workflow, and no agent or model, so pick one before the next hire. Your changed file is kept beside it as a backup.";
   const SIZES = [["256k", "256k"], ["512k", "512k"], ["768k", "768k"], ["none", "no limit"]];
   const SIZE_HINT = "At this size a hired agent finishes its step and reports, and its lead hires a fresh one for what is left. No limit: the agent compacts itself.";
+  const CONVERSATION_SIZE_HINT = "At this size the conversation compacts: its agent sums up what was said so far and goes on from that summary, because long contexts cost more and work worse. No limit: it compacts where its agent program does by itself. A model whose window is smaller than the size compacts at its window. Takes effect at the next new conversation.";
   const PICK_HINT = "Picking a configuration replaces what the roles below show. The next hire uses it. Running hires are not changed.";
   const ROLE_TEXTS_HINT = "A role normally runs on the text this studio release ships, and every deploy writes it new. A role listed here runs on your own text instead, or had a copy you changed, which the deploy kept before it wrote the release's text.";
   const OWN_TEXT_HINT = "This role runs on your own text, not on this release's. The engine reads it first; the deploy never changes it.";
@@ -416,7 +417,7 @@
         <h3 title={group.hint}>{group.title}</h3>
         {#each group.seats as seat (seat.name)}
           {@const status = brains.find((b) => b.id === seat.brain)}
-          {@const warnings = seatWarnings(status, seat.changesCode, seat.limit)}
+          {@const warnings = seatWarnings(status, seat.changesCode, seat.limit, isConversation(seat))}
           <details class="fold seat-row" class:seat-off={!seat.enabled}>
             <summary>
               <span class="seat-head">
@@ -462,7 +463,7 @@
                   </label>
                   {/if}
                   {#if seat.limit !== null}
-                    <label class="seat-size" title={SIZE_HINT}>
+                    <label class="seat-size" title={isConversation(seat) ? CONVERSATION_SIZE_HINT : SIZE_HINT}>
                       <span>Compaction size</span>
                       <select
                         value={seat.limit}
