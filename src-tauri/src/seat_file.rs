@@ -277,7 +277,7 @@ pub struct SeatDefinition {
     pub fires: String,
     /// Whether the seat is ON. Default true; only `enabled: false` in the seat FILE turns it
     /// off, and that line is written by this app when the user switches the seat off
-    /// (`seat_settings::seat_file_content`). C11-6: the settings sidecar was consulted by the
+    /// (an earlier build wrote them into the file; since 28h-bugfixes D1 the engine lays the settings file over the text). C11-6: the settings sidecar was consulted by the
     /// deploy alone, so the scheduler and the engine's hire — both of which read the seat file —
     /// went on treating an off seat as on. Carrying it in the file makes every reader see it.
     #[serde(default = "seat_enabled_by_default")]
@@ -660,7 +660,10 @@ pub fn load_seat_definitions(
         .filter(|p| p.extension().is_some_and(|ext| ext == "md"))
         .collect();
     paths.sort();
-    for path in paths {
+    for release in paths {
+        // 28h-bugfixes D1: the person's own text of a role, in `own/`, is read before the release's, as the engine reads it.
+        let own = release.file_name().map(|name| seats_dir.join(crate::conductor::OWN_FOLDER).join(name));
+        let path = own.filter(|own| own.is_file()).unwrap_or(release);
         match fs::read_to_string(&path) {
             Ok(text) => match parse_seat_definition(&text) {
                 Ok(seat) => seats.push(seat),
@@ -695,6 +698,28 @@ mod tests {
 
     fn unique_tempdir(label: &str) -> TestDir {
         TestDir::new(&format!("jawata-seat-file-test-{label}"))
+    }
+
+    /// 28h-bugfixes D1: the person's own text of a role, in `own/`, is what the studio reads for that role, as the engine does;
+    /// the release's text beside it is read for every other role.
+    #[test]
+    fn the_own_text_of_a_role_is_read_before_the_releases() {
+        let dir = unique_tempdir("own-first");
+        let release = SEAT_FIXTURE.to_string();
+        let own_text = SEAT_FIXTURE.replace("tools: [search_symbols, find_references]", "tools: [search_symbols]");
+        fs::write(dir.join("echo-seat.md"), &release).unwrap();
+        fs::create_dir_all(dir.join(crate::conductor::OWN_FOLDER)).unwrap();
+        fs::write(dir.join(crate::conductor::OWN_FOLDER).join("echo-seat.md"), &own_text).unwrap();
+        fs::write(dir.join("other-seat.md"), SEAT_FIXTURE.replace("name: echo-seat", "name: other-seat")).unwrap();
+
+        let (seats, errors) = load_seat_definitions(&dir);
+
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(seats.len(), 2, "one row per role, not one per file: {:?}", seats.iter().map(|s| &s.name).collect::<Vec<_>>());
+        let echo = seats.iter().find(|s| s.name == "echo-seat").unwrap();
+        assert_eq!(echo.tools, vec!["search_symbols".to_string()], "the own text wins");
+        let other = seats.iter().find(|s| s.name == "other-seat").unwrap();
+        assert_eq!(other.tools.len(), 2, "a role with no own text keeps the release's");
     }
 
     /// D12: EVERY SEAT STATES ITS TASK KIND, AND THE KIND HAS TEETH.

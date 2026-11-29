@@ -72,6 +72,11 @@ pub struct SeatOverride {
     /// brain answered a test run with — never one somebody typed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The person's word that a hire of this seat may run on a brain whose writes only an instruction holds
+    /// (`brains::HELD_BY_AN_INSTRUCTION`); it goes with choosing such a brain and leaves with it (S16-37). The engine lays it over
+    /// the role text as `accepts_uncontained_writes: true` (28h-bugfixes D1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepts_uncontained_writes: Option<bool>,
     /// The context size at which a hire of this seat is replaced (28h D58 (c) and (d)); `None` means the default, 512k.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replace_at: Option<String>,
@@ -95,7 +100,11 @@ impl SeatOverride {
     /// Whether this override says anything at all. An override that says nothing is removed
     /// rather than stored, so the file never accumulates empty entries that read as settings.
     fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.brain.is_none() && self.workflow.is_none() && self.replace_at.is_none()
+        self.enabled.is_none()
+            && self.brain.is_none()
+            && self.workflow.is_none()
+            && self.replace_at.is_none()
+            && self.accepts_uncontained_writes.is_none()
     }
 }
 
@@ -168,6 +177,8 @@ impl SeatSettings {
     /// a model clears any model chosen for a previous brain.
     pub fn set_brain(&mut self, seat_name: &str, brain: String, model: Option<String>) {
         let entry = self.entry(seat_name);
+        // S16-37: choosing a brain only an instruction holds IS the person's word that it may write; any other brain drops it.
+        entry.accepts_uncontained_writes = crate::brains::HELD_BY_AN_INSTRUCTION.contains(&brain.as_str()).then_some(true);
         entry.brain = Some(brain);
         entry.model = model;
     }
@@ -177,7 +188,45 @@ impl SeatSettings {
         if let Some(entry) = self.seats.get_mut(seat_name) {
             entry.brain = None;
             entry.model = None;
+            entry.accepts_uncontained_writes = None;
         }
+    }
+
+    /// 28h-bugfixes D1 and row C27-41: the settings an earlier build of this app wrote INTO a role text, moved into this file
+    /// once. A line is taken only where the text's value differs from the shipped text's own and this file holds nothing for
+    /// that setting yet, so a shipped line is never mistaken for a choice and a choice made since is never overwritten.
+    /// Answers whether anything was taken.
+    pub fn adopt_lines_of(&mut self, seat_name: &str, text: &str, shipped: &str) -> bool {
+        let deployed = app_lines(text);
+        let shipped_lines = app_lines(shipped);
+        let chosen = |key: &str| deployed.get(key).filter(|value| shipped_lines.get(key) != Some(*value)).cloned();
+        let mut taken = false;
+        let current = self.seats.get(seat_name).cloned().unwrap_or_default();
+        if current.brain.is_none() {
+            if let Some(brain) = chosen("brain") {
+                let model = deployed.get("model").cloned();
+                self.set_brain(seat_name, brain, model);
+                taken = true;
+            }
+        }
+        if current.enabled.is_none() && chosen("enabled").as_deref() == Some("false") {
+            self.set_enabled(seat_name, false);
+            taken = true;
+        }
+        if current.replace_at.is_none() {
+            if let Some(limit) = chosen("replace_at").filter(|limit| LIMITS.contains(&limit.as_str())) {
+                self.set_limit(seat_name, Some(limit));
+                taken = true;
+            }
+        }
+        if current.workflow.is_none() && (chosen("parent").is_some() || chosen("role").is_some()) {
+            if let (Some(parent), Some(role)) = (deployed.get("parent"), deployed.get("role")) {
+                let escalates_to = deployed.get("escalates_to").cloned().filter(|e| !e.trim().is_empty());
+                self.set_workflow(seat_name, Workflow { parent: parent.clone(), role: role.clone(), escalates_to });
+                taken = true;
+            }
+        }
+        taken
     }
 
     /// The replacement size chosen for a hired seat, or none for the default.
@@ -245,107 +294,8 @@ fn file_limit(seats_dir: &Path, seat_name: &str) -> String {
     DEFAULT_LIMIT.to_string()
 }
 
-/// The seat file as this app writes it: the shipped content, with the chosen brain and model in
-/// its frontmatter when the user chose one, and `enabled: false` when the user switched the seat
-/// off. Any `brain:` / `model:` lines are replaced only when a brain was chosen, and a `replace_at:` line only when a size was chosen (28h
-/// D58 (c)); otherwise they are the file's own. An `enabled:` line is ALWAYS this app's, so it is always replaced. Applying it
-/// twice changes nothing.
-///
-/// C11-6: the off switch lived only in the settings sidecar, which the deploy reads and nothing
-/// else does — the scheduler and the engine's hire read the seat FILE. Written here, the one file
-/// every reader opens says the seat is off.
-pub fn seat_file_content(
-    content: &str,
-    brain: Option<(&str, Option<&str>)>,
-    enabled: bool,
-    workflow: Option<&Workflow>,
-    limit: Option<&str>,
-) -> String {
-    let mut out = String::with_capacity(content.len() + 64);
-    let mut fences = 0;
-    for line in content.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            fences += 1;
-        }
-        let in_frontmatter = fences == 1 && trimmed != "---";
-        if in_frontmatter && (trimmed.starts_with("enabled:") || (limit.is_some() && trimmed.starts_with("replace_at:"))) {
-            continue;
-        }
-        // Setting 5 is this app's too: when the user placed the seat, the three lines are replaced,
-        // and when they did not, whatever the file says stays.
-        if in_frontmatter
-            && workflow.is_some()
-            && (trimmed.starts_with("parent:")
-                || trimmed.starts_with("role:")
-                || trimmed.starts_with("escalates_to:"))
-        {
-            continue;
-        }
-        if in_frontmatter
-            && brain.is_some()
-            && (trimmed.starts_with("brain:")
-                || trimmed.starts_with("model:")
-                || trimmed.starts_with("accepts_uncontained_writes:"))
-        {
-            continue;
-        }
-        out.push_str(line);
-        if in_frontmatter && trimmed.starts_with("name:") {
-            if let Some((brain, model)) = brain {
-                out.push_str(&format!("brain: {brain}\n"));
-                // S16-37: choosing the brain here is the word that the seat accepts a brain held only by an instruction.
-                // Since 28h z56 the engine takes the stored choice as that word on a hire; a brain picked per run in
-                // Agent Control still reads this line from the seat file, so it stays.
-                if crate::brains::HELD_BY_AN_INSTRUCTION.contains(&brain) {
-                    out.push_str("accepts_uncontained_writes: true\n");
-                }
-                if let Some(model) = model {
-                    out.push_str(&format!("model: {model}\n"));
-                }
-            }
-            if !enabled {
-                out.push_str("enabled: false\n");
-            }
-            if let Some(limit) = limit {
-                out.push_str(&format!("replace_at: {limit}\n"));
-            }
-            if let Some(workflow) = workflow {
-                out.push_str(&format!("parent: {}\nrole: {}\n", workflow.parent, workflow.role));
-                // A blank value is how a seat file says "escalates nowhere" over the signed default.
-                out.push_str(&format!(
-                    "escalates_to: {}\n",
-                    workflow.escalates_to.as_deref().unwrap_or("")
-                ));
-            }
-        }
-    }
-    out
-}
-
-/// The seat file without its `parent:`, `role:` and `escalates_to:` frontmatter lines.
-fn without_workflow_lines(content: &str) -> String {
-    let mut out = String::with_capacity(content.len());
-    let mut fences = 0;
-    for line in content.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            fences += 1;
-        }
-        let in_frontmatter = fences == 1 && trimmed != "---";
-        if in_frontmatter
-            && (trimmed.starts_with("parent:")
-                || trimmed.starts_with("role:")
-                || trimmed.starts_with("escalates_to:"))
-        {
-            continue;
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-/// The frontmatter keys this app writes into a seat file itself (see [`seat_file_content`]): a chosen brain and model,
+/// The frontmatter keys an earlier build of this app wrote into a role text itself (28h-bugfixes D1: no build writes them now; they
+/// are read only to move them into the settings file, [`SeatSettings::adopt_lines_of`]): a chosen brain and model,
 /// the opt-in that goes with a brain, the off switch, the replacement size, and the three workflow lines.
 pub const APP_LINE_KEYS: [&str; 8] = [
     "brain:",
@@ -375,6 +325,23 @@ pub fn without_app_lines(content: &str) -> String {
         out.push_str(line);
     }
     out
+}
+
+/// The settings lines a role text carries in its frontmatter ([`APP_LINE_KEYS`]), as key (without the colon) and value.
+fn app_lines(content: &str) -> BTreeMap<String, String> {
+    let mut lines = BTreeMap::new();
+    let mut fences = 0;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            fences += 1;
+        } else if fences == 1 {
+            if let Some(key) = APP_LINE_KEYS.iter().find(|key| trimmed.starts_with(*key)) {
+                lines.insert(key.trim_end_matches(':').to_string(), trimmed[key.len()..].trim().to_string());
+            }
+        }
+    }
+    lines
 }
 
 /// SETTING 4, in full — discard the user's customisation of one seat and take this build's.
@@ -659,17 +626,6 @@ pub fn change_seat(
             let mut settings = SeatSettings::load(seats_dir)?;
             settings.clear_workflow(seat_name);
             settings.save(seats_dir)?;
-            // The three lines leave the file too, whoever wrote it: a seat file the person edited is
-            // kept by the deploy as it is, and would otherwise go on moving the seat after the
-            // setting says it is back in its signed place.
-            let file = seats_dir.join(format!("{seat_name}.md"));
-            if let Ok(text) = fs::read_to_string(&file) {
-                let stripped = without_workflow_lines(&text);
-                if stripped != text {
-                    fs::write(&file, stripped)
-                        .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-                }
-            }
             crate::conductor::materialize_seats(seats_dir).map(|_| ())
         }
     }
@@ -781,31 +737,26 @@ mod tests {
         assert!(fs::read_to_string(&edited).unwrap().contains("profiler"));
     }
 
-    /// 28h D58 (c): the size a hire is replaced at is in the seat file the hire reads; an auditor has none unless one is chosen.
+    /// 28h D58 (c) and 28h-bugfixes D1: the size a hire is replaced at is kept in the settings file, which the engine lays over the
+    /// role text; the role text stays the release's. An auditor has none unless one is chosen.
     #[test]
-    fn the_chosen_replacement_size_is_written_into_the_seat_file() {
+    fn the_chosen_replacement_size_is_kept_in_the_settings_file_and_not_in_the_role_text() {
         let dir = TestDir::new("jw-seat-settings-replace-at");
         crate::conductor::materialize_seats(&dir).unwrap();
         let read = |seat: &str| fs::read_to_string(dir.join(format!("{seat}.md"))).unwrap();
+        let shipped = |seat: &str| crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == format!("{seat}.md")).unwrap().1;
         let limit_of = |seat: &str| seats_view(&dir).seats.iter().find(|row| row.name == seat).unwrap().limit.clone();
-        assert!(read("spec-auditor").contains("\nreplace_at: none\n"));
         assert_eq!(limit_of("spec-auditor").as_deref(), Some("none"));
         assert_eq!(limit_of("developer").as_deref(), Some("256k"));
         assert_eq!(limit_of("tester").as_deref(), Some("512k"));
 
         change_seat(&dir, "tester", SeatChange::Limit { value: "256k".into() }).unwrap();
-        crate::conductor::materialize_seats(&dir).unwrap();
-        assert!(read("tester").contains("\nreplace_at: 256k\n"), "{}", read("tester"));
-        fs::write(dir.join("tester.md"), format!("{}\nmy own note\n", read("tester"))).unwrap();
+        assert_eq!(SeatSettings::load(&dir).unwrap().limit("tester"), Some("256k"));
+        assert_eq!(read("tester"), shipped("tester"), "the role text is the release's");
+        assert_eq!(limit_of("tester").as_deref(), Some("256k"), "and the page shows the chosen size");
 
-        change_seat(&dir, "tester", SeatChange::Limit { value: "512k".into() }).unwrap();
-        crate::conductor::materialize_seats(&dir).unwrap();
-
-        assert_eq!(read("tester").matches("replace_at:").count(), 1, "replaced, not appended");
-        assert!(read("tester").contains("\nreplace_at: 512k\n") && read("tester").contains("my own note"));
         change_seat(&dir, "spec-auditor", SeatChange::Limit { value: "768k".into() }).unwrap();
-        crate::conductor::materialize_seats(&dir).unwrap();
-        assert!(read("spec-auditor").contains("\nreplace_at: 768k\n") && !read("spec-auditor").contains("replace_at: none"));
+        assert_eq!(read("spec-auditor"), shipped("spec-auditor"));
         assert_eq!(limit_of("spec-auditor").as_deref(), Some("768k"));
     }
 
@@ -844,39 +795,30 @@ mod tests {
         dir
     }
 
-    /// C11-6: switching a seat OFF reaches the seat FILE at once — the file the scheduler and the
-    /// engine's hire read — as this app's own writing, so the seat still receives shipped updates;
-    /// switching it back on takes the line out.
+    /// C11-6 and 28h-bugfixes D1: switching a seat off is kept in the settings file, which the engine lays over the role text
+    /// every reader opens (its own test, `RoleDoorTest`); the role text stays the release's, and on again clears the setting.
     #[test]
-    fn switching_a_seat_off_writes_it_into_the_seat_file_every_reader_opens() {
-        let dir = seeded("off-into-file");
+    fn switching_a_seat_off_is_kept_in_the_settings_file_and_the_role_text_stays_the_releases() {
+        let dir = seeded("off-into-settings");
+        let shipped = |seat: &str| crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == format!("{seat}.md")).unwrap().1;
         change_seat(&dir, "pm", SeatChange::Enabled { value: false }).unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert!(file.contains("\nenabled: false\n"), "the off switch is in the file: {file}");
-        let (seats, errors) = crate::seat_file::load_seat_definitions(&dir);
-        assert!(errors.is_empty(), "{errors:?}");
-        assert!(!seats.iter().find(|s| s.name == "pm").unwrap().enabled, "and a reader sees it");
-
-        let again = crate::conductor::materialize_seats(&dir).unwrap();
-        assert!(!again.shadowed.contains(&"pm.md".to_string()), "still this app's writing: {again:?}");
+        assert!(!SeatSettings::load(&dir).unwrap().is_enabled("pm"), "the off switch is stored");
+        assert_eq!(fs::read_to_string(dir.join("pm.md")).unwrap(), shipped("pm"), "the role text is the release's");
+        assert!(!seats_view(&dir).seats.iter().find(|s| s.name == "pm").unwrap().enabled, "and the page shows it off");
 
         change_seat(&dir, "pm", SeatChange::Enabled { value: true }).unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert!(!file.contains("enabled:"), "on again: the line is gone, not flipped: {file}");
+        assert!(SeatSettings::load(&dir).unwrap().is_enabled("pm"));
     }
 
-    /// Sprint 28h S12: a seat file carrying the engine's optional `schedule_gate:` is a seat the
-    /// view shows with no error, and the app's own rewrite of the file (the off switch) keeps the line.
+    /// Sprint 28h S12: a seat file carrying the engine's optional `schedule_gate:` is a seat the view shows with no error. Since
+    /// 28h-bugfixes D1 a line the person added to the release's text is kept as a backup when the deploy next runs, and belongs in
+    /// the person's own text of the role.
     #[test]
-    fn a_seat_carrying_a_schedule_gate_shows_in_the_view_with_no_error_and_keeps_the_line() {
+    fn a_seat_carrying_a_schedule_gate_shows_in_the_view_with_no_error_and_the_edit_is_kept_as_a_backup() {
         let dir = seeded("gate-in-view");
         let path = dir.join("pm.md");
         let shipped = fs::read_to_string(&path).unwrap();
-        let with_gate = shipped.replacen(
-            "\nname: pm\n",
-            "\nname: pm\nschedule_gate: get_diagnostics {\"severity\": \"error\"}\n",
-            1,
-        );
+        let with_gate = shipped.replacen("\nname: pm\n", "\nname: pm\nschedule_gate: get_diagnostics {\"severity\": \"error\"}\n", 1);
         assert_ne!(with_gate, shipped, "the fixture line went in");
         fs::write(&path, &with_gate).unwrap();
 
@@ -885,92 +827,62 @@ mod tests {
         assert!(view.seats.iter().any(|s| s.name == "pm"), "and the seat is listed");
 
         change_seat(&dir, "pm", SeatChange::Enabled { value: false }).unwrap();
-        let file = fs::read_to_string(&path).unwrap();
-        assert!(file.contains("\nschedule_gate: get_diagnostics {\"severity\": \"error\"}\n"), "{file}");
+        assert_eq!(fs::read_to_string(dir.join("backups").join("pm.md")).unwrap(), with_gate, "the person's line is kept");
         assert!(seats_view(&dir).errors.is_empty());
     }
 
-    /// The brain choice reaches the one place a hire reads — the seat FILE — and does so as this
-    /// app's own writing, so the seat keeps receiving shipped updates; Reset takes it back out.
+    /// The brain choice is kept in the settings file the engine lays over the role text (28h-bugfixes D1); the role text stays the
+    /// release's; Reset takes the choice back out.
     #[test]
-    fn a_chosen_brain_is_written_into_the_seat_file_the_hire_reads_and_reset_removes_it() {
-        let dir = seeded("brain-into-file");
-        change_seat(&dir, "pm", SeatChange::Brain {
-            brain: "codex".into(),
-            model: None,
-        })
-        .unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert!(file.contains("\nbrain: codex\n"), "the hire reads this line: {file}");
-        assert!(!file.contains("\nmodel:"), "no model was chosen, so none is written");
-
+    fn a_chosen_brain_is_kept_in_the_settings_file_and_reset_removes_it() {
+        let dir = seeded("brain-into-settings");
+        let shipped = |seat: &str| crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == format!("{seat}.md")).unwrap().1;
+        change_seat(&dir, "pm", SeatChange::Brain { brain: "codex".into(), model: None }).unwrap();
+        assert_eq!(SeatSettings::load(&dir).unwrap().brain("pm"), Some(("codex", None)));
+        assert_eq!(fs::read_to_string(dir.join("pm.md")).unwrap(), shipped("pm"), "the role text is the release's");
         let row = seats_view(&dir).seats.into_iter().find(|s| s.name == "pm").unwrap();
-        assert_eq!((row.brain.as_str(), row.model.as_deref()), ("codex", None));
         assert!(row.customised, "a chosen brain is a customisation Reset can undo");
 
-        // A redeploy keeps it, and does NOT report the seat as edited by the user: the choice is
-        // part of what this app wrote, so shipped stance updates keep reaching the seat.
-        let again = crate::conductor::materialize_seats(&dir).unwrap();
-        assert!(!again.shadowed.contains(&"pm.md".to_string()), "{again:?}");
-        assert!(fs::read_to_string(dir.join("pm.md")).unwrap().contains("\nbrain: codex\n"));
-
-        // A model goes with the brain it was tested on.
-        change_seat(&dir, "pm", SeatChange::Brain {
-            brain: "claude-code".into(),
-            model: Some("sonnet".into()),
-        })
-        .unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert!(file.contains("\nbrain: claude-code\nmodel: sonnet\n"), "{file}");
-        assert_eq!(file.matches("brain:").count(), 1, "replaced, not appended");
+        change_seat(&dir, "pm", SeatChange::Brain { brain: "claude-code".into(), model: Some("sonnet".into()) }).unwrap();
+        assert_eq!(SeatSettings::load(&dir).unwrap().brain("pm"), Some(("claude-code", Some("sonnet"))));
 
         change_seat(&dir, "pm", SeatChange::Reset).unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert!(!file.contains("brain:") && !file.contains("\nmodel:"), "reset takes this build's seat: {file}");
+        assert_eq!(SeatSettings::load(&dir).unwrap().brain("pm"), None, "reset takes the choice back");
+        assert_eq!(fs::read_to_string(dir.join("pm.md")).unwrap(), shipped("pm"));
     }
 
-    /// S16-37. The engine refuses a hire on a brain whose writes are held only by an instruction
-    /// (cursor) unless the seat's file says `accepts_uncontained_writes: true`. Choosing that brain
-    /// in this view IS the user's word, so the line is written with it — and only with it: a stale
-    /// opt-in must not outlive the choice that gave it.
+    /// S16-37. The engine refuses a hire on a brain whose writes are held only by an instruction (cursor) unless the role says
+    /// `accepts_uncontained_writes: true`. Choosing that brain in this view IS the person's word, so it is stored with the choice,
+    /// and only with it, and the engine lays it over the role text (28h-bugfixes D1).
     #[test]
-    fn choosing_a_brain_held_only_by_an_instruction_writes_the_opt_in_the_hire_checks() {
+    fn choosing_a_brain_held_only_by_an_instruction_stores_the_opt_in_the_hire_checks() {
         let dir = seeded("brain-opt-in");
-        change_seat(&dir, "pm", SeatChange::Brain { brain: "cursor".into(), model: None })
-            .unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert!(
-            file.contains("\nbrain: cursor\naccepts_uncontained_writes: true\n"),
-            "the hire reads this line, beside the brain it belongs to: {file}"
-        );
-
-        // A redeploy keeps it exactly once.
-        crate::conductor::materialize_seats(&dir).unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert_eq!(file.matches("accepts_uncontained_writes:").count(), 1, "{file}");
-
-        // Switching to a brain a mechanism contains removes it again.
-        change_seat(&dir, "pm", SeatChange::Brain { brain: "codex".into(), model: None })
-            .unwrap();
-        let file = fs::read_to_string(dir.join("pm.md")).unwrap();
-        assert!(file.contains("\nbrain: codex\n"), "{file}");
-        assert!(!file.contains("accepts_uncontained_writes"), "no stale opt-in: {file}");
+        let opt_in = |dir: &Path| SeatSettings::load(dir).unwrap().seats.get("pm").and_then(|o| o.accepts_uncontained_writes);
+        change_seat(&dir, "pm", SeatChange::Brain { brain: "cursor".into(), model: None }).unwrap();
+        assert_eq!(opt_in(&dir), Some(true), "the word goes with the brain only an instruction holds");
+        change_seat(&dir, "pm", SeatChange::Brain { brain: "codex".into(), model: None }).unwrap();
+        assert_eq!(opt_in(&dir), None, "no stale opt-in for a brain a mechanism contains");
     }
 
-    /// The strip matters on the path that starts from an EXISTING file (an edited seat whose
-    /// brain is being changed), where a line left by an earlier choice is really there.
+    /// 28h-bugfixes D1, row C27-41: settings an earlier build wrote into a role text move into the settings file once, and a
+    /// line the shipped text carries itself is not mistaken for a choice.
     #[test]
-    fn choosing_a_brain_replaces_an_existing_opt_in_instead_of_keeping_or_doubling_it() {
-        let existing = "---\nname: pm\nbrain: cursor\naccepts_uncontained_writes: true\ntools: []\n---\nbody\n";
+    fn settings_an_earlier_build_wrote_into_a_role_text_move_into_the_settings_file() {
+        let shipped = "---\nname: pm\nreplace_at: 256k\n---\nbody\n";
+        let deployed = "---\nname: pm\nbrain: cursor\nmodel: fast\nenabled: false\nreplace_at: 256k\nparent: main\nrole: lead\n---\nbody\n";
+        let mut settings = SeatSettings::default();
 
-        let to_codex = seat_file_content(existing, Some(("codex", None)), true, None, None);
-        assert!(!to_codex.contains("accepts_uncontained_writes"), "stale opt-in kept: {to_codex}");
-        assert!(to_codex.contains("\nbrain: codex\n"), "{to_codex}");
+        assert!(settings.adopt_lines_of("pm", deployed, shipped), "something was taken");
+        assert_eq!(settings.brain("pm"), Some(("cursor", Some("fast"))));
+        assert!(!settings.is_enabled("pm"));
+        assert_eq!(settings.limit("pm"), None, "the shipped text's own size is not a choice");
+        assert_eq!(settings.workflow("pm").map(|w| (w.parent.as_str(), w.role.as_str())), Some(("main", "lead")));
+        assert!(!settings.adopt_lines_of("pm", deployed, shipped), "a second pass takes nothing");
 
-        let to_cursor = seat_file_content(existing, Some(("cursor", None)), true, None, None);
-        assert_eq!(to_cursor.matches("accepts_uncontained_writes:").count(), 1, "doubled: {to_cursor}");
-        assert_eq!(seat_file_content(&to_cursor, Some(("cursor", None)), true, None, None), to_cursor,
-            "applying it twice changes nothing");
+        let mut chosen_since = SeatSettings::default();
+        chosen_since.set_brain("pm", "codex".into(), None);
+        chosen_since.adopt_lines_of("pm", deployed, shipped);
+        assert_eq!(chosen_since.brain("pm"), Some(("codex", None)), "a choice made since is not overwritten");
     }
 
     #[test]

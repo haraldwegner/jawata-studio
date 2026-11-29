@@ -4134,23 +4134,16 @@ impl ManagerService {
                 Ok(seat_report) => {
                     // v3.7.7 (the seat-staleness bug, ruled major): what the
                     // materialization DID is part of the deploy result —
-                    // refreshed seeds, pre-manifest migrations (backed up
-                    // beside the file), and user edits shadowing this build's
-                    // content are each named, never silent.
+                    // refreshed seeds and copies kept as backups (28h-bugfixes D1)
+                    // are each named, never silent.
                     if !seat_report.refreshed.is_empty() {
                         changed_sections
                             .push(format!("seatsRefreshed: {}", seat_report.refreshed.join(", ")));
                     }
-                    if !seat_report.migrated.is_empty() {
+                    if !seat_report.backed_up.is_empty() {
                         changed_sections.push(format!(
-                            "seatsMigrated (old copy kept as *.pre-refresh): {}",
-                            seat_report.migrated.join(", ")
-                        ));
-                    }
-                    if !seat_report.shadowed.is_empty() {
-                        changed_sections.push(format!(
-                            "seatsShadowedByYourEdits (this build ships a newer {}; your version stays)",
-                            seat_report.shadowed.join(", ")
+                            "seatsBackedUp (a copy this app did not write is kept in seats/backups, the Seats page names it; the role runs on this release's text): {}",
+                            seat_report.backed_up.join(", ")
                         ));
                     }
                     let (seats, seat_errors) = crate::seat_file::load_seat_definitions(&seats_dir);
@@ -13922,11 +13915,13 @@ mod tests {
         let mut service = service_over(&dir);
         let seats_dir = service.config_store.paths().config_dir.join("seats");
         fs::create_dir_all(&seats_dir).unwrap();
+        // The fixture seats are the person's own texts of those two roles (28h-bugfixes D1: `own/`, which every reader takes
+        // before the release's text and the deploy never touches); the release's texts of every role are seeded beside them.
+        let own_dir = seats_dir.join(crate::conductor::OWN_FOLDER);
+        fs::create_dir_all(&own_dir).unwrap();
         for file in ["architect.md", "review.md"] {
-            fs::copy(fixture_seats_dir.join(file), seats_dir.join(file)).unwrap();
+            fs::copy(fixture_seats_dir.join(file), own_dir.join(file)).unwrap();
         }
-        // Recorded as user-edited, so materialization keeps the fixture seats and seeds the rest.
-        fs::write(seats_dir.join(".seeded.json"), r#"{"architect.md":"fixture","review.md":"fixture"}"#).unwrap();
         service.engine_verbs_stub = Some(Some(crate::engine_floor::surface_verbs()));
 
         let wanted = ["refactor", "review", "autocontinue", "autocontinue-off"];

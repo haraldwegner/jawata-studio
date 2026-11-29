@@ -4,7 +4,7 @@
 //! The ENGINE owns the rules. Its `SeatTree` lays three keys of the seat files, `parent:`, `role:` and
 //! `escalates_to:`, over the signed tree and refuses the whole result when a rule is broken. This module
 //! is the studio's half: it keeps the person's placement as a seat setting (like the brain), writes
-//! the three lines into the deployed seat file (`seat_settings::seat_file_content`), and refuses a
+//! the three settings into the settings file the engine lays over the role text (28h-bugfixes D1), and refuses a
 //! placement BEFORE it is stored, with the engine's own reasons, so the person is never shown a
 //! change the engine would then throw away.
 //!
@@ -366,20 +366,24 @@ mod tests {
         assert!(!def.changes_code, "the tester changes no code");
     }
 
+    /// 28h-bugfixes D1: a placement is kept in the settings file, which the engine lays over the role text; the role text stays
+    /// the release's, and the default takes the placement back.
     #[test]
-    fn a_placement_is_written_into_the_seat_file_and_taken_back_by_the_default() {
+    fn a_placement_is_stored_in_the_settings_file_and_taken_back_by_the_default() {
         let seats = deployed("written");
+        let shipped = crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == "cataloguer.md").unwrap().1;
         place(&seats, "cataloguer", "pm", "reviewer", None).unwrap();
 
-        let file = fs::read_to_string(seats.join("cataloguer.md")).unwrap();
-        assert!(file.contains("\nparent: pm\nrole: reviewer\nescalates_to: \n"), "{file}");
+        let stored = SeatSettings::load(&seats).unwrap();
+        let workflow = stored.workflow("cataloguer").expect("the placement is stored");
+        assert_eq!((workflow.parent.as_str(), workflow.role.as_str()), ("pm", "reviewer"));
+        assert_eq!(fs::read_to_string(seats.join("cataloguer.md")).unwrap(), shipped, "the role text is the release's");
         let row = workflow_view(&seats).rows.into_iter().find(|r| r.name == "cataloguer").unwrap();
         assert_eq!((row.parent.as_str(), row.placed), ("pm", true));
         assert_eq!(row.signed.unwrap().parent, "chief-engineer", "the row still says where the signed tree puts it");
 
         change_seat(&seats, "cataloguer", SeatChange::WorkflowDefault).unwrap();
-        let back = fs::read_to_string(seats.join("cataloguer.md")).unwrap();
-        assert!(!back.contains("parent:") && !back.contains("escalates_to:"), "{back}");
+        assert!(SeatSettings::load(&seats).unwrap().workflow("cataloguer").is_none());
         assert!(!workflow_view(&seats).rows.into_iter().find(|r| r.name == "cataloguer").unwrap().placed);
     }
 
@@ -473,19 +477,20 @@ mod tests {
         assert!(refusals.iter().any(|r| r.contains("role is 'boss', which is none of lead, worker or reviewer")), "{refusals:?}");
     }
 
+    /// 28h-bugfixes D1: taking a seat back to its signed place clears the stored placement, also for a role whose text the
+    /// person edited; that edit is kept as a backup and belongs in the person's own text of the role.
     #[test]
-    fn taking_a_seat_back_removes_the_lines_from_a_file_the_person_edited() {
+    fn taking_a_seat_back_clears_the_placement_and_keeps_an_edit_as_a_backup() {
         let seats = deployed("edited");
         place(&seats, "cataloguer", "pm", "reviewer", None).unwrap();
-        // the person edits the stance, so the deploy keeps the file as it is from now on
         let path = seats.join("cataloguer.md");
-        fs::write(&path, format!("{}\nan edit of the stance\n", fs::read_to_string(&path).unwrap())).unwrap();
+        let edited = format!("{}\nan edit of the stance\n", fs::read_to_string(&path).unwrap());
+        fs::write(&path, &edited).unwrap();
 
         change_seat(&seats, "cataloguer", SeatChange::WorkflowDefault).unwrap();
 
-        let after = fs::read_to_string(&path).unwrap();
-        assert!(after.contains("an edit of the stance"), "the person's edit is kept");
-        assert!(!after.contains("parent:") && !after.contains("escalates_to:"), "{after}");
+        assert!(SeatSettings::load(&seats).unwrap().workflow("cataloguer").is_none(), "the placement is taken back");
+        assert_eq!(fs::read_to_string(seats.join("backups").join("cataloguer.md")).unwrap(), edited, "the person's edit is kept");
     }
 
     #[test]
