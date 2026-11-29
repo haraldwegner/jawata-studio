@@ -2162,6 +2162,12 @@ impl ManagerService {
         results
     }
 
+    /// 28h-bugfixes D1 (plan step 1.5): the release's role texts are written at every start, as at every deploy and page opening, so the engines
+    /// read this release's text after an update even before anything is deployed. A copy this app did not write is kept in the backups first.
+    pub fn release_role_texts_at_start(&self) -> Result<crate::conductor::SeatMaterialization, String> {
+        crate::conductor::materialize_seats(&self.seats_dir())
+    }
+
     /// Sprint 21a (item E): GC the historically scattered `.bak` files (dry-run first).
     /// Sweeps the dirs jawata-studio ever wrote beside: `$HOME`, `~/.claude`, `~/.cursor`,
     /// the studio config dir, and every registered project dir.
@@ -14599,6 +14605,23 @@ judge was never told to give"
         let named = |file: &str| claude.validation_errors.iter().any(|e| e.contains(file) && e.contains("jawata-alpha-ws") && e.contains("mcp__jawata__"));
         assert!(named(&rule), "the deploy does not name the instruction file's line: {:?}", claude.validation_errors);
         assert!(named(&display_path(&settings_file)), "the deploy does not name the settings file's line: {:?}", claude.validation_errors);
+    }
+
+    /// 28h-bugfixes D1 (plan step 1.5): at start the studio writes every role's release text, with no deploy, and keeps a copy it did not write.
+    #[test]
+    fn the_release_role_texts_are_written_at_start() {
+        let dir = unique_tempdir("role-texts-at-start");
+        let service = service_over(&dir);
+        let seats = service.seats_dir();
+        crate::conductor::materialize_seats(&seats).unwrap();
+        let file = seats.join("chief-engineer.md");
+        fs::write(&file, "---\nname: chief-engineer\ntools: [lookup, files]\n---\nan older release's text\n").unwrap();
+
+        let report = service.release_role_texts_at_start().unwrap();
+
+        let release = crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == "chief-engineer.md").unwrap().1;
+        assert_eq!(fs::read_to_string(&file).unwrap(), release, "the role does not run on this release's text after a start");
+        assert_eq!(report.backed_up, ["chief-engineer.md"], "the copy this app did not write was not kept");
     }
 
     /// 28h-bugfixes D3: the compaction size chosen for main is kept in the studio's settings file and nowhere else; a deploy writes it into no
