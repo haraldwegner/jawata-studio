@@ -138,8 +138,9 @@ def tail(path, lines=15):
         return str(error)
 
 
-def write_routes(path, engines):
-    workspaces = [{"name": e.name, "url": e.url(), "token": e.token} for e in engines]
+def write_routes(path, engines, dropped=None):
+    """The routes file the forwarder reads, as the studio writes it; `dropped` names a workspace left out (the planted break)."""
+    workspaces = [{"name": e.name, "url": e.url(), "token": e.token} for e in engines if e.name != dropped]
     tmp = path + ".next"
     with open(tmp, "w") as handle:
         json.dump({"workspaces": workspaces}, handle)
@@ -170,7 +171,10 @@ def main():
     parser.add_argument("--model", default="haiku")
     parser.add_argument("--budget", type=float, default=0.60)
     parser.add_argument("--evidence", help="a file the evidence is written to as well")
+    parser.add_argument("--plant-break", choices=["drop-workspace"],
+                        help="prove the check can fail: the forwarder is given routes without workspace C, so it cannot reach it")
     options = parser.parse_args()
+    dropped = "C" if options.plant_break == "drop-workspace" else None
     if not options.claude or not os.path.isfile(os.path.join(options.dist, "jawata.jar")) or not os.access(options.forwarder, os.X_OK):
         print("COULD NOT RUN: claude, the engine distribution or the forwarder program is missing")
         return 2
@@ -194,7 +198,9 @@ def main():
         keys = {engine.name: engine.project_key() for engine in engines}
         say(f"engines: " + ", ".join(f"{e.name} on {e.port} holding {keys[e.name]}" for e in engines))
         routes = os.path.join(root, "routes.json")
-        write_routes(routes, engines)
+        write_routes(routes, engines, dropped)
+        if dropped:
+            say(f"PLANTED BREAK: the routes the forwarder reads leave out workspace {dropped}")
 
         one = os.path.join(root, "one.json")
         three = os.path.join(root, "three.json")
@@ -249,7 +255,7 @@ def main():
         b = engines[1]
         b.stop()
         b.start()
-        write_routes(routes, engines)
+        write_routes(routes, engines, dropped)
         say(f"4. engine B restarted on {b.port}; the routes file rewritten")
         second = send(f"Call search_symbols once more with query={SAMPLES['B'][1]} and projectKey={keys['B']}, "
                       "then reply CALL5: followed by the filePath of its first result, or NONE, or the error you got.")

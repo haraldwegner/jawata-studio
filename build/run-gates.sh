@@ -23,10 +23,18 @@
 # exists for. Its subject is code BUILT AND NOT WIRED, which you want to hear about
 # while you still remember writing it.
 #
-# Usage:  build/run-gates.sh
+# Usage:  build/run-gates.sh             the local gates
+#         build/run-gates.sh --release   the local gates, then the release-only gates (the one-server check, which
+#                                        starts three engines and a real Claude session and so is not run per commit)
 # Exit:   0 = everything green · 1 = a gate failed · 2 = a gate COULD NOT RUN
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RELEASE=0
+case "${1:-}" in
+    --release) RELEASE=1 ;;
+    "") ;;
+    *) echo "usage: build/run-gates.sh [--release]"; exit 2 ;;
+esac
 
 # THE HOOK SIDECAR FIRST, as the release job does (REL44-1, caught in the act at the 4.4.1 gate).
 # tauri.conf.json declares externalBin ["binaries/jawata-hook"], and Tauri's build script copies
@@ -184,4 +192,19 @@ fi
 #     silent wiring, and it is recorded here so the next reader meets it.
 echo
 echo "ALL LOCAL GATES GREEN."
+if [ "$RELEASE" -eq 0 ]; then
+    exit 0
+fi
+
+echo
+echo "=== release gate: the one server reaches every workspace ==="
+# 28h-bugfixes D2, step 1.9: the same script the engine's and the chat's release gates call. Exit 2 is "nothing was checked".
+"$ROOT/build/one-server-gate.sh"
+ONE=$?
+if [ "$ONE" -ne 0 ]; then
+    echo "RELEASE GATE FAILED: the one-server check (exit $ONE)."
+    exit "$ONE"
+fi
+echo
+echo "ALL LOCAL AND RELEASE GATES GREEN."
 exit 0
