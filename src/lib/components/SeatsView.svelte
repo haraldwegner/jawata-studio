@@ -146,6 +146,21 @@
     }
   }
 
+  /** 28h-bugfixes D1: moves a role between its own text and this release's text. */
+  async function applyRoleText(seat: string, change: SeatChange) {
+    if (busy) return;
+    busy = true;
+    actionError = "";
+    try {
+      view = await seatChange(seat, change);
+      dispatch("changed");
+    } catch (error) {
+      actionError = String(error);
+    } finally {
+      busy = false;
+    }
+  }
+
   /** Selects the filled-in name, so that typing replaces it. */
   const selectName = (input: HTMLInputElement) => {
     input.focus();
@@ -291,6 +306,12 @@
   const SIZES = [["256k", "256k"], ["512k", "512k"], ["768k", "768k"], ["none", "no limit"]];
   const SIZE_HINT = "At this size a hired agent finishes its step and reports, and its lead hires a fresh one for what is left. No limit: the agent compacts itself.";
   const PICK_HINT = "Picking a configuration replaces what the roles below show. The next hire uses it. Running hires are not changed.";
+  const ROLE_TEXTS_HINT = "A role normally runs on the text this studio release ships, and every deploy writes it new. A role listed here runs on your own text instead, or had a copy you changed, which the deploy kept before it wrote the release's text.";
+  const OWN_TEXT_HINT = "This role runs on your own text, not on this release's. The engine reads it first; the deploy never changes it.";
+  const MISSING_TOOLS_HINT = "Tools this release's text of the role lists that your own text does not. A hire of this role is refused these tools until you take the release's text or add them to your own.";
+  const TAKE_RELEASE_HINT = "The role runs on this release's text again, and every later release's. Your own text is kept below as a copy, so you can go back to it.";
+  const KEPT_COPY_HINT = "A copy of this role's text that this studio did not write, kept by the deploy before it wrote this release's text. The role runs on the release's text now.";
+  const USE_AS_OWN_HINT = "The role runs on this copy from now on, as your own text, until you take the release's text. A release no longer changes it, so new tools a release adds do not reach it.";
   const SAVE_HINT = "Stores every role's model and compaction size, as shown, under a name. An existing name is overwritten.";
   onMount(() => {
     void load();
@@ -368,6 +389,28 @@
       {/if}
       <span class="muted">{said}</span>
     </div>
+    {#if view.ownTexts.length > 0 || view.backups.length > 0}
+      <section class="seat-group role-texts">
+        <h3 title={ROLE_TEXTS_HINT}>Role texts that are not this release's</h3>
+        {#each view.ownTexts as own (own.seat)}
+          <div class="role-text">
+            <span class="seat-name" title={OWN_TEXT_HINT}>{own.seat}</span>
+            <span title={OWN_TEXT_HINT}>runs on your own text of {own.date || "an unknown day"}</span>
+            {#if own.missingTools.length > 0}
+              <span class="project-error" title={MISSING_TOOLS_HINT}>lacks {own.missingTools.join(", ")}</span>
+            {/if}
+            <button type="button" disabled={disabled || busy} title={TAKE_RELEASE_HINT} on:click={() => applyRoleText(own.seat, { setting: "takeRelease" })}>Take the release's text</button>
+          </div>
+        {/each}
+        {#each view.backups as kept (kept.file)}
+          <div class="role-text">
+            <span class="seat-name" title={KEPT_COPY_HINT}>{kept.seat}</span>
+            <span title={KEPT_COPY_HINT}>a copy kept on {kept.date || "an unknown day"} ({kept.file}); the role runs on the release's text</span>
+            <button type="button" disabled={disabled || busy} title={USE_AS_OWN_HINT} on:click={() => applyRoleText(kept.seat, { setting: "useAsOwn", file: kept.file })}>Use as my own text</button>
+          </div>
+        {/each}
+      </section>
+    {/if}
     {#each groups as group (group.title)}
       <section class="seat-group">
         <h3 title={group.hint}>{group.title}</h3>
@@ -504,6 +547,13 @@
 </section>
 
 <style>
+  .role-text {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin: 0.25rem 0;
+  }
   .seat-group {
     display: grid;
     gap: 0.5rem;

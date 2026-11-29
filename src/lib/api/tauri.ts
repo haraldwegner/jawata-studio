@@ -910,6 +910,27 @@ export interface SeatsView {
   configurations: string[];
   current: string | null;
   changed: boolean;
+  /** 28h-bugfixes D1: the roles that run on the person's own text (in `own/`), with its date and what this release's text lists that it lacks. */
+  ownTexts: OwnText[];
+  /** Copies the deploy kept before this release's text replaced them; each can become the role's own text. */
+  backups: KeptCopy[];
+}
+
+/** A role that runs on the person's own text. */
+export interface OwnText {
+  seat: string;
+  /** The day the own text was last written, YYYY-MM-DD. */
+  date: string;
+  /** Tools this release's text of the role lists that the own text does not. */
+  missingTools: string[];
+}
+
+/** A copy of a role's text the deploy kept before this release's text replaced it. */
+export interface KeptCopy {
+  seat: string;
+  /** Its file name in the backups folder, which "use as my own text" names. */
+  file: string;
+  date: string;
 }
 
 /** One setting per request, so a call cannot name two at once. */
@@ -923,7 +944,11 @@ export type SeatChange =
   /** 28h D51: where the seat sits in the workflow. Refused with the engine's reasons when the tree would break a rule. */
   | { setting: "workflow"; parent: string; role: string; escalatesTo: string | null }
   /** Takes the seat back to the signed place. */
-  | { setting: "workflowDefault" };
+  | { setting: "workflowDefault" }
+  /** 28h-bugfixes D1: the role leaves its own text (kept as a copy) and runs on this release's text. */
+  | { setting: "takeRelease" }
+  /** 28h-bugfixes D1: a kept copy becomes the role's own text. */
+  | { setting: "useAsOwn"; file: string };
 
 /** What one test run through a brain showed. */
 export interface ProbeResult {

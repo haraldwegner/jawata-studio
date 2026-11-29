@@ -150,7 +150,7 @@ fn content_hash(body: &str) -> String {
 
 /// Keeps `content` of `file` in the backups folder: as `<file>` when no backup of that name exists or it holds the
 /// same text, else under the next free `<stem>.<n>.md`, so no earlier backup is overwritten.
-fn back_up(seats_dir: &Path, file: &str, content: &str) -> Result<(), String> {
+pub(crate) fn back_up(seats_dir: &Path, file: &str, content: &str) -> Result<(), String> {
     let folder = seats_dir.join(BACKUPS_FOLDER);
     fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
     let stem = file.trim_end_matches(".md");

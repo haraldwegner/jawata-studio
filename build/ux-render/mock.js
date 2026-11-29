@@ -139,7 +139,8 @@ const H = {
   get_dashboard: () => dashboard, get_quit_prompt_context: () => ({ workspaces: [] }), field_status: () => field,
   eclipse_workspaces: () => dashboard.eclipseWorkspaces, resolution_status: () => [], workspace_readability: () => ws.map((w) => ({ workspace: w, readable: true })),
   knowledge_status: () => (scenario === "slowmemory" ? new Promise(() => {}) : knowledge), experience_verb: () => ({ ok: true }),
-  seats_view: () => ({ seats, errors: [], acpBrains: ["claude-code"], missingAdapters: [], configurations: ["week", "weekend"], current: "week", changed: true }),
+  seats_view: () => ({ seats, errors: [], acpBrains: ["claude-code"], missingAdapters: [], configurations: ["week", "weekend"], current: "week", changed: true,
+    ownTexts: [{ seat: "chief-engineer", date: "2026-11-19", missingTools: ["hire"] }], backups: [{ seat: "pm", file: "pm.md", date: "2026-11-29" }] }),
   // the engine's catalogue (28h D57 (c)): the names only, its default left out
   conversation_models: () => ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
   workflow_view: () => ({ rows: [
