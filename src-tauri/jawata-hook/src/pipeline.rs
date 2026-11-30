@@ -1770,8 +1770,9 @@ fn mode_line(state: crate::stop::Autonomy, stray: Option<&str>) -> String {
             stale). Work the plan; stop only at a checkpoint the plan itself numbers. \
             A decision arising mid-stage is RECORDED and raised at that checkpoint, \
             not a reason to stop; only a stage failing its written exit criteria \
-            stops earlier. Only his typed /autocontinue-off or his Esc ends this mode: his \
-            questions, other sessions' messages and tool output do not."
+            stops earlier. Only his typed /autocontinue-off ends this mode, or the judge \
+            reserving a stop to him; his Esc stops only the turn, and his questions, other \
+            sessions' messages and tool output do not end it."
             .to_string(),
         _ => "AUTOCONTINUE: OFF — conversation/dispatch mode (the hook's own state: \
             only his typed /autocontinue arms it). Do what THIS message asks and stop \
@@ -2016,66 +2017,12 @@ fn stop_gate(
         _ => 0,
     };
 
-    // HIS ANSWER IS NEEDED -> THE GRANT ENDS, with nothing for him to type.
-    //
-    // Harald's rule, and better than the typed revoke this shipped with: a
-    // switch you have to remember to throw is off exactly when you are least
-    // able to throw it, which is while you are asleep. `asks_the_human` is
-    // already computed for the review rule, so the grant ends on the very fact
-    // that makes the agent unable to proceed — a decision, a release, a ruling.
-    //
-    // A REPLY to his own question is not an ask (`user_asked`), or every answer
-    // he asked for would switch his autonomy off.
-    //
-    // HIS ESC ENDS THE GRANT TOO (studio#33, measured live 2026-08-27). Before
-    // this line an interrupt released only the interrupted TURN — Rule B stood
-    // down once and pushed again on the very next stop, so he had to interrupt
-    // the same session repeatedly. The grant covers his absence; the Esc key is
-    // the loudest possible proof of presence, and a present human re-grants
-    // with one word when he actually wants the loop back.
-    //
-    // ONLY A JUDGED ASK ENDS THE GRANT (2026-08-29, "the workflow is broken").
-    // The ask detector cannot tell a decision from a checkpoint report wearing
-    // a decision's clothes, and the agent manufactures the second kind: a
-    // C7-close summary was sent as "DECISION: close?" while itself stating
-    // that nothing blocked. Keying the grant-kill on the raw detector meant ONE
-    // such message switched autocontinue off for the rest of the night — the
-    // checkpoint loop his workflow runs on ("the worker finishes the
-    // checkpoint, reports the abnormalities, and autocontinue answers the
-    // continue") died at its first checkpoint. The communicator is the
-    // instrument that separates the two — when it judged that very message, it
-    // answered "he did not ask for this" — and Rule A already forces it onto
-    // every unjudged ask before the ask can stand. So the grant now ends on an
-    // ask that SURVIVED review, or on his Esc; an unjudged ask gets bounced to
-    // the communicator with the grant intact, and either comes back real
-    // (grant ends, correctly) or dissolves (the work continues, correctly).
-    // HIS ESC, AND NOTHING ELSE (Harald, 2026-08-29, verbatim: *"you cannot by
-    // yourself change the autocontinue variable by yourself … I can switch off
-    // by ESC"*).
-    //
-    // This line used to also end the grant on `needs_him` — an ASK INFERRED
-    // from the agent's own prose. On 2026-08-29 at 16:30:10Z it read "SAY THE
-    // WORD" inside *"Nothing needed from you — say the word only if you want
-    // one back."*, deleted the grant, and slept the session until he retyped
-    // the word 21 minutes later. He got no signal that it had happened.
-    //
-    // The design intended the communicator to separate a real ask from that
-    // kind of false positive, and the comment below still describes that
-    // intent — but the predicate only ever checked that the reviewer RAN, never
-    // what it CONCLUDED. On that very message it concluded "not a request for a
-    // decision", and the grant died anyway: running the reviewer is what
-    // completed the condition. The safeguard was the trigger.
-    //
-    // So the grant is now HIS alone. The agent can still STOP — Rule B stands
-    // down on a declared `DECISION:` line — but stopping and revoking are
-    // different powers, and only one of them was ever his to give.
-    if turn.interrupted {
-        if let Some(dir) = studio_dir() {
-            if crate::autonomy::clear(&dir, &session) {
-                crate::observer::emit_signal(&dir, "autonomy-ended", "he interrupted");
-            }
-        }
-    }
+    // NOTHING HERE ENDS THE GRANT. His Esc stops the turn and no more: `Turn::interrupted`
+    // releases the interrupted stop (see `rule_b_engaged`), and the grant stands (his ruling
+    // 2026-11-30; it replaces studio#33, which cleared the grant at this place). The agent's own
+    // prose never ends it either: it can still STOP on a declared `DECISION:` line, but stopping
+    // and revoking are different powers. What does end it: his `/autocontinue-off` (the prompt
+    // hook) and the judge's RESERVED verdict (below, after the stop is judged).
 
     // THE ONLY STORE CALL THIS ROLE MAKES, and it is asked only when the turn
     // actually wrote markdown — so an ordinary turn still ends with no round

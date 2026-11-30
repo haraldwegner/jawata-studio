@@ -25,13 +25,9 @@
 //! expired when he next spoke would be revoked by the first question he asked,
 //! and answering a question is precisely where the agent has been stopping.
 //!
-//! **It ends by itself the moment his answer is genuinely needed** — a decision,
-//! a release, anything the agent cannot settle alone. Harald's rule, and it is
-//! better than the typed revoke words this module first shipped with: a switch
-//! you have to remember to throw is off exactly when you are least able to throw
-//! it, which is while you are asleep. The condition is already computed by the
-//! gate as `Turn::asks_the_human`, so the grant ends on the same fact that makes
-//! the agent stop being able to proceed.
+//! **Besides his `/autocontinue-off`, one thing ends it:** the judge's RESERVED verdict on a
+//! stop (a showstopper, a redesign, a release decision, or no open step). His Esc stops the
+//! turn and leaves it on (2026-11-30).
 //!
 //! # The wedge, and the shape of the bound
 //!
@@ -363,20 +359,13 @@ pub fn empty_turns(base: &Path, session: &str) -> u32 {
 
 /// End the grant.
 ///
-/// HIS ESC, OR ANY MESSAGE HE TYPES — and nothing of the agent's, ever. That
-/// second caller is new in v3.17.2 (see [`note_prompt`]): his arrival ends the
-/// grant, because the grant covers his absence. What has not changed, and is
-/// the part that matters, is who may call this: only him. This used to be
-/// called on the agent's own message too, whenever a phrase list guessed it was
-/// asking for something — and on
-/// 2026-08-29 that guess fired on "SAY THE WORD" inside the sentence *"Nothing
-/// needed from you"*, destroyed the grant, and slept the session until he
-/// retyped the word. Harald's ruling, verbatim: *"you cannot by yourself change
-/// the autocontinue variable by yourself … I can switch off by ESC."*
+/// TWO CALLERS: his typed `/autocontinue-off` (see [`note_prompt`]) and the judge's RESERVED
+/// verdict on a stop. His Esc is not one (his ruling 2026-11-30: it stops the turn and leaves
+/// autocontinue on). The agent's own prose is not one either: on 2026-08-29 a phrase list read
+/// "SAY THE WORD" inside *"Nothing needed from you"*, destroyed the grant and slept the session.
 ///
-/// The agent can still STOP — Rule B stands down on a declared `DECISION:`
-/// line. Stopping and revoking are different powers, and only the second one
-/// was ever his to give.
+/// The agent can still STOP — Rule B stands down on a declared `DECISION:` line. Stopping and
+/// revoking are different powers.
 pub fn clear(base: &Path, session: &str) -> bool {
     let _ = std::fs::remove_file(rounds_file(base, session));
     !session.is_empty() && std::fs::remove_file(file(base, session)).is_ok()

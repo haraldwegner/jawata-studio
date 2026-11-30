@@ -458,20 +458,18 @@ fn his_interrupt_beats_the_grant() {
     );
 }
 
-/// HIS ESC ENDS THE GRANT, NOT JUST THE TURN (studio#33, 2026-08-27).
-///
-/// Before this, an interrupt released only the interrupted turn: the grant
-/// survived, the very next stop pushed again, and he had to interrupt the same
-/// session over and over — measured live, in his words "you started to work
-/// afterwards". The Esc is the loudest proof of presence there is; a present
-/// human re-grants with one word when he wants the loop back.
+/// HIS ESC STOPS THE TURN AND LEAVES THE GRANT ON (his ruling, 2026-11-30:
+/// "It is off at the esc button. This does not make sense anymore.", and yes to
+/// "Escape only stops the turn?"). It replaces studio#33, where Esc ended the
+/// grant as well. `/autocontinue-off` is how he switches it off.
 #[test]
-fn his_esc_ends_the_grant_not_just_the_turn() {
-    let home = scratch_home("esc-ends-grant");
+fn his_esc_stops_the_turn_and_leaves_the_grant_on() {
+    let home = scratch_home("esc-keeps-grant");
     run("userprompt", &home, &prompt_payload("sess-g", "/autocontinue"));
-    let ordinary = transcript(&home, "carry on", "Stage done.");
+    // Turns that did work, so the idle valve (two empty turns in a row) decides nothing here.
+    let first = transcript_after_calls(&home, "carry on", "Stage done.", 1);
     assert!(
-        run("stop", &home, &stop_payload("sess-g", &ordinary)).contains("RULE B"),
+        run("stop", &home, &stop_payload("sess-g", &first)).contains("RULE B"),
         "precondition: the grant is live and pushing"
     );
 
@@ -481,19 +479,37 @@ fn his_esc_ends_the_grant_not_just_the_turn() {
         "the interrupted turn itself must be released"
     );
 
-    let after = run("stop", &home, &stop_payload("sess-g", &ordinary));
+    let working = transcript_after_calls(&home, "carry on", "Stage done again.", 2);
+    let after = run("stop", &home, &stop_payload("sess-g", &working));
     assert!(
-        !after.contains("RULE B"),
-        "the grant survived his Esc and pushed the next turn — the exact loop \
-         he had to keep interrupting: {after}"
+        after.contains("RULE B"),
+        "his Esc switched autocontinue off; only /autocontinue-off does that: {after}"
     );
+}
+
+/// The ordinary use of the key: he presses Esc and then types. The run is still on afterwards.
+#[test]
+fn his_esc_followed_by_a_typed_message_leaves_the_grant_on() {
+    let home = scratch_home("esc-then-type");
+    run("userprompt", &home, &prompt_payload("sess-h", "/autocontinue"));
+    let p = home.join("esc-then-type.jsonl");
+    let lines = [
+        serde_json::json!({"type":"user","message":{"role":"user","content":"carry on"}}),
+        serde_json::json!({"type":"user","message":{"role":"user","content":"[Request interrupted by user]"}}),
+        serde_json::json!({"type":"user","message":{"role":"user","content":"look at this first"}}),
+        serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Looked."}]}}),
+    ];
+    let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    std::fs::write(&p, body.join("\n") + "\n").unwrap();
+    let out = run("stop", &home, &stop_payload("sess-h", &p));
+    assert!(out.contains("RULE B"), "the stop after the answer is pushed, so the grant is on: {out}");
 }
 
 // ---------------------------------------------------------------------------------------
 // z99 (sprint 28h): AUTOCONTINUE ON THE CLAUDE PLUGIN, the four cases, through the real binary.
 //   (a) /autocontinue with an open step starts the work in the same turn, no further message.
 //   (b) a typed question leaves it on, and the run passes the next numbered checkpoint's stop.
-//   (c) his Esc, or /autocontinue-off, ends it — and the skill and the mode line say so.
+//   (c) /autocontinue-off ends it, his Esc stops only the turn — and the skill and the mode line say so.
 //   (d) /autocontinue with no open step says so and switches off.
 // ---------------------------------------------------------------------------------------
 
@@ -587,24 +603,21 @@ fn z99_b_a_question_leaves_it_on_and_the_checkpoint_stop_goes_on() {
     assert!(still.contains("RULE B"), "a RESOLVABLE verdict does not end the grant: {still}\n{log}");
 }
 
-/// (c) His Esc, or /autocontinue-off, ends it. The hook does this (his_esc_ends_the_grant_not_just_the_turn pins the
-/// behaviour); what this pins is that the two places that TELL the agent and the person say the same: the skill and the mode line.
-/// The skill used to say Esc "does not change the grant" and the mode line said only /autocontinue-off ends the mode.
+/// (c) /autocontinue-off ends it; his Esc stops only the turn (2026-11-30). his_esc_stops_the_turn_and_leaves_the_grant_on
+/// pins the behaviour; this pins that the two places that TELL the agent and the person say the same: the skill and the mode line.
 #[test]
-fn z99_c_esc_and_off_end_it_and_the_skill_and_mode_line_say_so() {
-    assert!(SKILL.contains("Esc"), "the skill names his Esc");
-    assert!(
-        !SKILL.contains("does not change the grant"),
-        "the skill must not say his Esc leaves the grant alone: the hook clears the grant on it"
-    );
+fn z99_c_off_ends_it_esc_only_stops_the_turn_and_the_skill_and_mode_line_say_so() {
+    assert!(SKILL.contains("Esc stops only the current turn"), "the skill says what his Esc does");
+    assert!(!SKILL.contains("ends the grant as well"), "the skill must not say his Esc ends autocontinue");
 
     let home = scratch_home("z99c");
     run("userprompt", &home, &prompt_payload("sess-z99c", "/autocontinue"));
     let line = run("userprompt", &home, &prompt_payload("sess-z99c", "why did you stop"));
     assert!(line.contains("AUTOCONTINUE: ON"), "the grant is on, so the mode line is the ON line: {line}");
-    assert!(line.contains("his Esc"), "the ON mode line names his Esc as what ends the mode: {line}");
+    assert!(line.contains("his Esc stops only the turn"), "the ON mode line says what his Esc does: {line}");
+    assert!(!line.contains("or his Esc ends this mode"), "the ON mode line must not say his Esc ends it: {line}");
 
-    // The control that the wording is not the whole story: the Esc really ends it.
+    // The control that the wording is not the whole story: after his Esc the run goes on.
     let working = transcript_after_calls(&home, "carry on", "Stage done.", 1);
     assert!(
         run("stop", &home, &stop_payload("sess-z99c", &working)).contains("RULE B"),
@@ -617,7 +630,12 @@ fn z99_c_esc_and_off_end_it_and_the_skill_and_mode_line_say_so() {
     );
     let after = transcript_after_calls(&home, "carry on", "Stage done again.", 2);
     let next = run("stop", &home, &stop_payload("sess-z99c", &after));
-    assert!(!next.contains("RULE B"), "his Esc ended the grant, so the next ordinary stop is not pushed: {next}");
+    assert!(next.contains("RULE B"), "the grant stands after his Esc, so the next ordinary stop is pushed: {next}");
+
+    run("userprompt", &home, &prompt_payload("sess-z99c", "/autocontinue-off"));
+    let off = transcript_after_calls(&home, "carry on", "Answered.", 3);
+    let ended = run("stop", &home, &stop_payload("sess-z99c", &off));
+    assert!(!ended.contains("RULE B"), "/autocontinue-off ends it: {ended}");
 }
 
 /// (d) /autocontinue with no open step: the agent says so and stops, the judge reserves the stop, and the grant is
