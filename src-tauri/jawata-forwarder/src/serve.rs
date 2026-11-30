@@ -475,7 +475,8 @@ mod tests {
     struct Engine {
         name: &'static str,
         url: String,
-        server: Arc<tiny_http::Server>,
+        server: Option<Arc<tiny_http::Server>>,
+        listening: Option<std::thread::JoinHandle<()>>,
         seen: Arc<Mutex<Vec<String>>>,
     }
 
@@ -485,7 +486,7 @@ mod tests {
             let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
             let seen = Arc::new(Mutex::new(Vec::new()));
             let (listening, log) = (Arc::clone(&server), Arc::clone(&seen));
-            std::thread::spawn(move || {
+            let listening = std::thread::spawn(move || {
                 for mut request in listening.incoming_requests() {
                     let session = request
                         .headers()
@@ -524,13 +525,25 @@ mod tests {
                     });
                 }
             });
-            Engine { name, url, server, seen }
+            Engine { name, url, server: Some(server), listening: Some(listening), seen }
         }
     }
 
     impl Drop for Engine {
+        /// Returns only once the stand-in is closed. Told to stop, it stays open for a moment, and a call arriving then is taken and
+        /// never answered; a person's call has no time limit, so a test would wait for ever.
         fn drop(&mut self) {
-            self.server.unblock();
+            let Some(server) = self.server.take() else { return };
+            let address = server.server_addr().to_ip().unwrap();
+            server.unblock();
+            if let Some(listening) = self.listening.take() {
+                let _ = listening.join();
+            }
+            drop(server);
+            let asked = Instant::now();
+            while std::net::TcpStream::connect(address).is_ok() && asked.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
