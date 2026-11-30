@@ -312,7 +312,9 @@ pub const APP_LINE_KEYS: [&str; 8] = [
 ];
 
 /// The seat file without the frontmatter lines this app writes itself ([`APP_LINE_KEYS`]): what is left is the role
-/// the release ships and the person may have edited. Used to tell a settings-only difference from a real edit.
+/// the release ships and the person may have edited. Only tests compare role files this way since 28h-bugfixes 1a M5, when
+/// the app stopped writing role files on its own.
+#[cfg(test)]
 pub fn without_app_lines(content: &str) -> String {
     let mut out = String::with_capacity(content.len());
     let mut fences = 0;
