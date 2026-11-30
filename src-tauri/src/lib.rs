@@ -604,16 +604,6 @@ pub fn run() {
         );
     }
 
-    // 28h-bugfixes D1: every role's text is this release's from the first moment, deploy or no deploy.
-    match manager_service.release_role_texts_at_start() {
-        Ok(report) if !report.backed_up.is_empty() => eprintln!(
-            "jawata-studio: the role texts of this release are written; copies this app did not write are kept in seats/backups: {:?}",
-            report.backed_up
-        ),
-        Ok(_) => {}
-        Err(problem) => eprintln!("jawata-studio: the role texts of this release could not be written at start: {problem}"),
-    }
-
     tauri::Builder::default()
         // Sprint 14 (v0.14.0, bugs.md #3): single-instance MUST be the first
         // plugin in the chain so the duplicate process exits before any

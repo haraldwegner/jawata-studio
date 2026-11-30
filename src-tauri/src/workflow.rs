@@ -220,6 +220,8 @@ pub struct WorkflowView {
     /// What the engine would refuse of the tree as it stands; empty when it would accept it.
     pub refusals: Vec<String>,
     pub errors: Vec<String>,
+    /// True when the seats folder holds no role file and loading it found no error (28h-bugfixes 1a.4).
+    pub nothing_deployed: bool,
 }
 
 /// The plain reason a seat has no place in the tree (Sprint 28h Stage 21 (h)2). The engine's
@@ -297,7 +299,13 @@ pub fn workflow_view(seats_dir: &Path) -> WorkflowView {
     let mut places: Vec<String> = std::iter::once(TOP.to_string()).chain(tree.keys().cloned()).collect();
     places.sort();
     places.dedup();
-    WorkflowView { rows, places, refusals: refusals(seats_dir, &settings), errors }
+    WorkflowView {
+        rows,
+        places,
+        refusals: refusals(seats_dir, &settings),
+        errors,
+        nothing_deployed: seats.is_empty() && load_errors.is_empty(),
+    }
 }
 
 #[cfg(test)]
@@ -477,10 +485,10 @@ mod tests {
         assert!(refusals.iter().any(|r| r.contains("role is 'boss', which is none of lead, worker or reviewer")), "{refusals:?}");
     }
 
-    /// 28h-bugfixes D1: taking a seat back to its signed place clears the stored placement, also for a role whose text the
-    /// person edited; that edit is kept as a backup and belongs in the person's own text of the role.
+    /// 28h-bugfixes 1a.4: taking a seat back to its signed place clears the stored placement, and the role file
+    /// holds the release's text again, with no copy kept.
     #[test]
-    fn taking_a_seat_back_clears_the_placement_and_keeps_an_edit_as_a_backup() {
+    fn taking_a_seat_back_clears_the_placement_and_the_role_follows_the_release() {
         let seats = deployed("edited");
         place(&seats, "cataloguer", "pm", "reviewer", None).unwrap();
         let path = seats.join("cataloguer.md");
@@ -490,7 +498,26 @@ mod tests {
         change_seat(&seats, "cataloguer", SeatChange::WorkflowDefault).unwrap();
 
         assert!(SeatSettings::load(&seats).unwrap().workflow("cataloguer").is_none(), "the placement is taken back");
-        assert_eq!(fs::read_to_string(seats.join("backups").join("cataloguer.md")).unwrap(), edited, "the person's edit is kept");
+        let release = crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == "cataloguer.md").unwrap().1;
+        assert_eq!(fs::read_to_string(&path).unwrap(), release, "the role file holds the release's text");
+        assert!(!seats.join("backups").exists(), "no copy is kept");
+    }
+
+    /// 28h-bugfixes 1a.4: the page says nothing is deployed when the seats folder holds no role file and loading it found no error.
+    /// An empty folder still lists the signed tree's seats as rows with no file.
+    #[test]
+    fn an_empty_seats_folder_says_nothing_is_deployed_and_still_lists_the_signed_tree() {
+        let seats = TestDir::new("jw-workflow-nothing").child("seats");
+        fs::create_dir_all(&seats).unwrap();
+        let empty = workflow_view(&seats);
+        assert!(empty.nothing_deployed, "an empty folder says nothing is deployed");
+        assert!(
+            SIGNED.iter().all(|(seat, ..)| empty.rows.iter().any(|row| row.name == *seat && row.no_file)),
+            "the signed tree is still listed as rows with no file"
+        );
+
+        crate::conductor::materialize_seats(&seats).unwrap();
+        assert!(!workflow_view(&seats).nothing_deployed, "a folder with role files does not say nothing is deployed");
     }
 
     #[test]

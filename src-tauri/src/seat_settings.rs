@@ -454,8 +454,9 @@ pub struct SeatsView {
     /// 28h-bugfixes D1: the roles that run on the person's own text, in `own/`.
     #[serde(rename = "ownTexts")]
     pub own_texts: Vec<OwnText>,
-    /// The copies the deploy kept before this release's text replaced them.
-    pub backups: Vec<KeptCopy>,
+    /// True when the seats folder holds no role file and loading it found no error (28h-bugfixes 1a.4).
+    #[serde(rename = "nothingDeployed")]
+    pub nothing_deployed: bool,
 }
 
 /// A role that runs on the person's own text (28h-bugfixes D1): the page names it, its date, and the tools this release's text of
@@ -466,16 +467,6 @@ pub struct OwnText {
     pub seat: String,
     pub date: String,
     pub missing_tools: Vec<String>,
-}
-
-/// A copy of a role's text the deploy kept before this release's text replaced it (28h-bugfixes D1).
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct KeptCopy {
-    pub seat: String,
-    /// Its file name in the backups folder: `<seat>.md`, or `<seat>.<n>.md` when several were kept.
-    pub file: String,
-    pub date: String,
 }
 
 /// The day a file was last written, `YYYY-MM-DD` in UTC; empty when the file system does not say.
@@ -518,11 +509,6 @@ fn tools_of(text: &str) -> Vec<String> {
     Vec::new()
 }
 
-/// The role a kept copy's file name belongs to: the name up to its first dot.
-fn seat_of_copy(file: &str) -> &str {
-    file.split('.').next().unwrap_or(file)
-}
-
 fn own_texts(seats_dir: &Path) -> Vec<OwnText> {
     let Ok(entries) = fs::read_dir(seats_dir.join(crate::conductor::OWN_FOLDER)) else {
         return Vec::new();
@@ -544,23 +530,6 @@ fn own_texts(seats_dir: &Path) -> Vec<OwnText> {
         .collect();
     texts.sort_by(|a, b| a.seat.cmp(&b.seat));
     texts
-}
-
-fn kept_copies(seats_dir: &Path) -> Vec<KeptCopy> {
-    let Ok(entries) = fs::read_dir(seats_dir.join(crate::conductor::BACKUPS_FOLDER)) else {
-        return Vec::new();
-    };
-    let mut copies: Vec<KeptCopy> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-        .filter_map(|path| {
-            let file = path.file_name()?.to_string_lossy().to_string();
-            Some(KeptCopy { seat: seat_of_copy(&file).to_string(), date: day_of(&path), file })
-        })
-        .collect();
-    copies.sort_by(|a, b| a.file.cmp(&b.file));
-    copies
 }
 
 /// The shipped seat of this name, parsed from the content embedded in this build.
@@ -639,7 +608,7 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
         current: None,
         changed: false,
         own_texts: own_texts(seats_dir),
-        backups: kept_copies(seats_dir),
+        nothing_deployed: seats.is_empty() && load_errors.is_empty(),
     }
 }
 
@@ -668,8 +637,6 @@ pub enum SeatChange {
     WorkflowDefault,
     /// 28h-bugfixes D1: the role leaves the person's own text, which is kept as a copy, and runs on this release's text.
     TakeRelease,
-    /// 28h-bugfixes D1: a kept copy of this role (its file name in the backups folder) becomes the role's own text.
-    UseAsOwn { file: String },
 }
 
 /// The one door settings change through. Validates before it writes: a seat name that matches
@@ -745,25 +712,6 @@ pub fn change_seat(
             let text = fs::read_to_string(&own).map_err(|e| format!("'{seat_name}' runs on no own text ({e})"))?;
             crate::conductor::back_up(seats_dir, &format!("{seat_name}.md"), &text)?;
             fs::remove_file(&own).map_err(|e| format!("cannot remove {}: {e}", own.display()))
-        }
-        SeatChange::UseAsOwn { file } => {
-            if file.contains(['/', '\\']) || file.starts_with('.') || !file.ends_with(".md") {
-                return Err(format!("'{file}' is not the name of a kept copy"));
-            }
-            if seat_of_copy(&file) != seat_name {
-                return Err(format!("'{file}' is a kept copy of '{}', not of '{seat_name}'", seat_of_copy(&file)));
-            }
-            let kept = seats_dir.join(crate::conductor::BACKUPS_FOLDER).join(&file);
-            let text = fs::read_to_string(&kept).map_err(|e| format!("no kept copy '{file}' ({e})"))?;
-            let own_dir = seats_dir.join(crate::conductor::OWN_FOLDER);
-            fs::create_dir_all(&own_dir).map_err(|e| format!("cannot create {}: {e}", own_dir.display()))?;
-            let own = own_dir.join(format!("{seat_name}.md"));
-            // An own text it replaces is kept as a copy first, so no text is lost.
-            if let Ok(previous) = fs::read_to_string(&own) {
-                crate::conductor::back_up(seats_dir, &format!("{seat_name}.md"), &previous)?;
-            }
-            fs::write(&own, &text).map_err(|e| format!("cannot write {}: {e}", own.display()))?;
-            fs::remove_file(&kept).map_err(|e| format!("cannot remove {}: {e}", kept.display()))
         }
         SeatChange::WorkflowDefault => {
             let mut settings = SeatSettings::load(seats_dir)?;
@@ -953,11 +901,10 @@ mod tests {
         assert!(SeatSettings::load(&dir).unwrap().is_enabled("pm"));
     }
 
-    /// Sprint 28h S12: a seat file carrying the engine's optional `schedule_gate:` is a seat the view shows with no error. Since
-    /// 28h-bugfixes D1 a line the person added to the release's text is kept as a backup when the deploy next runs, and belongs in
-    /// the person's own text of the role.
+    /// Sprint 28h S12: a seat file carrying the engine's optional `schedule_gate:` is a seat the view shows with no error.
+    /// Switching it off keeps no copy of the role file (28h-bugfixes 1a.4).
     #[test]
-    fn a_seat_carrying_a_schedule_gate_shows_in_the_view_with_no_error_and_the_edit_is_kept_as_a_backup() {
+    fn a_seat_carrying_a_schedule_gate_shows_in_the_view_with_no_error() {
         let dir = seeded("gate-in-view");
         let path = dir.join("pm.md");
         let shipped = fs::read_to_string(&path).unwrap();
@@ -970,8 +917,21 @@ mod tests {
         assert!(view.seats.iter().any(|s| s.name == "pm"), "and the seat is listed");
 
         change_seat(&dir, "pm", SeatChange::Enabled { value: false }).unwrap();
-        assert_eq!(fs::read_to_string(dir.join("backups").join("pm.md")).unwrap(), with_gate, "the person's line is kept");
+        assert!(!dir.join("backups").exists(), "switching a seat off keeps no copy");
         assert!(seats_view(&dir).errors.is_empty());
+    }
+
+    /// 28h-bugfixes 1a.4: the page says nothing is deployed when the seats folder holds no role file and loading it found no error.
+    #[test]
+    fn an_empty_seats_folder_says_nothing_is_deployed() {
+        let dir = tempdir("nothing-deployed").child("seats");
+        fs::create_dir_all(&dir).unwrap();
+        let empty = seats_view(&dir);
+        assert!(empty.nothing_deployed, "an empty folder says nothing is deployed");
+        assert!(empty.seats.is_empty() && empty.errors.is_empty(), "control: no seat and no load error: {:?}", empty.errors);
+
+        crate::conductor::materialize_seats(&dir).unwrap();
+        assert!(!seats_view(&dir).nothing_deployed, "a folder with role files does not say nothing is deployed");
     }
 
     /// The brain choice is kept in the settings file the engine lays over the role text (28h-bugfixes D1); the role text stays the
@@ -1007,37 +967,37 @@ mod tests {
         assert_eq!(opt_in(&dir), None, "no stale opt-in for a brain a mechanism contains");
     }
 
-    /// 28h-bugfixes D1: the Seats page names every role that runs on the person's own text, with its date and the tools this
-    /// release's text lists that it lacks, and every copy the deploy kept; "use as my own text" and "take the release's text"
-    /// move a text between the two, and neither loses a text.
+    /// 28h-bugfixes 1a.4: the Seats page names every role that runs on the person's own text, and the tools this
+    /// release's text lists that it lacks. Taking the release's text removes that own file and keeps the copy on disk.
     #[test]
-    fn the_view_names_own_texts_and_kept_copies_and_the_two_actions_move_them() {
+    fn the_view_names_own_texts_and_take_the_releases_text_moves_one_back() {
         let dir = seeded("own-and-kept");
-        let edited = format!("{}\nmy own rule\n", fs::read_to_string(dir.join("pm.md")).unwrap());
-        fs::write(dir.join("pm.md"), &edited).unwrap();
-        crate::conductor::materialize_seats(&dir).unwrap();
+        fs::create_dir_all(dir.join("own")).unwrap();
+        let own_pm = format!("{}\nmy own rule\n", fs::read_to_string(dir.join("pm.md")).unwrap());
+        fs::write(dir.join("own").join("pm.md"), &own_pm).unwrap();
+        fs::write(dir.join("own").join("chief-engineer.md"), "---\nname: chief-engineer\nkind: code\ntools: [lookup]\n---\nold\n").unwrap();
 
         let view = seats_view(&dir);
-        let kept = view.backups.iter().find(|k| k.seat == "pm").expect("the kept copy is named");
-        assert_eq!(kept.file, "pm.md");
-        assert_eq!(kept.date.len(), 10, "a date YYYY-MM-DD: {}", kept.date);
-        assert!(view.own_texts.is_empty(), "control: no own text yet");
-
-        change_seat(&dir, "pm", SeatChange::UseAsOwn { file: "pm.md".into() }).unwrap();
-        assert_eq!(fs::read_to_string(dir.join("own").join("pm.md")).unwrap(), edited, "the kept copy is the own text now");
-        let own = seats_view(&dir).own_texts.into_iter().find(|o| o.seat == "pm").expect("named as an own text");
-        assert!(own.missing_tools.is_empty(), "the pm's own text lists what the release's does");
-
-        fs::write(dir.join("own").join("chief-engineer.md"), "---\nname: chief-engineer\nkind: code\ntools: [lookup]\n---\nold\n").unwrap();
-        let older = seats_view(&dir).own_texts.into_iter().find(|o| o.seat == "chief-engineer").expect("named");
+        let pm = view.own_texts.iter().find(|o| o.seat == "pm").expect("named as an own text");
+        assert!(pm.missing_tools.is_empty(), "the pm's own text lists what the release's does: {:?}", pm.missing_tools);
+        let older = view.own_texts.iter().find(|o| o.seat == "chief-engineer").expect("named");
         assert!(older.missing_tools.contains(&"hire".to_string()), "it lacks hire, which the release's text lists: {:?}", older.missing_tools);
 
         change_seat(&dir, "pm", SeatChange::TakeRelease).unwrap();
         assert!(!dir.join("own").join("pm.md").exists(), "the role runs on the release's text again");
-        assert!(seats_view(&dir).backups.iter().any(|k| k.seat == "pm"), "and its own text is kept as a copy");
+        assert_eq!(fs::read_to_string(dir.join("backups").join("pm.md")).unwrap(), own_pm, "the copy TakeRelease keeps is the file on disk");
+    }
 
-        assert!(change_seat(&dir, "pm", SeatChange::UseAsOwn { file: "../pm.md".into() }).is_err(), "only a kept copy's own name");
-        assert!(change_seat(&dir, "pm", SeatChange::UseAsOwn { file: "architect.md".into() }).is_err(), "only a copy of this role");
+    /// 28h-bugfixes 1a.4: kept copies are no longer part of the Seats view.
+    #[test]
+    fn the_seats_view_carries_no_kept_copies() {
+        let dir = seeded("no-kept-copies");
+        let backups = dir.join("backups");
+        fs::create_dir_all(&backups).unwrap();
+        fs::write(backups.join("pm.md"), "---\nname: pm\n---\na kept copy\n").unwrap();
+
+        let value = serde_json::to_value(seats_view(&dir)).unwrap();
+        assert!(value.get("backups").is_none(), "the view still carries kept copies");
     }
 
     /// 28h-bugfixes D1, row C27-41: settings an earlier build wrote into a role text move into the settings file once, and a

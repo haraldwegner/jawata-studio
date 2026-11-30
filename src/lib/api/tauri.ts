@@ -912,8 +912,8 @@ export interface SeatsView {
   changed: boolean;
   /** 28h-bugfixes D1: the roles that run on the person's own text (in `own/`), with its date and what this release's text lists that it lacks. */
   ownTexts: OwnText[];
-  /** Copies the deploy kept before this release's text replaced them; each can become the role's own text. */
-  backups: KeptCopy[];
+  /** True while no seat file is deployed: the page says nothing is deployed yet. */
+  nothingDeployed: boolean;
 }
 
 /** A role that runs on the person's own text. */
@@ -923,14 +923,6 @@ export interface OwnText {
   date: string;
   /** Tools this release's text of the role lists that the own text does not. */
   missingTools: string[];
-}
-
-/** A copy of a role's text the deploy kept before this release's text replaced it. */
-export interface KeptCopy {
-  seat: string;
-  /** Its file name in the backups folder, which "use as my own text" names. */
-  file: string;
-  date: string;
 }
 
 /** One setting per request, so a call cannot name two at once. */
@@ -946,9 +938,7 @@ export type SeatChange =
   /** Takes the seat back to the signed place. */
   | { setting: "workflowDefault" }
   /** 28h-bugfixes D1: the role leaves its own text (kept as a copy) and runs on this release's text. */
-  | { setting: "takeRelease" }
-  /** 28h-bugfixes D1: a kept copy becomes the role's own text. */
-  | { setting: "useAsOwn"; file: string };
+  | { setting: "takeRelease" };
 
 /** What one test run through a brain showed. */
 export interface ProbeResult {
@@ -1070,6 +1060,8 @@ export interface WorkflowView {
   /** What the engine would refuse of the tree as it stands. */
   refusals: string[];
   errors: string[];
+  /** True while no seat file is deployed: the page says nothing is deployed yet. */
+  nothingDeployed: boolean;
 }
 
 export function workflowView(): Promise<WorkflowView> {

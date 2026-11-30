@@ -257,6 +257,9 @@
     {#each view.errors as error}
       <p class="project-error">{error}</p>
     {/each}
+    {#if view.nothingDeployed}
+      <p class="wf-explain">Nothing is deployed yet: the seats below are the default tree, and no seat file exists until you press "Deploy to agents".</p>
+    {/if}
     {#each view.refusals as refusal}
       <p class="project-error" title="The engine refuses a tree that breaks a rule and uses the default one in its place.">{refusal}</p>
     {/each}

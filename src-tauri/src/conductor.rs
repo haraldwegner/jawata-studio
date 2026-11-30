@@ -120,14 +120,11 @@ pub struct SeatMaterialization {
     pub seeded: Vec<String>,
     /// A copy this app had written, refreshed to this build's text.
     pub refreshed: Vec<String>,
-    /// A copy this app cannot show it wrote (the person may have edited it): kept in [`BACKUPS_FOLDER`] and refreshed,
-    /// so the role follows the release and nothing the person wrote is lost (28h-bugfixes D1).
-    pub backed_up: Vec<String>,
 }
 
 /// The manifest of content hashes THIS APP wrote, per seat file: since 28h-bugfixes D1 only ever the release's text,
-/// because no setting is written into a role text any more. It decides one thing: whether a copy that differs from this
-/// build is kept as a backup before it is refreshed. It never decides whether a copy is refreshed; every copy is.
+/// because no setting is written into a role text any more. It decides one thing: whether a retired seat file is unedited and
+/// may be removed. It never decides whether a copy is refreshed; every copy is.
 const SEED_MANIFEST: &str = ".seeded.json";
 
 /// Where the person's own text of a role lies, beside the release's (28h-bugfixes D1): the engine reads `own/<role>.md`
@@ -178,8 +175,7 @@ pub(crate) fn back_up(seats_dir: &Path, file: &str, content: &str) -> Result<(),
 /// - settings live in the settings file beside the texts, and the engine lays them over the text it reads;
 ///   settings an earlier build wrote into a text are moved into that file once ([`SeatSettings::adopt_lines_of`]);
 /// - the release's text is written for every role, every run;
-/// - a copy that differs from this build and that this app cannot show it wrote is first kept in
-///   [`BACKUPS_FOLDER`], where the Seats page names it and offers "use as my own text";
+/// - a copy that differs from this build is replaced, and no copy of it is kept (28h-bugfixes 1a.4);
 /// - the person's own text of a role lives in [`OWN_FOLDER`], which this pass never touches and the engine reads first.
 pub fn materialize_seats(seats_dir: &Path) -> Result<SeatMaterialization, String> {
     fs::create_dir_all(seats_dir)
@@ -209,18 +205,8 @@ pub fn materialize_seats(seats_dir: &Path) -> Result<SeatMaterialization, String
         };
         settings_moved |= settings.adopt_lines_of(name, &existing, shipped);
         if existing != *shipped {
-            let without_settings = crate::seat_settings::without_app_lines(&existing);
-            // This app's own copy: equal to this build but for settings lines, or exactly what a record says it wrote.
-            let recorded = manifest.get(file);
-            let ours = without_settings == crate::seat_settings::without_app_lines(shipped)
-                || recorded.is_some_and(|hash| *hash == content_hash(&existing) || *hash == content_hash(&without_settings))
-                || manifest.get(&text_key).is_some_and(|hash| *hash == content_hash(&without_settings));
-            if ours {
-                report.refreshed.push(file.to_string());
-            } else {
-                back_up(seats_dir, file, &existing)?;
-                report.backed_up.push(file.to_string());
-            }
+            // 28h-bugfixes 1a.4: the release's text replaces the copy; no copy of the old text is kept.
+            report.refreshed.push(file.to_string());
             fs::write(&path, shipped).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         }
         manifest.insert(file.to_string(), content_hash(shipped));
@@ -2521,10 +2507,9 @@ mod tests {
         );
     }
 
-    /// 28h-bugfixes D1: every role follows the release, every run. A copy the person edited is kept as a backup first, so
-    /// nothing they wrote is lost; an unedited stale copy refreshes without a backup.
+    /// 28h-bugfixes 1a.4: every differing copy is replaced by the release's text and named in refreshed; no copy is kept.
     #[test]
-    fn materialize_seeds_refreshes_and_keeps_an_edited_copy_as_a_backup() {
+    fn materialize_seeds_and_refreshes_every_differing_copy_and_keeps_no_copy() {
         let seats_dir = unique_tempdir("materialize").child("seats");
         let first = materialize_seats(&seats_dir).unwrap();
         assert_eq!(first.seeded.len(), EMBEDDED_SEATS.len(), "every embedded seat materialized on first run");
@@ -2534,21 +2519,20 @@ mod tests {
         let custom = fs::read_to_string(&edited).unwrap() + "\nCUSTOM RULE.\n";
         fs::write(&edited, &custom).unwrap();
         let second = materialize_seats(&seats_dir).unwrap();
-        assert!(second.backed_up.contains(&"javadoc-writer.md".to_string()), "an edited copy is named: {second:?}");
+        assert!(second.refreshed.contains(&"javadoc-writer.md".to_string()), "an edited copy is refreshed: {second:?}");
         assert_eq!(fs::read_to_string(&edited).unwrap(), embedded_doc, "the role runs on the release's text");
-        assert_eq!(fs::read_to_string(seats_dir.join("backups").join("javadoc-writer.md")).unwrap(), custom, "the edit is kept");
+        assert!(!seats_dir.join("backups").exists(), "no copy of the old text is kept");
         let converged = materialize_seats(&seats_dir).unwrap();
-        assert!(converged.seeded.is_empty() && converged.refreshed.is_empty() && converged.backed_up.is_empty(),
+        assert!(converged.seeded.is_empty() && converged.refreshed.is_empty(),
             "nothing rewritten on a converged run: {converged:?}");
 
-        // An UNEDITED seed from an older build refreshes, with no backup.
         let stale = seats_dir.join("architect.md");
         let old_body = "OLD SEAT BODY from a previous release\n";
         fs::write(&stale, old_body).unwrap();
         record_in_manifest(&seats_dir, "architect.md", old_body, None);
         let third = materialize_seats(&seats_dir).unwrap();
-        assert!(third.refreshed.contains(&"architect.md".to_string()), "an unedited stale seed refreshes: {third:?}");
-        assert!(!seats_dir.join("backups").join("architect.md").exists(), "and is not taken for an edit");
+        assert!(third.refreshed.contains(&"architect.md".to_string()), "a differing copy is refreshed: {third:?}");
+        assert!(!seats_dir.join("backups").exists(), "and no copy is kept");
         let embedded = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "architect.md").unwrap().1;
         assert_eq!(fs::read_to_string(&stale).unwrap(), embedded, "the file now carries this build's content");
     }
@@ -2622,20 +2606,19 @@ mod tests {
 
         let second = materialize_seats(&seats_dir).unwrap();
         let name = "chief-engineer.md".to_string();
-        assert!(second.refreshed.contains(&name) && !second.backed_up.contains(&name), "must follow the release: {second:?}");
+        assert!(second.refreshed.contains(&name), "must follow the release: {second:?}");
         assert_eq!(fs::read_to_string(&deployed).unwrap(), embedded, "the role text is the release's, with no settings line");
         let settings = crate::seat_settings::SeatSettings::load(&seats_dir).unwrap();
         assert_eq!(settings.limit("chief-engineer"), Some("768k"), "the setting moved into the settings file");
 
         let third = materialize_seats(&seats_dir).unwrap();
-        assert!(!third.refreshed.contains(&name) && !third.backed_up.contains(&name) && !third.seeded.contains(&name),
+        assert!(!third.refreshed.contains(&name) && !third.seeded.contains(&name),
             "a converged run reports nothing for the seat: {third:?}");
     }
 
-    /// 28h-bugfixes D1: a real edit of the role text no longer freezes the role. It is kept as a backup the Seats page names,
-    /// and the role runs on the release's text.
+    /// 28h-bugfixes 1a.4: an edited role text is replaced by the release's text and named in refreshed; no copy is kept.
     #[test]
-    fn materialize_keeps_an_edited_role_text_as_a_backup_and_the_role_follows_the_release() {
+    fn materialize_replaces_an_edited_role_text_with_the_releases_and_keeps_no_copy() {
         let seats_dir = unique_tempdir("materialize-edited-role").child("seats");
         materialize_seats(&seats_dir).unwrap();
         let (embedded, older) = chief_engineer_embedded_and_older();
@@ -2648,9 +2631,9 @@ mod tests {
 
         let second = materialize_seats(&seats_dir).unwrap();
         let name = "chief-engineer.md".to_string();
-        assert!(second.backed_up.contains(&name), "an edited role text is named as a backup: {second:?}");
+        assert!(second.refreshed.contains(&name), "an edited role text is refreshed: {second:?}");
         assert_eq!(fs::read_to_string(&deployed).unwrap(), embedded, "the role runs on the release's text");
-        assert_eq!(fs::read_to_string(seats_dir.join("backups").join("chief-engineer.md")).unwrap(), written, "the person's text is kept");
+        assert!(!seats_dir.join("backups").exists(), "no copy of the old text is kept");
     }
 
     /// A manifest written before z196 has no `.text` key; a copy differing by a settings line alone still follows the release.
@@ -2714,7 +2697,7 @@ mod tests {
 
         let embedded = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "architect.md").unwrap().1;
         assert_eq!(fs::read_to_string(seats_dir.join("architect.md")).unwrap(), embedded, "the release's text, nothing added");
-        assert!(report.refreshed.is_empty() && report.backed_up.is_empty(), "nothing to refresh: {report:?}");
+        assert!(report.refreshed.is_empty(), "nothing to refresh: {report:?}");
     }
 
     /// 28h-bugfixes D1: the person's own text of a role lies in `own/`, which the engine reads first; the deploy never touches it,
@@ -2737,9 +2720,9 @@ mod tests {
     }
 
     /// Seats seeded by a pre-manifest build, no record of what was written: identical files are adopted silently, a differing
-    /// one is kept as a backup and refreshed, so nothing is destroyed and nothing stays stale.
+    /// one is replaced by the release's text and named in refreshed, and no copy of it is kept.
     #[test]
-    fn pre_manifest_installs_adopt_matching_and_back_up_differing() {
+    fn pre_manifest_installs_replace_a_differing_copy_and_keep_no_copy() {
         let seats_dir = unique_tempdir("premanifest").child("seats");
         materialize_seats(&seats_dir).unwrap();
         fs::remove_file(seats_dir.join(".seeded.json")).unwrap();
@@ -2748,11 +2731,11 @@ mod tests {
         fs::write(&stale, old_body).unwrap();
 
         let report = materialize_seats(&seats_dir).unwrap();
-        assert_eq!(report.backed_up, vec!["architect.md".to_string()], "{report:?}");
-        assert!(report.seeded.is_empty() && report.refreshed.is_empty(), "the other identical files are adopted silently: {report:?}");
+        assert!(report.refreshed.contains(&"architect.md".to_string()), "a differing copy is refreshed: {report:?}");
+        assert!(report.seeded.is_empty(), "the other identical files are adopted silently: {report:?}");
         let embedded = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "architect.md").unwrap().1;
         assert_eq!(fs::read_to_string(&stale).unwrap(), embedded, "refreshed to this build");
-        assert_eq!(fs::read_to_string(seats_dir.join("backups").join("architect.md")).unwrap(), old_body, "the displaced content is kept");
+        assert!(!seats_dir.join("backups").exists(), "no copy of the old text is kept");
     }
 
     #[test]

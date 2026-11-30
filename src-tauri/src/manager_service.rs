@@ -1229,15 +1229,9 @@ impl ManagerService {
     }
 
     pub fn seats_view(&self) -> crate::seat_settings::SeatsView {
-        // Seats are materialized by a deploy, so on a fresh install - or before any client is
-        // selected - the directory is empty and the view would show a bare heading. The pass
-        // is idempotent and is the one a deploy runs.
+        // Role files are written only by "Deploy to agents" (28h-bugfixes 1a.4); this page reads what is there.
         let dir = self.seats_dir();
-        let materialized = crate::conductor::materialize_seats(&dir);
         let mut view = crate::seat_settings::seats_view(&dir);
-        if let Err(error) = materialized {
-            view.errors.push(error);
-        }
         let path = crate::agent_brain_settings::this_machines_path();
         view.acp_brains = crate::agent_brain_settings::acp_brains(&crate::agent_brain_settings::detect(path.as_deref()));
         view.missing_adapters = crate::agent_brain_settings::missing_adapters(path.as_deref());
@@ -1285,12 +1279,7 @@ impl ManagerService {
     /// engine would refuse of it. Reads files only, after the same idempotent pass the seats view runs.
     pub fn workflow_view(&self) -> crate::workflow::WorkflowView {
         let dir = self.seats_dir();
-        let materialized = crate::conductor::materialize_seats(&dir);
-        let mut view = crate::workflow::workflow_view(&dir);
-        if let Err(error) = materialized {
-            view.errors.push(error);
-        }
-        view
+        crate::workflow::workflow_view(&dir)
     }
 
     /// Change one setting of one seat and return the refreshed view. The change reaches the
@@ -2160,12 +2149,6 @@ impl ManagerService {
             }
         }
         results
-    }
-
-    /// 28h-bugfixes D1 (plan step 1.5): the release's role texts are written at every start, as at every deploy and page opening, so the engines
-    /// read this release's text after an update even before anything is deployed. A copy this app did not write is kept in the backups first.
-    pub fn release_role_texts_at_start(&self) -> Result<crate::conductor::SeatMaterialization, String> {
-        crate::conductor::materialize_seats(&self.seats_dir())
     }
 
     /// Sprint 21a (item E): GC the historically scattered `.bak` files (dry-run first).
@@ -4111,12 +4094,6 @@ impl ManagerService {
                     if !seat_report.refreshed.is_empty() {
                         changed_sections
                             .push(format!("seatsRefreshed: {}", seat_report.refreshed.join(", ")));
-                    }
-                    if !seat_report.backed_up.is_empty() {
-                        changed_sections.push(format!(
-                            "seatsBackedUp (a copy this app did not write is kept in seats/backups, the Seats page names it; the role runs on this release's text): {}",
-                            seat_report.backed_up.join(", ")
-                        ));
                     }
                     let (seats, seat_errors) = crate::seat_file::load_seat_definitions(&seats_dir);
                     for (seat_path, error) in &seat_errors {
@@ -14385,6 +14362,54 @@ judge was never told to give"
         assert!(!view.changed, "blank choices are not a change");
     }
 
+    /// 28h-bugfixes 1a.4: opening the Seats or Workflow page reads the role files and does not rewrite them.
+    #[test]
+    fn opening_the_seats_and_workflow_pages_leaves_an_older_role_file_as_it_is() {
+        let dir = unique_tempdir("pages-leave-older");
+        let service = service_over(&dir);
+        crate::conductor::materialize_seats(&service.seats_dir()).unwrap();
+        let file = service.seats_dir().join("chief-engineer.md");
+        let older = "---\nname: chief-engineer\ntools: [lookup, files]\n---\nan older release's text\n";
+        fs::write(&file, older).unwrap();
+
+        let _ = service.seats_view();
+        let _ = service.workflow_view();
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), older, "opening the pages rewrote the role file");
+        assert!(!service.seats_dir().join("backups").exists(), "opening the pages kept a copy");
+    }
+
+    /// 28h-bugfixes 1a.4: before the first deploy the two pages write no role file.
+    #[test]
+    fn before_the_first_deploy_the_two_pages_write_no_role_file() {
+        let dir = unique_tempdir("pages-write-nothing");
+        let service = service_over(&dir);
+
+        let _ = service.seats_view();
+        let _ = service.workflow_view();
+
+        let seats = service.seats_dir();
+        let written: Vec<String> = if seats.is_dir() {
+            fs::read_dir(&seats)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "md"))
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        assert!(written.is_empty(), "the pages wrote a role file before any deploy: {written:?}");
+    }
+
+    /// 28h-bugfixes 1a.4: studio start does not write role files.
+    #[test]
+    fn the_studio_start_writes_no_role_file() {
+        let lib = include_str!("lib.rs");
+        assert!(!lib.contains("release_role_texts_at_start"), "start still writes the role texts");
+        assert!(!lib.contains("materialize_seats"), "start still materializes seats");
+    }
+
     /// 28h z173: Reset drops the engine's stored choice too, and a Reset the engine did not take says so.
     #[test]
     fn a_reset_the_engine_did_not_take_says_the_choice_stays() {
@@ -14605,23 +14630,6 @@ judge was never told to give"
         let named = |file: &str| claude.validation_errors.iter().any(|e| e.contains(file) && e.contains("jawata-alpha-ws") && e.contains("mcp__jawata__"));
         assert!(named(&rule), "the deploy does not name the instruction file's line: {:?}", claude.validation_errors);
         assert!(named(&display_path(&settings_file)), "the deploy does not name the settings file's line: {:?}", claude.validation_errors);
-    }
-
-    /// 28h-bugfixes D1 (plan step 1.5): at start the studio writes every role's release text, with no deploy, and keeps a copy it did not write.
-    #[test]
-    fn the_release_role_texts_are_written_at_start() {
-        let dir = unique_tempdir("role-texts-at-start");
-        let service = service_over(&dir);
-        let seats = service.seats_dir();
-        crate::conductor::materialize_seats(&seats).unwrap();
-        let file = seats.join("chief-engineer.md");
-        fs::write(&file, "---\nname: chief-engineer\ntools: [lookup, files]\n---\nan older release's text\n").unwrap();
-
-        let report = service.release_role_texts_at_start().unwrap();
-
-        let release = crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == "chief-engineer.md").unwrap().1;
-        assert_eq!(fs::read_to_string(&file).unwrap(), release, "the role does not run on this release's text after a start");
-        assert_eq!(report.backed_up, ["chief-engineer.md"], "the copy this app did not write was not kept");
     }
 
     /// 28h-bugfixes D3: the compaction size chosen for main is kept in the studio's settings file and nowhere else; a deploy writes it into no
