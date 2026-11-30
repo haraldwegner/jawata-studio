@@ -114,8 +114,9 @@ pub fn apply(
         }
         settings.set_limit(seat, choice.limit.clone());
     }
+    // Only the choices and limits are stored: the role files are written by the person's deploy and nothing else (28h-bugfixes
+    // 1a.4), and no setting lives in a role text.
     settings.save(seats_dir)?;
-    crate::conductor::materialize_seats(seats_dir)?;
     if !refused.is_empty() {
         let named: Vec<String> = refused.iter().map(|(seat, reason)| format!("{seat}: {reason}")).collect();
         return Err(format!("these roles kept their choice: {}", named.join("; ")));

@@ -1354,6 +1354,12 @@ impl ManagerService {
         let clients = self.deploy_targets_for_settings(&settings);
         let requested_targets = normalize_requested_deploy_targets(input.target_clients.as_ref())?;
 
+        // 28h-bugfixes 1a.4: the role files are written by the deploy the person presses and by nothing else (not the
+        // seats-only deploy, not the automatic redeploy, not a removal). No copy of an older text is kept, so any other
+        // write would lose it.
+        let role_files = (person_asked && !matches!(input.mode, DeployMode::Delete))
+            .then(|| crate::conductor::materialize_seats(&self.config_store.paths().config_dir.join("seats")));
+
         let mut results = Vec::new();
         // Hoisted so the SOURCE client of an inherited seat directory (studio#19)
         // can be asked the same question as the one being deployed.
@@ -1446,6 +1452,22 @@ impl ManagerService {
         // Sprint 16 (bugs.md #14b): resolve failures ride on every written
         // client result + the summary line — partial deploys are visible.
         merge_resolve_errors(&mut results, &resolve_errors);
+
+        // What writing the role files did is part of the result: a failure on every client that was written, the
+        // refreshed files named on the first of them.
+        let mut written = results.iter_mut().filter(|result| !matches!(result.status, DeployClientStatus::Skipped));
+        match role_files {
+            Some(Err(error)) => written.for_each(|result| {
+                result.status = DeployClientStatus::Failed;
+                result.validation_errors.push(format!("{}: seat materialization: {error}", result.client));
+            }),
+            Some(Ok(report)) if !report.refreshed.is_empty() => {
+                if let Some(first) = written.next() {
+                    first.changed_sections.push(format!("seatsRefreshed: {}", report.refreshed.join(", ")));
+                }
+            }
+            _ => {}
+        }
 
         // 28h-bugfixes D2: after the switch to the one server, nothing a deploy wrote may still name an old per-workspace server. The
         // managed parts never do; a line the person wrote may, and only the person can change it, so the deploy names the file and the
@@ -4079,117 +4101,104 @@ impl ManagerService {
         changed_sections: &mut Vec<String>,
         errors: &mut Vec<String>,
     ) {
-        // Seats are materialized-if-absent into <config>/seats/ (config wins —
-        // a user-edited seat regenerates every channel); parse errors are LOUD
+        // The commands are rendered from the role files as they lie in <config>/seats/. This section never writes those files:
+        // `deploy_to_agents_with` does, and only for a deploy the person pressed (28h-bugfixes 1a.4). Parse errors are LOUD
         // in the deploy result, never silently skipped.
         {
             let seats_dir = self.config_store.paths().config_dir.join("seats");
-            match crate::conductor::materialize_seats(&seats_dir) {
-                Err(error) => errors.push(format!("{client}: seat materialization: {error}")),
-                Ok(seat_report) => {
-                    // v3.7.7 (the seat-staleness bug, ruled major): what the
-                    // materialization DID is part of the deploy result —
-                    // refreshed seeds and copies kept as backups (28h-bugfixes D1)
-                    // are each named, never silent.
-                    if !seat_report.refreshed.is_empty() {
-                        changed_sections
-                            .push(format!("seatsRefreshed: {}", seat_report.refreshed.join(", ")));
+            let (seats, seat_errors) = crate::seat_file::load_seat_definitions(&seats_dir);
+            for (seat_path, error) in &seat_errors {
+                errors.push(format!(
+                    "{client}: seat definition {}: {error}",
+                    seat_path.display()
+                ));
+            }
+            let force = matches!(mode, DeployMode::Regenerate);
+            // D27 (28h): the rollout order. A skill naming a verb the RUNNING engine does
+            // not offer is not written (and an older copy is left as it is); with no
+            // engine answering, nothing can be compared and the deploy goes on as before.
+            let running = self.running_engine_verbs();
+            let (seats, held_seats) = crate::engine_floor::split_seats(&seats, running.as_ref());
+            let held_utilities = crate::engine_floor::held_utilities(running.as_ref());
+            let held_utility_names: BTreeSet<String> =
+                held_utilities.iter().map(|held| held.name.clone()).collect();
+            for (what, held) in [("seats", &held_seats), ("utility commands", &held_utilities)] {
+                if !held.is_empty() {
+                    let sentence = crate::engine_floor::describe(held);
+                    crate::studio_log::say(&format!("{client}: {what} held back by the engine floor: {sentence}"));
+                    changed_sections.push(format!("{what}HeldByEngineFloor: {sentence}"));
+                }
+            }
+            // Sprint 28a (D1) held Antigravity back because its command-line
+            // tool then had no way to connect jawata; 28h z54 measured that
+            // it has one (its own MCP config file in its Gemini config
+            // folder), so the roster row is supported again. The branch
+            // below still serves any client whose row says unsupported, or
+            // whose seats another client already provides.
+            //
+            // `derive_seat_commands_dir` answers for antigravity on purpose:
+            // dropping the mapping would strand files a deploy wrote, with
+            // nothing left that knows where they are. Same shape as
+            // `remove_legacy_rule_sibling`.
+            // studio#44: whichever branch follows, the files at the
+            // RETIRED location are stale — a deploy that writes the new
+            // ones and leaves the old ones is the duplicate-listing
+            // defect of studio#19, one directory over.
+            if remove_legacy_seat_commands(client, &path) {
+                changed_sections.push("seatCommands".into());
+            }
+            if !client_still_receives_seat_commands(client) || seat_commands_inherited {
+                if let Some(commands_dir) = derive_seat_commands_dir(client, &path) {
+                    // Utility commands first: `remove_managed_seat_commands`
+                    // prunes the commands dir when it empties, and a
+                    // pruned dir would strand the utility files inside it.
+                    match remove_managed_utility_commands(client, &commands_dir) {
+                        Ok(true) => changed_sections.push("utilityCommands".into()),
+                        Ok(false) => {}
+                        Err(error) => errors.push(error),
                     }
-                    let (seats, seat_errors) = crate::seat_file::load_seat_definitions(&seats_dir);
-                    for (seat_path, error) in &seat_errors {
-                        errors.push(format!(
-                            "{client}: seat definition {}: {error}",
-                            seat_path.display()
-                        ));
+                    match remove_managed_seat_commands(client, &commands_dir) {
+                        Ok(true) => changed_sections.push("seatCommands".into()),
+                        Ok(false) => {}
+                        Err(error) => errors.push(error),
                     }
-                    let force = matches!(mode, DeployMode::Regenerate);
-                    // D27 (28h): the rollout order. A skill naming a verb the RUNNING engine does
-                    // not offer is not written (and an older copy is left as it is); with no
-                    // engine answering, nothing can be compared and the deploy goes on as before.
-                    let running = self.running_engine_verbs();
-                    let (seats, held_seats) = crate::engine_floor::split_seats(&seats, running.as_ref());
-                    let held_utilities = crate::engine_floor::held_utilities(running.as_ref());
-                    let held_utility_names: BTreeSet<String> =
-                        held_utilities.iter().map(|held| held.name.clone()).collect();
-                    for (what, held) in [("seats", &held_seats), ("utility commands", &held_utilities)] {
-                        if !held.is_empty() {
-                            let sentence = crate::engine_floor::describe(held);
-                            crate::studio_log::say(&format!("{client}: {what} held back by the engine floor: {sentence}"));
-                            changed_sections.push(format!("{what}HeldByEngineFloor: {sentence}"));
-                        }
+                }
+            } else if let Some(commands_dir) = derive_seat_commands_dir(client, &path) {
+                match deploy_seat_commands(client, &commands_dir, &seats_dir, &seats, force) {
+                    Ok(changed) if !changed.is_empty() => {
+                        changed_sections.push("seatCommands".into())
                     }
-                    // Sprint 28a (D1) held Antigravity back because its command-line
-                    // tool then had no way to connect jawata; 28h z54 measured that
-                    // it has one (its own MCP config file in its Gemini config
-                    // folder), so the roster row is supported again. The branch
-                    // below still serves any client whose row says unsupported, or
-                    // whose seats another client already provides.
-                    //
-                    // `derive_seat_commands_dir` answers for antigravity on purpose:
-                    // dropping the mapping would strand files a deploy wrote, with
-                    // nothing left that knows where they are. Same shape as
-                    // `remove_legacy_rule_sibling`.
-                    // studio#44: whichever branch follows, the files at the
-                    // RETIRED location are stale — a deploy that writes the new
-                    // ones and leaves the old ones is the duplicate-listing
-                    // defect of studio#19, one directory over.
-                    if remove_legacy_seat_commands(client, &path) {
-                        changed_sections.push("seatCommands".into());
+                    Ok(_) => {}
+                    Err(error) => errors.push(error),
+                }
+                // Sprint 26 (D6), v3.3.1: the utility commands ride along.
+                // Named by UTILITY_MAP rather than here — this comment
+                // listed two of them by name and 28g's /setup made it
+                // stale, which is the hand-written-list-beside-a-list
+                // shape this file has already paid for.
+                match write_managed_utility_commands_below_floor(
+                    client,
+                    &commands_dir,
+                    force,
+                    &held_utility_names,
+                ) {
+                    Ok(written) if !written.is_empty() => {
+                        changed_sections.push("utilityCommands".into())
                     }
-                    if !client_still_receives_seat_commands(client) || seat_commands_inherited {
-                        if let Some(commands_dir) = derive_seat_commands_dir(client, &path) {
-                            // Utility commands first: `remove_managed_seat_commands`
-                            // prunes the commands dir when it empties, and a
-                            // pruned dir would strand the utility files inside it.
-                            match remove_managed_utility_commands(client, &commands_dir) {
-                                Ok(true) => changed_sections.push("utilityCommands".into()),
-                                Ok(false) => {}
-                                Err(error) => errors.push(error),
-                            }
-                            match remove_managed_seat_commands(client, &commands_dir) {
-                                Ok(true) => changed_sections.push("seatCommands".into()),
-                                Ok(false) => {}
-                                Err(error) => errors.push(error),
-                            }
+                    Ok(_) => {}
+                    Err(error) => errors.push(error),
+                }
+                // v4.0.0: the stop judge. Deployed with the commands
+                // because the gate that demands it ships in the same
+                // release — a Rule B block naming a subagent the client
+                // does not have would be a gate that can only refuse.
+                if let Some(agents_dir) = derive_agents_dir(client, &path) {
+                    match write_managed_agents(&agents_dir, force) {
+                        Ok(written) if !written.is_empty() => {
+                            changed_sections.push("agents".into())
                         }
-                    } else if let Some(commands_dir) = derive_seat_commands_dir(client, &path) {
-                        match deploy_seat_commands(client, &commands_dir, &seats_dir, &seats, force) {
-                            Ok(changed) if !changed.is_empty() => {
-                                changed_sections.push("seatCommands".into())
-                            }
-                            Ok(_) => {}
-                            Err(error) => errors.push(error),
-                        }
-                        // Sprint 26 (D6), v3.3.1: the utility commands ride along.
-                        // Named by UTILITY_MAP rather than here — this comment
-                        // listed two of them by name and 28g's /setup made it
-                        // stale, which is the hand-written-list-beside-a-list
-                        // shape this file has already paid for.
-                        match write_managed_utility_commands_below_floor(
-                            client,
-                            &commands_dir,
-                            force,
-                            &held_utility_names,
-                        ) {
-                            Ok(written) if !written.is_empty() => {
-                                changed_sections.push("utilityCommands".into())
-                            }
-                            Ok(_) => {}
-                            Err(error) => errors.push(error),
-                        }
-                        // v4.0.0: the stop judge. Deployed with the commands
-                        // because the gate that demands it ships in the same
-                        // release — a Rule B block naming a subagent the client
-                        // does not have would be a gate that can only refuse.
-                        if let Some(agents_dir) = derive_agents_dir(client, &path) {
-                            match write_managed_agents(&agents_dir, force) {
-                                Ok(written) if !written.is_empty() => {
-                                    changed_sections.push("agents".into())
-                                }
-                                Ok(_) => {}
-                                Err(error) => errors.push(error),
-                            }
-                        }
+                        Ok(_) => {}
+                        Err(error) => errors.push(error),
                     }
                 }
             }
@@ -13873,6 +13882,7 @@ mod tests {
         for file in ["architect.md", "review.md"] {
             fs::copy(fixture_seats_dir.join(file), own_dir.join(file)).unwrap();
         }
+        crate::conductor::materialize_seats(&seats_dir).unwrap();
         service.engine_verbs_stub = Some(Some(crate::engine_floor::surface_verbs()));
 
         let wanted = ["refactor", "review", "autocontinue", "autocontinue-off"];
@@ -15046,6 +15056,45 @@ judge was never told to give"
         );
     }
 
+    /// 28h-bugfixes 1a.4: a role file is written by the deploy the person presses and by nothing else. The seats-only
+    /// deploy (a Seats toggle, a new engine), the automatic redeploy after an update or a workspace change, and "Remove
+    /// from agents" leave an older text as it is; no copy of it is kept anywhere, so a write would lose it.
+    #[test]
+    fn only_the_persons_deploy_writes_the_role_files() {
+        let dir = unique_tempdir("role-files");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a workspace to deploy");
+        let pressed = |mode: DeployMode| DeployToAgentsInput { mode, target_clients: Some(vec!["claude".into()]) };
+        let architect = service.config_store.paths().config_dir.join("seats").join("architect.md");
+        service.deploy_to_agents(pressed(DeployMode::Deploy)).expect("the first deploy answers");
+        let release = fs::read_to_string(&architect).expect("the person's deploy writes the role files");
+        let older = release.replacen("---\n", "---\n# an older text\n", 1);
+        assert_ne!(older, release, "control: the two texts differ");
+        fs::write(&architect, &older).unwrap();
+
+        service.deploy_seats().expect("the seats-only deploy answers");
+        assert_eq!(fs::read_to_string(&architect).unwrap(), older, "a Seats toggle or a new engine rewrote the role file");
+        service.deploy_to_agents_with(pressed(DeployMode::Deploy), false).expect("the automatic redeploy answers");
+        assert_eq!(fs::read_to_string(&architect).unwrap(), older, "the automatic redeploy rewrote the role file");
+        service.deploy_to_agents(pressed(DeployMode::Delete)).expect("remove answers");
+        assert_eq!(fs::read_to_string(&architect).unwrap(), older, "Remove from agents rewrote the role file");
+
+        service.deploy_to_agents(pressed(DeployMode::Deploy)).expect("the second deploy answers");
+        assert_eq!(fs::read_to_string(&architect).unwrap(), release, "the person's deploy writes the release's text");
+    }
+
     /// C11-4: a change in the Seats view runs the SEAT part of a deploy — it writes the seat
     /// commands and leaves every client's MCP configuration exactly as it was. Before, every
     /// toggle asked for a full deploy, which rewrote that configuration for every client.
@@ -15079,6 +15128,8 @@ judge was never told to give"
         fs::create_dir_all(Path::new(&mcp_path).parent().unwrap()).unwrap();
         let sentinel = "{\"sentinel\": \"a config a seat toggle must not touch\"}\n";
         fs::write(&mcp_path, sentinel).unwrap();
+        // The role files an earlier deploy of the person wrote; the seats-only deploy renders from them and writes none.
+        crate::conductor::materialize_seats(&service.config_store.paths().config_dir.join("seats")).unwrap();
 
         let result = service.deploy_seats().expect("the seats deploy answers");
 
