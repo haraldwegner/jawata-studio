@@ -777,7 +777,7 @@
         <label class="field">
           <span title={"A place on neither list is refused. ${workspace} is the folders of the workspace the agent works in, ${home} your home folder, ${temp} the machine's scratch folder."}>Allowed places</span>
           <textarea rows="8" spellcheck="false" bind:value={allowText} disabled={permissionsBusy}></textarea>
-          <span class="hint">One place per line. Agents may read and change files only inside these.</span>
+          <span class="hint">One place per line. jawata's tools and shell refuse a path outside these. It is a path check, not a sandbox: a script an agent runs, and an agent program's own file tools, are not held by it.</span>
         </label>
         <label class="field">
           <span title="Refused even inside an allowed place. The password, key, token and login files jawata knows by name are listed here; a password file nobody listed is not caught.">Refused places</span>
@@ -787,7 +787,7 @@
         <label class="field">
           <span title="The engine's shell removes these before a command runs, after your login profile has set them; every other variable stays. A * at the start or end matches any name, as in *_TOKEN.">Taken out of the shell</span>
           <textarea rows="6" spellcheck="false" bind:value={environmentText} disabled={permissionsBusy}></textarea>
-          <span class="hint">One environment variable per line. An agent's command never sees these values.</span>
+          <span class="hint">One environment variable per line. jawata's shell takes these out before an agent's command runs.</span>
         </label>
         <div class="actions">
           <button disabled={permissionsBusy} on:click={storePermissions} title={"Writes " + permissions.file + "; the next agent call follows it."} type="button">

@@ -162,6 +162,9 @@ const H = {
     { name: "test-writer", command: null, parent: "test-manager", role: "worker", escalatesTo: null, signed: { parent: "test-manager", role: "worker", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false },
     { name: "tester", command: null, parent: "test-manager", role: "worker", escalatesTo: null, signed: { parent: "test-manager", role: "worker", escalatesTo: null }, placed: false, noPlaceReason: null, noFile: false }
   ], places: ["main", "pm", "chief-engineer", "test-manager"], refusals: [], errors: [] }),
+  // 28h-bugfixes 1a M1a: the engine's one permission file, as the Settings page reads it
+  permissions_view: () => ({ file: "/work/state/access-policy.json", allow: ["/work", "/tmp", "/home/someone/build-cache"],
+    deny: ["/home/someone/keys", "/home/someone/build-cache/credentials.xml"], environment: ["GITHUB_TOKEN", "*_API_KEY"] }),
   brains_status: () => brains, get_runtime_status: (a) => runtimeStatuses[a.projectId], get_services_inventory: () => dashboard.servicesInventory,
   probe_services: () => ({ ok: true, durationMs: 840, services: new Array(50).fill({ name: "x" }), detail: "" }),
   deploy_to_agents: () => {

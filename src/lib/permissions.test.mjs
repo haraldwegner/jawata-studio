@@ -28,3 +28,11 @@ test("no permission value is written into the page or its API: the file is the o
     assert.ok(!api.includes(value), `the API holds the value ${value}`);
   }
 });
+
+test("the lists are drawn like the app's other fields, and no sentence promises more than the check does", () => {
+  const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+  assert.match(css, /input,\r?\nselect,\r?\ntextarea \{\r?\n  width: 100%/);
+  assert.ok(!page.includes("may read and change files only inside these"), "a path check was sold as a boundary");
+  assert.ok(!page.includes("never sees these values"), "a command can set them again, so never is not true");
+  assert.match(page, /not a sandbox/);
+});
