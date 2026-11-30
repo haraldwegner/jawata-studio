@@ -504,6 +504,26 @@ export function updateSettings(input: UpdateSettingsInput): Promise<ManagerDashb
 
 // ===== Sprint 21a (item F): Knowledge view =====
 
+// ===== 28h-bugfixes 1a (M1a): the Permissions section =====
+
+/** The three lists of the engine's permission file, and the file they are in. */
+export interface Permissions {
+  file: string;
+  allow: string[];
+  deny: string[];
+  environment: string[];
+}
+
+/** Reads the engine's permission file; the studio keeps no copy. */
+export function permissionsView(): Promise<Permissions> {
+  return invoke("permissions_view");
+}
+
+/** Writes the three lists into the engine's permission file; the next agent call follows them. */
+export function savePermissions(allow: string[], deny: string[], environment: string[]): Promise<Permissions> {
+  return invoke("save_permissions", { allow, deny, environment });
+}
+
 /** Per-workspace knowledge-store overview (resident experience(kind=stats)). */
 export function knowledgeStatus(): Promise<KnowledgeWorkspaceStatus[]> {
   return invoke("knowledge_status");

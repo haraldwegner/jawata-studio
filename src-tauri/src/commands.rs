@@ -65,6 +65,35 @@ pub async fn knowledge_status(
     .map_err(|e| format!("status task failed: {e}"))
 }
 
+/// The Permissions section (28h-bugfixes 1a, M1a): the three lists of the engine's permission file, read from the file each time.
+#[tauri::command]
+pub async fn permissions_view(state: State<'_, AppState>) -> Result<crate::permissions::Permissions, String> {
+    let servers = state.manager_service.knowledge_servers();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = crate::manager_service::engine_permission_file(&servers)?;
+        crate::permissions::read(&file)
+    })
+    .await
+    .map_err(|e| format!("permissions task failed: {e}"))?
+}
+
+/// Saves the three lists into the engine's permission file; the engine's next call follows them.
+#[tauri::command]
+pub async fn save_permissions(
+    state: State<'_, AppState>,
+    allow: Vec<String>,
+    deny: Vec<String>,
+    environment: Vec<String>,
+) -> Result<crate::permissions::Permissions, String> {
+    let servers = state.manager_service.knowledge_servers();
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = crate::manager_service::engine_permission_file(&servers)?;
+        crate::permissions::save(&file, &allow, &deny, &environment)
+    })
+    .await
+    .map_err(|e| format!("permissions task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn resolution_status(
     state: State<'_, AppState>,

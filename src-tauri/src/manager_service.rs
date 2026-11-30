@@ -8415,6 +8415,18 @@ fn engine_remove_seat_choice(servers: &[ManagedDeployServer], seat: &str) -> Res
     ask_engine_brains(servers, serde_json::json!({ "action": "remove", "seat": seat }), 20).map(|_| ())
 }
 
+/// The engine's permission file, as its health answer names it (28h-bugfixes 1a, M1a): the one file the Permissions section edits.
+pub(crate) fn engine_permission_file(servers: &[ManagedDeployServer]) -> Result<std::path::PathBuf, String> {
+    let mut last = "no jawata engine is running to ask; start the jawata studio's engine, then open this section again".to_string();
+    for server in servers.iter().filter(|s| !s.url.is_empty() && !s.token.is_empty()) {
+        match call_tool_json(&server.url, &server.token, "health_check", serde_json::json!({}), 5).and_then(answered) {
+            Ok(data) => return crate::permissions::file_of_health(&data),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
 fn ask_engine_brains(servers: &[ManagedDeployServer], arguments: serde_json::Value, timeout_secs: u64) -> Result<serde_json::Value, String> {
     let mut last = "no jawata engine is running to ask; start the jawata studio's engine, then open this page again".to_string();
     for server in servers.iter().filter(|s| !s.url.is_empty() && !s.token.is_empty()) {

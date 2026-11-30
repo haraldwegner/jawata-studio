@@ -17,6 +17,7 @@
     UpdatePolicy,
     WorkspaceRuntimeSetting
   } from "../api/tauri";
+  import { permissionsView, savePermissions, type Permissions } from "../api/tauri";
 
   export let settings: ManagerSettings | undefined;
   export let releaseStatus: ReleaseStatus | undefined;
@@ -30,6 +31,48 @@
   export let serviceProbeError: string | undefined;
   /** studio#28: each workspace's resident heap ceiling. */
   export let workspaceRuntimeSettings: WorkspaceRuntimeSetting[] = [];
+
+  // 28h-bugfixes 1a (M1a): the one permission set, read from the engine's file when the section opens and written back on Save.
+  let permissions: Permissions | undefined;
+  let permissionsError: string | undefined;
+  let permissionsSaved = false;
+  let permissionsBusy = false;
+  let allowText = "";
+  let denyText = "";
+  let environmentText = "";
+
+  function showPermissions(read: Permissions) {
+    permissions = read;
+    allowText = read.allow.join("\n");
+    denyText = read.deny.join("\n");
+    environmentText = read.environment.join("\n");
+  }
+
+  async function loadPermissions() {
+    permissionsError = undefined;
+    permissionsSaved = false;
+    try {
+      showPermissions(await permissionsView());
+    } catch (error) {
+      permissions = undefined;
+      permissionsError = String(error);
+    }
+  }
+
+  async function storePermissions() {
+    const lines = (text: string) => text.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+    permissionsBusy = true;
+    permissionsError = undefined;
+    permissionsSaved = false;
+    try {
+      showPermissions(await savePermissions(lines(allowText), lines(denyText), lines(environmentText)));
+      permissionsSaved = true;
+    } catch (error) {
+      permissionsError = String(error);
+    } finally {
+      permissionsBusy = false;
+    }
+  }
 
   // studio#28. Only the shape check lives here — the call itself goes through
   // the store like every other operation, so one dashboard sync keeps the UI
@@ -719,6 +762,40 @@
           <div class="actions">
             <button on:click={() => dispatch("clearServiceProbeError")} type="button">Dismiss</button>
           </div>
+        </div>
+      {/if}
+    </div>
+  </details>
+
+  <details class="fold" on:toggle={(event) => event.currentTarget.open && loadPermissions()}>
+    <summary title="Which places on this machine agents may name through jawata, and which environment variables the engine's shell takes out. One file, read by the engine on every call.">Permissions</summary>
+    <div class="fold-body">
+      {#if permissionsError}
+        <p class="hint attention">{permissionsError}</p>
+      {/if}
+      {#if permissions}
+        <label class="field">
+          <span title={"A place on neither list is refused. ${workspace} is the folders of the workspace the agent works in, ${home} your home folder, ${temp} the machine's scratch folder."}>Allowed places</span>
+          <textarea rows="8" spellcheck="false" bind:value={allowText} disabled={permissionsBusy}></textarea>
+          <span class="hint">One place per line. Agents may read and change files only inside these.</span>
+        </label>
+        <label class="field">
+          <span title="Refused even inside an allowed place. The password, key, token and login files jawata knows by name are listed here; a password file nobody listed is not caught.">Refused places</span>
+          <textarea rows="8" spellcheck="false" bind:value={denyText} disabled={permissionsBusy}></textarea>
+          <span class="hint">One place per line. Takes a place away from agents even inside an allowed one.</span>
+        </label>
+        <label class="field">
+          <span title="The engine's shell removes these before a command runs, after your login profile has set them; every other variable stays. A * at the start or end matches any name, as in *_TOKEN.">Taken out of the shell</span>
+          <textarea rows="6" spellcheck="false" bind:value={environmentText} disabled={permissionsBusy}></textarea>
+          <span class="hint">One environment variable per line. An agent's command never sees these values.</span>
+        </label>
+        <div class="actions">
+          <button disabled={permissionsBusy} on:click={storePermissions} title={"Writes " + permissions.file + "; the next agent call follows it."} type="button">
+            Save permissions
+          </button>
+          {#if permissionsSaved}
+            <span class="hint">Saved. The next agent call follows it.</span>
+          {/if}
         </div>
       {/if}
     </div>

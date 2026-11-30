@@ -14,6 +14,7 @@ mod field_view;
 mod intellij;
 mod jsonc_edit;
 mod lombok;
+mod permissions;
 mod login_env;
 mod conductor;
 mod eclipse_notes;
@@ -1056,6 +1057,8 @@ pub fn run() {
             commands::editor_theme,
             commands::field_set_silence,
             commands::seats_view,
+            commands::permissions_view,
+            commands::save_permissions,
             commands::workflow_view,
             commands::seat_change,
             commands::seat_config_save,
