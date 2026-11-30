@@ -13,6 +13,7 @@
   import { projectPathKey } from "../api/tauri";
   import ContextMenu from "./ContextMenu.svelte";
   import { deployStatusLines } from "../deployStatus";
+  import { deployLabels } from "../deployLabels";
   import { rowUnreadableTitle, unreadableTitle } from "../unreadableTitle";
 
   interface ContextMenuItem {
@@ -124,6 +125,10 @@
   let lastAutoScrolledSelection: string | undefined;
   let showDeployTargetPicker = false;
   let pendingDeployMode: DeployMode = "deploy";
+  /** The mode of the run this panel started and that still holds the busy flag; null when none (a seat deploy started elsewhere holds the flag too). */
+  let runningDeployMode: DeployMode | null = null;
+  $: if (!deployBusy) runningDeployMode = null;
+  $: labels = deployLabels(deployBusy, runningDeployMode);
   let deployTargetsDraft: DeployTargetFlags = { ...deployTargetDefaults };
 
   /** Sprint 10 v0.10.4: workspace-grouping state. */
@@ -443,6 +448,7 @@
     const selectedTargets = deployTargetOptions
       .filter((option) => deployTargetsDraft[option.key])
       .map((option) => option.id);
+    runningDeployMode = pendingDeployMode;
     onDeploy(pendingDeployMode, selectedTargets);
     closeDeployTargetPicker();
   }
@@ -1081,7 +1087,7 @@
       title="Write the jawata entry of every workspace into the config files of the agents you tick next, and into VS Code (and VSCodium or Code - OSS when they are on PATH) its two extensions and their settings. Copilot is turned off in VS Code. Red Hat's Java extension and the extensions that need it are removed, because jawata Java brings its own Testing view and debugger. Run it again after adding or renaming a workspace; it rewrites only what differs."
       type="button"
     >
-      {deployBusy ? "Deploying..." : "Deploy to agents"}
+      {labels.deployButton}
     </button>
     <button
       class:active={showDeployTargetPicker && pendingDeployMode === "delete"}
@@ -1090,7 +1096,7 @@
       title="Remove exactly the entries Deploy wrote from the selected agents' config files. Nothing is stopped and no project is removed."
       type="button"
     >
-      Remove from agents
+      {labels.removeButton}
     </button>
     </div>
   </div>
@@ -1149,6 +1155,9 @@
     </div>
   {/if}
 
+  {#if labels.status}
+    <p class="hint">{labels.status}</p>
+  {/if}
   {#if deployError}
     <p class="project-error">{deployError}</p>
   {:else if deployStatus}
