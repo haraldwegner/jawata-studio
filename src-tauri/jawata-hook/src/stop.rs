@@ -1756,6 +1756,49 @@ fn answers_one_of(v: &serde_json::Value, ids: &[String]) -> bool {
         })
 }
 
+/// The report an agent handed back as a message, as (its agent id, the text), in either of the two shapes the client
+/// writes: the `queue-operation` holding the message, and the `user` line whose `origin` says `handback`.
+fn handed_back(v: &serde_json::Value) -> Option<(String, String)> {
+    match v.get("type")?.as_str()? {
+        "user" => {
+            let origin = v.get("origin")?;
+            if origin.get("handback")?.as_bool() != Some(true) {
+                return None;
+            }
+            Some((origin.get("senderTaskId")?.as_str()?.to_string(), origin.get("handbackReportText")?.as_str()?.to_string()))
+        }
+        "queue-operation" => {
+            let text = v.get("content")?.as_str()?;
+            let sender = text.strip_prefix("<agent-message from=\"")?.split('"').next()?;
+            Some((sender.to_string(), text.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// The judge's verdict out of its hand-back. Bound to the agent id the judge's own launch was answered with: another
+/// agent's message that quotes the verdict line is not the judge's word.
+fn take_handed_back_verdict(turn: &mut Turn, v: &serde_json::Value) {
+    let Some((sender, report)) = handed_back(v) else { return };
+    let judge = turn
+        .launches
+        .iter()
+        .chain(turn.carried.iter())
+        .find(|l| l.is_autocontinue_judge() && l.task.as_deref() == Some(sender.as_str()))
+        .and_then(|l| l.id.clone());
+    let (Some(id), Some(verdict)) = (judge, verdict_in(&report)) else { return };
+    // It has reported: nothing is pending on it any more.
+    mark_completed(turn, Some(&Completion { tool_use_id: Some(id.clone()), task_id: None }));
+    if !turn.judge_call_ids.contains(&id) {
+        turn.judge_call_ids = vec![id];
+        turn.judge_verdict = None;
+    }
+    if turn.judge_verdict.is_none() {
+        turn.instruction_open = matches!(verdict, JudgeVerdict::Resolvable(_));
+        turn.judge_verdict = Some(verdict);
+    }
+}
+
 /// The judge's verdict line, or None when it said nothing decidable.
 ///
 /// THE LAST MATCHING LINE WINS. The seat is told to put its verdict last, and
@@ -1983,11 +2026,19 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                 // tool result, and its verdict must survive the window it opens
                 // — otherwise the stop that follows would be sent to consult a
                 // judge that has just spoken.
-                let judge_answer = done
+                // A verdict the judge already handed back (see `take_handed_back_verdict`) is kept: this notice then holds
+                // no report. A RESOLVABLE one is kept only while its instruction is still open.
+                let reported = done
                     .as_ref()
                     .and_then(|d| d.tool_use_id.clone())
-                    .filter(|id| turn.judge_call_ids.contains(id))
-                    .and_then(|id| verdict_in(&text).map(|verdict| (id, verdict)));
+                    .filter(|id| turn.judge_call_ids.contains(id));
+                let judge_answer = reported.and_then(|id| {
+                    turn.judge_verdict
+                        .clone()
+                        .filter(|held| matches!(held, JudgeVerdict::Reserved) || turn.instruction_open)
+                        .or_else(|| verdict_in(&text))
+                        .map(|verdict| (id, verdict))
+                });
                 let carry = pending_carry(&turn);
                 // An open instruction survives a wake-up too: a job finishing
                 // does not discharge what the judge asked for.
@@ -2303,6 +2354,8 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
             }
             _ => {}
         }
+        // After the arms: the message that carries a hand-back must not reset a window and lose what it brought.
+        take_handed_back_verdict(&mut turn, &v);
     }
     // (Seats are read from the human's own message where the window opens —
     // see `seats_in`. A `Skill` launch counts too: an agent may invoke a seat
@@ -4934,6 +4987,59 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
         assert!(!read_turn(&cancelled).unwrap().armed_anything(), "stop: true cancels, it does not arm");
         let fired = format!("{armed}{}\n{}\n", human_line("check the suite"), assistant_line("checked"));
         assert!(!read_turn(&fired).unwrap().armed_anything(), "carried, it would read as pending forever");
+    }
+
+    /// THE HAND-BACK (2026-11-30, measured live). The client now delivers a background judge's report as a message from the
+    /// agent: a `queue-operation` holding the `<agent-message from=…>` text, and a `user` line whose `origin` says
+    /// `handback` and carries the report. The completion notice that follows holds no report at all. Both shapes below are
+    /// copied from that day's transcript. Unread, a RESERVED left the grant on and the next stop said "returned no verdict".
+    #[test]
+    fn a_verdict_the_judge_hands_back_as_a_message_is_read() {
+        let spawn = launch_line("toolu_J", "Agent", serde_json::json!({"subagent_type":"autocontinue","prompt":"TRANSCRIPT: /t.jsonl"}));
+        let launched = result_for("toolu_J", "Async agent launched successfully. (internal)\nagentId: j1 (internal ID - do not mention)\nThe agent is working in the background.");
+        let queued = |from: &str, verdict: &str| {
+            serde_json::json!({"type":"queue-operation","operation":"enqueue","content":
+                format!("<agent-message from=\"{from}\">\n  [Subagent hand-back] The report follows:\n  The plan was read.\n  \n  {verdict}\n</agent-message>")})
+            .to_string()
+        };
+        let delivered = |from: &str, verdict: &str| {
+            serde_json::json!({"type":"user","isMeta":true,"turnOrigin":"peer",
+                "message":{"role":"user","content":format!("Another Claude session sent a message:\n<agent-message from=\"{from}\">\n  {verdict}\n</agent-message>")},
+                "origin":{"kind":"peer","from":from,"senderTaskId":from,"handback":true,"handbackReportText":format!("The plan was read.\n\n{verdict}"),"name":"autocontinue"}})
+            .to_string()
+        };
+        let noti = concat!("task-notifi", "cation");
+        let notice_without_report = human_line(&format!(
+            "<{noti}>\n<task-id>j1</task-id>\n<tool-use-id>toolu_J</tool-use-id>\n<status>completed</status>\n<result>This agent's report was delivered to you as a message. Read it there; it is not repeated here.\n</result>\n</{noti}>"
+        ));
+        let base = format!("{}\n{spawn}\n{launched}\n{}", human_line("go"), assistant_line("consulting"));
+        let done = assistant_line("the check agrees");
+
+        let reserved = "VERDICT: RESERVED";
+        let shapes = [
+            ("the queued message alone", format!("{base}\n{}\n{done}\n", queued("j1", reserved))),
+            ("the delivered message alone", format!("{base}\n{}\n{done}\n", delivered("j1", reserved))),
+            ("both, as recorded", format!("{base}\n{}\n{}\n{done}\n", queued("j1", reserved), delivered("j1", reserved))),
+            ("followed by the notice", format!("{base}\n{}\n{}\n{done}\n{notice_without_report}\n{done}\n", queued("j1", reserved), delivered("j1", reserved))),
+        ];
+        for (name, t) in shapes {
+            let turn = read_turn(&t).unwrap();
+            assert!(turn.judge_ran(), "{name}: the judge ran");
+            assert_eq!(Some(&JudgeVerdict::Reserved), turn.live_verdict(), "{name}: its verdict is read");
+            assert!(!turn.armed_anything(), "{name}: it has reported, nothing is pending");
+            assert_eq!(StopVerdict::Allow, judge(&granted(turn)), "{name}");
+        }
+
+        let next = "VERDICT: RESOLVABLE — proceed to Stage 6";
+        let t = format!("{base}\n{}\n{}\n{done}\n", queued("j1", next), delivered("j1", next));
+        match judge(&granted(read_turn(&t).unwrap())) {
+            StopVerdict::Block { reason } => assert!(reason.contains("proceed to Stage 6"), "{reason}"),
+            StopVerdict::Allow => panic!("a resolvable verdict handed back must hold the turn"),
+        }
+
+        // THE CONTROL: another agent's hand-back that quotes the line is not the judge's word.
+        let t = format!("{base}\n{}\n{}\n{done}\n", queued("other", reserved), delivered("other", reserved));
+        assert_eq!(None, read_turn(&t).unwrap().live_verdict(), "only the judge's own agent is read");
     }
 
     /// A judge spawned in the background reports through the wake-up it

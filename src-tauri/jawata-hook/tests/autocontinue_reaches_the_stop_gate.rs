@@ -638,6 +638,37 @@ fn z99_c_off_ends_it_esc_only_stops_the_turn_and_the_skill_and_mode_line_say_so(
     assert!(!ended.contains("RULE B"), "/autocontinue-off ends it: {ended}");
 }
 
+/// The client hands a background judge's report back as a message from the agent (2026-11-30). A RESERVED one handed
+/// back that way switches autocontinue off, as it does when the report comes as the call's result.
+#[test]
+fn a_reserved_verdict_handed_back_as_a_message_switches_off() {
+    let home = scratch_home("handback");
+    run("userprompt", &home, &prompt_payload("sess-hb", "/autocontinue"));
+    let report = "The plan reserves the next step.\n\nVERDICT: RESERVED";
+    let lines = [
+        serde_json::json!({"type":"user","turnOrigin":"human","message":{"role":"user","content":"carry on"}}),
+        serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"toolu_J","name":"Agent","input":{"subagent_type":"autocontinue"}}]}}),
+        serde_json::json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"toolu_J","content":[
+                {"type":"text","text":"Async agent launched successfully. (internal)\nagentId: j1 (internal ID)"}]}]}}),
+        serde_json::json!({"type":"queue-operation","operation":"enqueue",
+            "content":"<agent-message from=\"j1\">\n  The plan reserves the next step.\n  \n  VERDICT: RESERVED\n</agent-message>"}),
+        serde_json::json!({"type":"user","isMeta":true,"turnOrigin":"peer",
+            "message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message from=\"j1\">\n  VERDICT: RESERVED\n</agent-message>"},
+            "origin":{"kind":"peer","from":"j1","senderTaskId":"j1","handback":true,"handbackReportText":report,"name":"autocontinue"}}),
+        serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The check agrees."}]}}),
+    ];
+    let body: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let p = home.join("handback.jsonl");
+    std::fs::write(&p, body.join("\n") + "\n").unwrap();
+
+    let out = run("stop", &home, &stop_payload("sess-hb", &p));
+    assert!(!out.contains("\"block\""), "a reserved stop is let through: {out}");
+    let line = run("userprompt", &home, &prompt_payload("sess-hb", "why did you stop"));
+    assert!(line.contains("AUTOCONTINUE: OFF"), "the judge reserved the stop, so autocontinue is off: {line}");
+}
+
 /// (d) /autocontinue with no open step: the agent says so and stops, the judge reserves the stop, and the grant is
 /// switched off, so the mode line then reads OFF and no later stop is pushed. Both files that describe this say 'no open step'.
 #[test]
