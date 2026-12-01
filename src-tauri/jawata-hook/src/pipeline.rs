@@ -456,6 +456,13 @@ fn is_denial(outcome: &Outcome) -> bool {
     }
 }
 
+/// Is this tool the agent program's own shell? Claude names it `Bash` and Cursor names it `Shell`.
+/// The `jawata-author:` declaration and the duplicate declaration are made in that shell, so both
+/// must be read from either name; otherwise a Cursor-brained main could never declare a reason.
+fn is_shell_tool(tool: &str) -> bool {
+    tool.eq_ignore_ascii_case("Bash") || tool.eq_ignore_ascii_case("Shell")
+}
+
 fn guard_rules(client: Client, payload: &str) -> Outcome {
     // THE EDIT HALF, FIRST. Sprint 28's binary read only a shell command and
     // never looked at which tool fired, so a front-door `Edit` of a `.java`
@@ -483,7 +490,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
         // A Bash command declaring `jawata-author:` OPENS the window rather
         // than being judged by it — authoring new code is not a refactor, and
         // the declaration is the audit trail.
-        if tool.eq_ignore_ascii_case("Bash") && payload.contains(crate::guard::AUTHOR_DECLARATION) {
+        if is_shell_tool(&tool) && payload.contains(crate::guard::AUTHOR_DECLARATION) {
             let reason = after_marker(payload, crate::guard::AUTHOR_DECLARATION);
             match crate::editgate::parse_declaration(&reason) {
                 // D2: a reason that names a tool and no failure has nothing to put on the record.
@@ -524,7 +531,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
         // HOW AN AGENT ANSWERS THE DUPLICATE GATE. A write has no field to say it in, so the
         // declaration is made in a command and recorded for the session; the next write the gate
         // would have refused consumes it. The command is then judged like any other command.
-        if tool.eq_ignore_ascii_case("Bash") {
+        if is_shell_tool(&tool) {
             note_duplicate_declaration(home_dir().as_deref(), payload);
         }
         if let Some(path) = edit_path_in(payload) {
@@ -4632,6 +4639,59 @@ mod payload_parsing_tests {
         assert!(!refused(&ask(&store)), "the repeated write proceeds");
         assert!(refused(&ask(&store)), "and the same line covers no second write");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn author_payload(tool: &str, session: &str, command: &str) -> String {
+        serde_json::json!({
+            "session_id": session,
+            "tool_name": tool,
+            "tool_input": {"command": command}
+        })
+        .to_string()
+    }
+
+    /// THE AGENT PROGRAM'S OWN SHELL IS `Bash` IN CLAUDE AND `Shell` IN CURSOR. A `jawata-author:`
+    /// declaration made in Cursor's shell opens the authoring window exactly as Claude's does.
+    #[test]
+    fn a_declaration_in_the_shell_named_shell_opens_the_window_as_bash_does() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("shell-author-open-{}-{}", std::process::id(), line!());
+        let path = crate::editgate::window_path(&home, &session);
+        let _ = std::fs::remove_file(&path);
+        let out = guard_rules(Client::ClaudeCode, &author_payload("Shell", &session, "echo jawata-author: adding a new class"));
+        assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
+        assert!(crate::editgate::window_is_open(&home, &session), "Shell opens the authoring window");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A declaration in Cursor's shell that names a tool and no failure is refused by the same rule as Bash's.
+    #[test]
+    fn a_declaration_in_the_shell_named_shell_that_names_no_failure_is_refused() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("shell-author-refuse-{}-{}", std::process::id(), line!());
+        let path = crate::editgate::window_path(&home, &session);
+        let _ = std::fs::remove_file(&path);
+        let out = guard_rules(
+            Client::ClaudeCode,
+            &author_payload("Shell", &session, "echo jawata-author: change_method_signature: broken"),
+        );
+        assert!(
+            matches!(&out, Outcome::Emitted(s) if s.contains("DECLARATION THAT NAMES NO FAILURE")),
+            "Shell names no failure is refused: {out:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// CONTROL: the same declaration text in a Read call is not a shell command and opens no window.
+    #[test]
+    fn the_same_declaration_text_in_a_read_call_opens_no_window() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("shell-author-read-{}-{}", std::process::id(), line!());
+        let path = crate::editgate::window_path(&home, &session);
+        let _ = std::fs::remove_file(&path);
+        let _ = guard_rules(Client::ClaudeCode, &author_payload("Read", &session, "echo jawata-author: adding a new class"));
+        assert!(!crate::editgate::window_is_open(&home, &session), "a Read call opens no authoring window");
+        let _ = std::fs::remove_file(&path);
     }
 
     fn nominee_answer() -> serde_json::Value {
