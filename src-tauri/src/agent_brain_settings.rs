@@ -60,8 +60,8 @@ pub fn settings_for(found: Result<Option<PathBuf>, String>) -> AgentBrainSetting
                 path.display()
             )),
             Some(program) => {
-                let one = serde_json::json!({ "command": [program, "acp"], "env": {} });
-                let principal = serde_json::json!({ "command": [program, "acp"], "env": {}, "model": PRINCIPAL_CURSOR_MODEL });
+                let one = serde_json::json!({ "command": [program, "acp"], "env": {}, "vendor": vendor_of(CURSOR) });
+                let principal = serde_json::json!({ "command": [program, "acp"], "env": {}, "model": PRINCIPAL_CURSOR_MODEL, "vendor": vendor_of(CURSOR) });
                 let registry = serde_json::json!({ CURSOR: one.clone() });
                 AgentBrainSettings {
                     env: vec![
@@ -217,7 +217,7 @@ pub fn detect_with(path_var: Option<&OsStr>, deployed_servers: &[String]) -> Age
                         env["PATH"] = serde_json::Value::String(joined.to_string_lossy().into_owned());
                     }
                 }
-                programs[adapter.brain] = serde_json::json!({ "command": command, "env": env });
+                programs[adapter.brain] = serde_json::json!({ "command": command, "env": env, "vendor": vendor_of(adapter.brain) });
             }
         }
     }
@@ -431,7 +431,7 @@ mod tests {
             assert!(program["command"].is_array());
             assert_eq!(program["env"], serde_json::json!({}), "the program uses its own login: {program}");
             let keys: Vec<&String> = program.as_object().unwrap().keys().collect();
-            let expected: Vec<&str> = if program == &brain { vec!["command", "env", "model"] } else { vec!["command", "env"] };
+            let expected: Vec<&str> = if program == &brain { vec!["command", "env", "model", "vendor"] } else { vec!["command", "env", "vendor"] };
             assert_eq!(keys, expected, "exactly the engine's shape: {program}");
         }
         assert_eq!(registry.as_object().unwrap().len(), 1, "no entry for a brain that was not asked for: {registry}");
@@ -574,5 +574,31 @@ mod tests {
         let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(dirs, vec![own.clone(), prefix.join("bin")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_registry_entry_the_studio_writes_carries_the_vendor_of_its_brain() {
+        let dir = path_holding(&["agent", "agy", "claude-agent-acp", "codex-acp", "copilot"], "v");
+        let settings = detect_with(Some(dir.as_os_str()), &[]);
+        let brain: Value = serde_json::from_str(value_of(&settings, BRAIN_ENV)).unwrap();
+        let registry: Value = serde_json::from_str(value_of(&settings, HIRE_BRAINS_ENV)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(brain["vendor"], "cursor", "main's brain names its vendor: {brain}");
+        for (name, vendor) in [("cursor", "cursor"), ("antigravity", "google"), ("claude-code", "anthropic"), ("codex", "openai"), ("copilot", "github")] {
+            assert_eq!(registry[name]["vendor"], vendor, "{name}: {registry}");
+        }
+    }
+}
+
+/// The vendor a brain's program is sold by, named once for the engine, which refuses a consultant whose `vendor` is blank.
+pub fn vendor_of(brain: &str) -> Option<&'static str> {
+    match brain {
+        "cursor" => Some("cursor"),
+        "claude-code" => Some("anthropic"),
+        "codex" => Some("openai"),
+        "copilot" => Some("github"),
+        "antigravity" => Some("google"),
+        _ => None,
     }
 }
