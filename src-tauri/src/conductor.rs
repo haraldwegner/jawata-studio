@@ -1852,7 +1852,8 @@ mod tests {
     /// edits allow'"*. The main seat and every lead carries it, with the seat it hires named, so a brain that has an editor of its own (Cursor's
     /// agent, which runs in its normal mode so that it keeps `hire`) is told in its prompt what the engine can only flag afterwards.
     const NO_CODE_SENTENCES: [(&str, &str); 3] = [
-        ("main", "Do not edit code, but hire a PM; only documents, data and pictures (.md, .csv, .png and the like) may be written."),
+        // main's no-code rule holds with autocontinue on only (his ruling of 2026-12-01); off, it makes an ordered change itself
+        ("main", "Only documents, data and pictures (.md, .csv, .png and the like) are written by you in this state, with `files`."),
         ("pm", "Do not edit code, but hire the chief engineer; only documents, data and pictures (.md, .csv, .png and the like) may be written."),
         ("chief-engineer", "Do not edit code, but hire a developer; only documents, data and pictures (.md, .csv, .png and the like) may be written."),
     ];
