@@ -457,10 +457,16 @@ fn is_denial(outcome: &Outcome) -> bool {
 }
 
 /// Is this tool the agent program's own shell? Claude names it `Bash` and Cursor names it `Shell`.
+/// jawata's own shell tool is `shell` in Cursor and `mcp__jawata-<server>__shell` in Claude Code.
 /// The `jawata-author:` declaration and the duplicate declaration are made in that shell, so both
-/// must be read from either name; otherwise a Cursor-brained main could never declare a reason.
+/// must be read from any of these names; otherwise a Cursor-brained main could never declare a reason.
+/// A foreign server's `__shell` is not a shell: only the `mcp__jawata-` prefix is recognised.
 fn is_shell_tool(tool: &str) -> bool {
-    tool.eq_ignore_ascii_case("Bash") || tool.eq_ignore_ascii_case("Shell")
+    if tool.eq_ignore_ascii_case("Bash") || tool.eq_ignore_ascii_case("Shell") {
+        return true;
+    }
+    let lower = tool.to_ascii_lowercase();
+    lower.starts_with("mcp__jawata-") && lower.ends_with("__shell")
 }
 
 fn guard_rules(client: Client, payload: &str) -> Outcome {
@@ -4662,6 +4668,49 @@ mod payload_parsing_tests {
         assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
         assert!(crate::editgate::window_is_open(&home, &session), "Shell opens the authoring window");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// P1: jawata's own shell tool, in the spelling Claude Code gives it, opens the authoring window.
+    #[test]
+    fn a_declaration_in_jawatas_shell_tool_opens_the_window() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("jawata-shell-open-{}-{}", std::process::id(), line!());
+        let path = crate::editgate::window_path(&home, &session);
+        let _ = std::fs::remove_file(&path);
+        let out = guard_rules(
+            Client::ClaudeCode,
+            &author_payload("mcp__jawata-javata-dev__shell", &session, "echo jawata-author: adding a new class"),
+        );
+        assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
+        assert!(crate::editgate::window_is_open(&home, &session), "jawata's shell tool opens the authoring window");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// P2: the bare `shell` name Cursor passes opens the authoring window (passes before the change; pins Cursor's spelling).
+    #[test]
+    fn a_declaration_in_the_bare_shell_tool_opens_the_window() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("bare-shell-open-{}-{}", std::process::id(), line!());
+        let path = crate::editgate::window_path(&home, &session);
+        let _ = std::fs::remove_file(&path);
+        let out = guard_rules(Client::ClaudeCode, &author_payload("shell", &session, "echo jawata-author: adding a new class"));
+        assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
+        assert!(crate::editgate::window_is_open(&home, &session), "the bare shell name opens the authoring window");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// P3: another server's shell tool, and a name that only looks like jawata's shell, open no window.
+    #[test]
+    fn a_declaration_in_another_servers_shell_tool_does_not_open_the_window() {
+        let home = home_dir().expect("a home directory");
+        for (i, tool) in ["mcp__other-server__shell", "mcp__jawata-x__shellfish"].iter().enumerate() {
+            let session = format!("foreign-shell-{}-{}-{}", std::process::id(), line!(), i);
+            let path = crate::editgate::window_path(&home, &session);
+            let _ = std::fs::remove_file(&path);
+            let _ = guard_rules(Client::ClaudeCode, &author_payload(tool, &session, "echo jawata-author: adding a new class"));
+            assert!(!crate::editgate::window_is_open(&home, &session), "{tool} opens no authoring window");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     /// A declaration in Cursor's shell that names a tool and no failure is refused by the same rule as Bash's.
