@@ -469,7 +469,13 @@ fn is_shell_tool(tool: &str) -> bool {
         return true;
     }
     let lower = tool.to_ascii_lowercase();
-    lower.starts_with("mcp__jawata-") && lower.ends_with("__shell")
+    // `mcp__jawata__shell` is the server registered as plain `jawata` (the managed service id);
+    // `mcp__jawata-<server>__shell` is one registered per workspace. Anything else after `jawata`
+    // (`mcp__jawatax__shell`) is another server.
+    match lower.strip_prefix("mcp__jawata") {
+        Some(rest) => rest == "__shell" || (rest.starts_with('-') && rest.ends_with("__shell")),
+        None => false,
+    }
 }
 
 fn guard_rules(client: Client, payload: &str) -> Outcome {
@@ -4743,6 +4749,34 @@ mod payload_parsing_tests {
         crate::oneshot::discard(&home, &session, "dup-pending");
         crate::oneshot::discard(&home, &session, "dup-said");
         assert!(taken.is_some(), "the declaration made in MCP:shell is recorded for the held write");
+    }
+
+    /// MEASURED 2026-12-02 in a Claude Code session whose jawata server is registered as plain `jawata`
+    /// (the managed service id): the shell tool is `mcp__jawata__shell`, with no `-` after `jawata`.
+    /// A declaration made in it was not recorded, so a repeat write was held again. The name is jawata's
+    /// shell; a server whose name merely starts with `jawata` is not.
+    #[test]
+    fn a_declaration_in_the_shell_of_the_server_named_plain_jawata_is_recorded() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("plain-jawata-dup-{}-{}", std::process::id(), line!());
+        crate::dupgate::note_refusal(&home, &session, "Nominee#method", "/p/src/Nominee.java");
+        let _ = guard_rules(
+            Client::ClaudeCode,
+            &author_payload("mcp__jawata__shell", &session, "echo 'jawata-distinct: the nominee reads files, this one reads a string'"),
+        );
+        let taken = crate::dupgate::take_declaration(&home, &session);
+        crate::oneshot::discard(&home, &session, "dup-pending");
+        crate::oneshot::discard(&home, &session, "dup-said");
+        assert!(taken.is_some(), "the declaration made in mcp__jawata__shell is recorded for the held write");
+
+        for (i, tool) in ["mcp__jawatax__shell", "mcp__jawata__shellfish", "mcp__other__shell", "mcp__jawata__"].iter().enumerate() {
+            let other = format!("plain-jawata-foreign-{}-{}-{}", std::process::id(), line!(), i);
+            let path = crate::editgate::window_path(&home, &other);
+            let _ = std::fs::remove_file(&path);
+            let _ = guard_rules(Client::ClaudeCode, &author_payload(tool, &other, "echo jawata-author: adding a new class"));
+            assert!(!crate::editgate::window_is_open(&home, &other), "{tool} opens no authoring window");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     /// P3: another server's shell tool, and a name that only looks like jawata's shell, open no window.
