@@ -461,8 +461,11 @@ fn is_denial(outcome: &Outcome) -> bool {
 /// The `jawata-author:` declaration and the duplicate declaration are made in that shell, so both
 /// must be read from any of these names; otherwise a Cursor-brained main could never declare a reason.
 /// A foreign server's `__shell` is not a shell: only the `mcp__jawata-` prefix is recognised.
+/// MEASURED 2026-12-02 (cursor-agent 2026.11.19): Cursor hands a hook an MCP tool as `MCP:<tool>`
+/// with no server in the name, so jawata's own shell arrives as `MCP:shell`. The payload names no
+/// server, so another server's tool called `shell` cannot be told apart in that spelling.
 fn is_shell_tool(tool: &str) -> bool {
-    if tool.eq_ignore_ascii_case("Bash") || tool.eq_ignore_ascii_case("Shell") {
+    if tool.eq_ignore_ascii_case("Bash") || tool.eq_ignore_ascii_case("Shell") || tool == "MCP:shell" {
         return true;
     }
     let lower = tool.to_ascii_lowercase();
@@ -4697,6 +4700,49 @@ mod payload_parsing_tests {
         assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
         assert!(crate::editgate::window_is_open(&home, &session), "the bare shell name opens the authoring window");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// MEASURED 2026-12-02 against cursor-agent 2026.11.19: Cursor sends jawata's own shell tool to a
+    /// hook as `MCP:shell` (no server in the name), so that is the spelling a hired Cursor worker's
+    /// declaration arrives in. It opens the authoring window as `Bash` does; `MCP:` + another tool does not.
+    #[test]
+    fn a_declaration_in_the_tool_cursor_names_mcp_shell_opens_the_window() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("mcp-colon-shell-open-{}-{}", std::process::id(), line!());
+        let path = crate::editgate::window_path(&home, &session);
+        let _ = std::fs::remove_file(&path);
+        let out = guard_rules(Client::ClaudeCode, &author_payload("MCP:shell", &session, "echo jawata-author: adding a new class"));
+        assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
+        assert!(crate::editgate::window_is_open(&home, &session), "MCP:shell opens the authoring window");
+        let _ = std::fs::remove_file(&path);
+        for (i, tool) in ["MCP:shellfish", "MCP:read_file", "MCP:"].iter().enumerate() {
+            let other = format!("mcp-colon-other-{}-{}-{}", std::process::id(), line!(), i);
+            let other_path = crate::editgate::window_path(&home, &other);
+            let _ = std::fs::remove_file(&other_path);
+            let _ = guard_rules(Client::ClaudeCode, &author_payload(tool, &other, "echo jawata-author: adding a new class"));
+            assert!(!crate::editgate::window_is_open(&home, &other), "{tool} opens no authoring window");
+            let _ = std::fs::remove_file(&other_path);
+        }
+    }
+
+    /// THE PATH A HIRED CURSOR WORKER TAKES, through the guard's own entry point and not around it: a
+    /// write was held (a pending note), the worker declares in jawata's shell, which Cursor names
+    /// `MCP:shell`, and the declaration must be recorded for the repeat write. The test above it
+    /// calls `note_duplicate_declaration` directly, which skips the tool-name check, so it stayed
+    /// green while the live declaration was dropped.
+    #[test]
+    fn a_duplicate_declaration_in_the_tool_cursor_names_mcp_shell_is_recorded() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("mcp-colon-shell-dup-{}-{}", std::process::id(), line!());
+        crate::dupgate::note_refusal(&home, &session, "Nominee#method", "/p/src/Nominee.java");
+        let _ = guard_rules(
+            Client::ClaudeCode,
+            &author_payload("MCP:shell", &session, "echo 'jawata-distinct: the nominee reads files, this one reads a string'"),
+        );
+        let taken = crate::dupgate::take_declaration(&home, &session);
+        crate::oneshot::discard(&home, &session, "dup-pending");
+        crate::oneshot::discard(&home, &session, "dup-said");
+        assert!(taken.is_some(), "the declaration made in MCP:shell is recorded for the held write");
     }
 
     /// P3: another server's shell tool, and a name that only looks like jawata's shell, open no window.

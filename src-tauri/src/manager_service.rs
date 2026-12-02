@@ -7769,7 +7769,7 @@ fi
 
 /// The single `PreToolUse` matcher entry that invokes the guard. Matchers are
 /// unanchored regex: `Bash|Grep` (search gate), `Edit|Write|MultiEdit` (edit
-/// enforcement), `Skill` (the refusal of an agent's `/autocontinue` call, S25 A3) and
+/// enforcement), `Skill` (the refusal of an agent's `/autocontinue` call, S25 A3), `shell` (jawata's own shell tool, which cursor-agent names bare) and
 /// `mcp__jawata.*` (jawata-call logging for the try-first gate).
 /// Kept deterministic so the settings.json write is idempotent.
 ///
@@ -7811,7 +7811,7 @@ fn hook_command_for(path: &Path, platform: HostPlatform) -> String {
 fn build_managed_hook_entry(guard_path: &Path) -> serde_json::Value {
     let command = hook_command_for(guard_path, HostPlatform::host());
     serde_json::json!({
-        "matcher": "Bash|Grep|Read|Glob|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Skill|mcp__jawata.*",
+        "matcher": "Bash|Grep|Read|Glob|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Skill|shell|mcp__jawata.*",
         "hooks": [
             { "type": "command", "timeout": HOOK_TIMEOUT_SECS, "command": command }
         ]
@@ -15803,11 +15803,32 @@ judge was never told to give"
     }
 
     #[test]
+    fn the_guard_entry_matches_a_bare_shell_call() {
+        let guard = PathBuf::from("/home/u/.claude/jawata-studio/pretooluse-guard.sh");
+        let entry = build_managed_hook_entry(&guard);
+        let matcher = entry["matcher"].as_str().unwrap();
+        let alternatives: Vec<&str> = matcher.split('|').collect();
+        assert!(
+            alternatives.iter().any(|tool| *tool == "shell"),
+            "the matcher must name the bare `shell` (cursor-agent's name for jawata's own shell tool) or the guard never sees that call: {matcher}"
+        );
+        assert!(
+            alternatives.iter().any(|tool| *tool == "Bash"),
+            "the matcher must name Bash or the guard never sees a Bash call: {matcher}"
+        );
+        let claude_code_name = "mcp__jawata-javata-dev__shell";
+        assert!(
+            alternatives.iter().any(|tool| tool.strip_suffix(".*").is_some_and(|prefix| claude_code_name.starts_with(prefix))),
+            "the matcher must match `{claude_code_name}` through an `<prefix>.*` alternative so the claude-code spelling still reaches the guard: {matcher}"
+        );
+    }
+
+    #[test]
     fn managed_hook_entry_shape() {
         let guard = PathBuf::from("/home/u/.claude/jawata-studio/pretooluse-guard.sh");
         let entry = build_managed_hook_entry(&guard);
         assert_eq!(
-            entry["matcher"], "Bash|Grep|Read|Glob|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Skill|mcp__jawata.*",
+            entry["matcher"], "Bash|Grep|Read|Glob|Edit|Write|MultiEdit|NotebookEdit|NotebookRead|Skill|shell|mcp__jawata.*",
             "fires for search (Bash|Grep), READS (Read|Glob|NotebookRead), edits \
              (Edit|Write|MultiEdit|NotebookEdit), skill calls (Skill) and jawata calls \
              (mcp__jawata.*). The reading tools are studio#41: without them, unregistering \
