@@ -1,5 +1,5 @@
 {
-  "engineVersion": "4.6.18",
+  "engineVersion": "4.6.23",
   "live": [
     {"name": "analyze", "changesCode": false},
     {"name": "apply_cleanup", "changesCode": true},
@@ -52,6 +52,7 @@
     {"name": "run_tests", "changesCode": false},
     {"name": "search_symbols", "changesCode": false},
     {"name": "shell", "changesCode": true},
+    {"name": "shell_wait", "changesCode": false},
     {"name": "validate_syntax", "changesCode": false}
   ],
   "retired": [

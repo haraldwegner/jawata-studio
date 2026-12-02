@@ -91,7 +91,7 @@ pub fn class_of(tool: &str, arguments: &Value) -> Option<Class> {
         | "find_tests" | "format" | "generate" | "get_at_position" | "get_call_hierarchy" | "get_diagnostics" | "git"
         | "go_to_definition" | "hierarchy" | "hire" | "hire_wait" | "inline" | "inspect" | "load_project" | "lookup" | "move"
         | "organize_imports" | "plan_board" | "profile" | "project" | "quick_fix" | "refactor_to_pattern" | "refactoring"
-        | "refresh_workspace" | "rename_symbol" | "run_tests" | "search_symbols" | "shell" | "validate_syntax" => Class::Located,
+        | "refresh_workspace" | "rename_symbol" | "run_tests" | "search_symbols" | "shell" | "shell_wait" | "validate_syntax" => Class::Located,
         _ => return None,
     };
     Some(class)
