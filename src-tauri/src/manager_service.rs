@@ -20076,15 +20076,22 @@ judge was never told to give"
         assert!(tools.iter().any(|t| t == "lookup"), "the test manager lacks lookup: {tools:?}");
     }
 
-    /// 28h Stage 27 (z15): main names the test manager at the dogfood point.
+    /// 28h Stage 27 (z15): main names the test manager at the dogfood point; his ruling 2026-12-03: only on his order, and how follows
+    /// the autocontinue switch (on: through the PM, who hires the test manager; off: main hires nobody and runs ordered tests itself).
     #[test]
     fn dogfood_main_names_the_test_manager_at_the_dogfood_point() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let main = std::fs::read_to_string(root.join("seats/main.md")).expect("seats/main.md");
-        assert!(
-            main.contains("the TEST-MANAGER seat, for the dogfood stage"),
-            "main's seat must name the test manager for the dogfood stage"
-        );
+        let line = main.lines().find(|l| l.contains("for the dogfood stage")).expect("main's seat names the dogfood stage");
+        for needed in [
+            "the person orders a dogfood",
+            "the TEST-MANAGER seat",
+            "the PM hires the test manager",
+            "OFF: you hire nobody",
+            "Without the person's order no dogfood starts",
+        ] {
+            assert!(line.contains(needed), "main's dogfood line lacks '{needed}': {line}");
+        }
     }
 
     /// D13 and the worker (the 2026-10-11 amendment of the sprint spec, S10-8): the PM, the architect, the UX seat,

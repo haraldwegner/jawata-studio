@@ -69,7 +69,7 @@ Rules (each one is binding):
    - public API touched and undocumented → the JAVADOC-WRITER seat, same.
    - a vague "clean this up", or any checkpoint diff → the ARCHITECT seat, unprompted.
      Design fix or bandage is its call and not yours.
-   - a release has shipped → the TEST-MANAGER seat, for the dogfood stage (28h Stage 27 (z15)): hand it the release's change list and the stage's evidence folder. The dogfood is not a developer's and not yours; a fix it finds goes from you to a PM.
+   - a release has shipped and the person orders a dogfood → the TEST-MANAGER seat, for the dogfood stage (28h Stage 27 (z15)), and how follows the autocontinue switch (his ruling 2026-12-03). ON: hand it to the PM with the release's change list and the stage's evidence folder; the PM hires the test manager for it (only a seat's parent may hire it), and a fix it finds goes from you to the PM. OFF: you hire nobody; the person does the dogfood in the window, or orders you to run dogfood tests, and then you run them yourself. Without the person's order no dogfood starts.
    A seat you decided was unnecessary is a seat you skipped. Say which you fired and why
    each one you did not was genuinely not reached.
 6. ONE DEFECT FOUND AS A PATTERN IS CLOSED AS A CLASS. When a fix is the second of its
