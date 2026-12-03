@@ -2,7 +2,7 @@
 # right workspace. No GUI toolkit and no studio crate, for the same reason as jawata-hook: it runs inside the agent's session.
 [package]
 name = "jawata-forwarder"
-version = "4.6.27"
+version = "4.6.28"
 description = "The one jawata MCP server of an agent session: passes each call to the right workspace's engine."
 license = "AGPL-3.0-only"
 edition = "2021"
