@@ -134,9 +134,13 @@ fn engines_in(routes: &str, timeout: std::time::Duration) -> Vec<query::Endpoint
         .collect()
 }
 
-/// How many hires of the engine are running, read from the answer of `plan_steps` (28h z20): each plan listed with
-/// `inFlight: true` has a hire working on it right now, and that hire's report will come back as a new turn.
+/// How many hires of the engine are running, read from the answer of `plan_steps` (28h z20): the engine's own count
+/// `hiresRunning` when it gives one (28h-bugfixes H20 (a): a lead waiting for its hires has no plan with an open step, so
+/// no row), else each plan listed with `inFlight: true`, which has a hire working on it right now.
 pub fn hires_running_in(answer: &serde_json::Value) -> usize {
+    if let Some(count) = answer.get("hiresRunning").and_then(|n| n.as_u64()) {
+        return count as usize;
+    }
     answer
         .get("pending")
         .and_then(|p| p.as_array())
@@ -2905,6 +2909,16 @@ mod tests {
         assert_eq!(2, hires_running_in(&answer));
         assert_eq!(0, hires_running_in(&serde_json::json!({"pending": []})), "nothing waiting, nothing running");
         assert_eq!(0, hires_running_in(&serde_json::json!({"unexpected": true})), "an answer of another shape counts none");
+    }
+
+    /// 28h-bugfixes H20 (a): the engine's own count of running hires decides when the answer carries it, so a lead waiting
+    /// for its hires (its plan has no open step, so no row) is counted; an older engine without it is read by its rows.
+    #[test]
+    fn running_hires_are_the_engines_own_count_when_it_gives_one() {
+        let waiting_lead = serde_json::json!({"pending": [], "hiresRunning": 2});
+        assert_eq!(2, hires_running_in(&waiting_lead), "two hires run and no plan has an open step: none were counted");
+        let older = serde_json::json!({"pending": [{"planId": "a", "inFlight": true}]});
+        assert_eq!(1, hires_running_in(&older), "CONTROL: an engine without the count is read by its in-flight rows");
     }
 
     fn config(client: &str) -> HookConfig {
