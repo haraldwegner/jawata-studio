@@ -92,7 +92,18 @@ pub fn window_path(home: &Path, session_id: &str) -> PathBuf {
     home.join(".claude")
         .join("jawata-studio")
         .join("editgate")
-        .join(session_id)
+        .join(window_key(session_id, std::env::var("JAWATA_HIRE_PLAN").ok().as_deref()))
+}
+
+/// The name a window is kept under (28h-bugfixes H21, finding z225): the session, and for a process jawata started for a hire
+/// (`JAWATA_HIRE_PLAN`, the hire's plan id) the hire too. A later hire of a seat continues the earlier one's brain session, so a
+/// window keyed by the session alone let the second developer edit `.java` on the first one's declaration; outside a hire the key
+/// is the session as before.
+pub fn window_key(session_id: &str, hire_plan: Option<&str>) -> String {
+    match hire_plan.filter(|plan| !plan.trim().is_empty()) {
+        Some(plan) => format!("{session_id}-{}", plan.trim()),
+        None => session_id.to_string(),
+    }
 }
 
 /// Open an authoring window for this session.
@@ -355,6 +366,16 @@ mod tests {
             judge_edit("Edit", "New.java", "{}", false, false),
             EditVerdict::Denied(_)
         ));
+    }
+
+    #[test]
+    fn a_window_is_kept_per_hire_when_one_continues_the_session_of_another() {
+        // 28h-bugfixes H21, finding z225: a second developer hire continued the first one's brain session and edited .java on its window
+        let first = window_key("s-dev", Some("plan-first"));
+        let second = window_key("s-dev", Some("plan-second"));
+        assert_ne!(first, second, "THE CLAIM: two hires sharing one brain session share one authoring window");
+        assert_eq!(window_key("s-main", None), "s-main", "CONTROL: outside a hire the window is the session's, as before");
+        assert_eq!(window_key("s-main", Some("  ")), "s-main", "a blank plan is no hire");
     }
 
     #[test]
