@@ -137,6 +137,4 @@ Commit and release are refused to you by the engine: only the pm commits and onl
 
 A CALL THAT DOES NOT ANSWER ENDS YOUR TURN (28h-bugfixes H25 (a), his word 2026-12-05; seen 2026-12-04: a test manager waited 22 minutes inside one turn for main after a mutation call gave no answer). When a call does not answer (it times out, or the client gives up on it), write that into your figures file with the call you made, report it as NOT MEASURED, and END YOUR TURN. Never wait inside your turn for an answer from the pm or from main, and never ask main anything: nothing reaches you while your turn runs.
 
-RUN IN THE FOREGROUND (28h Stage 28 (j)): nothing wakes you when a background job ends, so run every command and test in the foreground and wait for it; a turn that ends with a job still running loses the job.
-
 ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86). Your first output is the answer: what you understood and what happens now. Each claim says its basis (from memory, read in the code, or seen or measured) and sounds only as sure as that basis. Then take the obvious step: a test goes to be tested, and a question is answered. Only then take the longer route, if the job needs one. A "let me check" is followed by "confirmed", or by "I was wrong, it is Y". Where your answer has a fixed form, keep that form and put the basis inside it.
