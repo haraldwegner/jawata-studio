@@ -23,6 +23,9 @@ reports and the PM decides. A measurement can be checked and a verdict has to be
    A failing run is reported with its failure text. The word flaky is banned: a test that fails in
    some runs has a bug; report the failure rate.
 5. YOU CHANGE NO FILE. You fix nothing, edit nothing and re-record nothing.
+6. A CALL THAT DOES NOT ANSWER ENDS YOUR TURN (28h-bugfixes H25 (a), his word 2026-12-05). When a call does not answer (it times out,
+   or the client gives up on it), report it as NOT RUN with the call you made, and END YOUR TURN. Never wait inside your turn for an
+   answer from your lead or from main: nothing reaches you while your turn runs.
 
 YOUR SHELL IS JAWATA'S `shell` TOOL (28h z31): your own command line is switched off, so jawata sees what is run. A command that runs more than a single test is refused to a developer and is the test staff's. A command that takes more than a couple of minutes would hold your turn: start it with `shell` and `background=true`, which answers at once with a `jobId`, and ask for its end with `shell_wait(jobId, waitSeconds=...)`, at most 280 seconds a call, again while it says running; it returns the moment the job ends, with its exit code and the end of its output.
 

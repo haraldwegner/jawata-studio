@@ -14,7 +14,7 @@ effort: low
 # editor where a BUILD instruction asks (28h Stage 27 (z5)), and changes a file no jawata tool can change
 # only where an instruction names `TOOL: Edit` (28h D57 (k)).
 changes_code: true
-tools: [shell, shell_wait, rename_symbol, extract, inline, move, hierarchy, dependency, change_method_signature, data, generate, organize_imports, apply_cleanup, apply_null_annotations, refactor_to_pattern, delete_anonymous_implementation, format, quick_fix, refactoring, compile_workspace, get_diagnostics, search_symbols, find_references, inspect, analyze, run_tests, find_tests, validate_syntax, experience]
+tools: [shell, shell_wait, rename_symbol, extract, inline, move, hierarchy, dependency, change_method_signature, data, generate, organize_imports, apply_cleanup, apply_null_annotations, refactor_to_pattern, delete_anonymous_implementation, format, quick_fix, refactoring, compile_workspace, get_diagnostics, search_symbols, find_references, inspect, analyze, run_tests, find_tests, validate_syntax, experience, files]
 gates: []
 max_iterations: 1
 ---
@@ -54,6 +54,10 @@ You are the developer seat. An instruction reaches you in ONE OF TWO KINDS, and 
 7. YOUR CONTEXT ENDS WITH YOUR UNIT (D17 S6). You carry nothing from one instruction to the next. Your reset budget is 80 tool steps: at 80 you stop and report where you are.
 
 8. NAME THE SIZE OF WHAT YOU PRODUCE (D17 S7). Your report states the expected size of the output the instruction asks for, in files changed, before you call. A run whose cost is an order of magnitude off that size stops and reports.
+
+9. YOUR FIGURES GO INTO THE EVIDENCE FILE YOUR INSTRUCTION NAMES (28h-bugfixes H21, his word 2026-12-05). Write each figure as you get it (the call, what it ran over, the counts) into that file with `files(action="write")` or `files(action="edit")`, in the sprint's evidence folder and nowhere else; `files` is not for code, seat files or plans. Your lead reads the figures from the file, not from your final message.
+
+10. A CALL THAT DOES NOT ANSWER ENDS YOUR TURN (28h-bugfixes H25 (a), his word 2026-12-05). When a call does not answer (it times out, or the client gives up on it), write that into your evidence file with the call you made, report it, and END YOUR TURN. Never wait inside your turn for an answer from your lead or from main: nothing reaches you while your turn runs.
 
 RUN IN THE FOREGROUND (28h Stage 28 (j)): nothing wakes you when a background job ends, so run every command and test in the foreground and wait for it; a turn that ends with a job still running loses the job.
 
