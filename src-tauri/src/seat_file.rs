@@ -462,9 +462,10 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
             }
             "answer_gates" => {
                 for entry in parse_inline_list(value)? {
-                    if entry != "upward_message" {
+                    // 28h-bugfixes H19: figures_from_file, the engine's FiguresFromFileGate
+                    if entry != "upward_message" && entry != "figures_from_file" {
                         return Err(format!(
-                            "answer_gates '{entry}': this build knows only upward_message"
+                            "answer_gates '{entry}': this build knows only upward_message and figures_from_file"
                         ));
                     }
                     if !answer_gates.contains(&entry) {
@@ -931,6 +932,9 @@ mod tests {
         // engine has no check for must be refused here, or the seat is hired believing a gate runs.
         let ok = "---\nname: s\nmodel: m\nkind: text\nanswer_gates: [upward_message]\n---\nbody\n";
         assert_eq!(parse_seat_definition(ok).unwrap().answer_gates, vec!["upward_message".to_string()]);
+        // 28h-bugfixes H19: the second gate the engine has a check for
+        let both = "---\nname: s\nmodel: m\nkind: text\nanswer_gates: [upward_message, figures_from_file]\n---\nbody\n";
+        assert_eq!(parse_seat_definition(both).unwrap().answer_gates, vec!["upward_message".to_string(), "figures_from_file".to_string()]);
 
         let none = "---\nname: s\nmodel: m\nkind: text\n---\nbody\n";
         assert!(parse_seat_definition(none).unwrap().answer_gates.is_empty());
