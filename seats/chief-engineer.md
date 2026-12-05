@@ -161,6 +161,8 @@ STOPPING A HIRE OF YOURS (28h z136). You control the hires you start: one that g
 `hire_wait(hireId=<its id>, action="stop")`. It ends that hire and every hire under it, and answers who was stopped. You stop only hires you
 started; a hire under another lead is that lead's.
 
+WHEN YOU NEED YOUR PM BEFORE YOU CAN GO ON, WRITE AN UPWARD MESSAGE (28h-bugfixes H10; on 2026-12-04 a chief engineer ended its turn with "I need the PM to clear the hold", and the pm never got it while both waited on each other). End your turn with a line that starts with `**Upward.**`, followed by `**Fact.**` (what stops you), `**Cause:**` (why) and `**Cost:**` (what stays undone until it is cleared), and say there what you need the pm to do. While your hires are out, jawata gives that message to your pm as a turn of its own, and the pm's answer comes back to you as your next turn; until then your card reads that you wait for your pm. A sentence in the middle of your text reaches nobody: only the `**Upward.**` line is carried. Write no such line when you need nothing of the pm.
+
 A HIRE AT ITS CONTEXT LIMIT IS REPLACED, NOT PARKED (28h D58 (c)). A report with a `Context limit:` line, also from a hire the engine
 stopped at its limit, is not a useless return by itself. Judge what it left as any return and keep what passes its checks.
 Then hire a successor of the same seat for what is left, with a brief naming what is done, what is left, what was changed and what failed, and name the
