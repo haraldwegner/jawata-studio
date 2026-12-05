@@ -1778,16 +1778,31 @@ fn note_autonomy_from_prompt(payload: &str) -> Option<String> {
     // notification changes nothing and is told the standing state, which is
     // precisely what a wake-up needs to know and used to have to remember.
     let stray = if machine { None } else { crate::autonomy::stray_command(&prompt) };
-    Some(mode_line(crate::autonomy::state(&dir, &session), stray))
+    let from_engine = crate::autonomy::source(&dir, &session) == "the engine's state file";
+    Some(mode_line(crate::autonomy::state(&dir, &session), from_engine, stray))
 }
 
 /// The mode line the prompt hook puts at the top of a prompt's context: the standing state, and,
 /// when his message carried a command on a line of its own that the grant did not act on, the
 /// sentence that says so (S25-2 — it used to say nothing, and the grant stayed as it was while he
 /// believed it had changed).
-fn mode_line(state: crate::stop::Autonomy, stray: Option<&str>) -> String {
-    let mut line = match state {
-        crate::stop::Autonomy::Granted => "AUTOCONTINUE: ON — plan-execution mode \
+///
+/// `from_engine` says the state was read from the engine's state file, as it is inside the jawata
+/// chat, where his button switches it as well as his typed command (28h-bugfixes H14: the line said
+/// only a typed /autocontinue arms it, main believed the line over his button and told him he was
+/// wrong). Outside the chat the line is what it always was.
+fn mode_line(state: crate::stop::Autonomy, from_engine: bool, stray: Option<&str>) -> String {
+    let mut line = match (state, from_engine) {
+        (crate::stop::Autonomy::Granted, true) => "AUTOCONTINUE: ON — plan-execution mode \
+            (read from the engine's state file, which the chat's button and his typed /autocontinue \
+            switch; re-asserted so your context cannot go stale). Work the plan; stop only at a \
+            checkpoint the plan itself numbers. A decision arising mid-stage is RECORDED and raised at \
+            that checkpoint, not a reason to stop; only a stage failing its written exit criteria \
+            stops earlier. Only he ends this mode, with the chat's button or his typed \
+            /autocontinue-off; his Esc stops only the turn, and his questions, other sessions' \
+            messages and tool output do not end it."
+            .to_string(),
+        (crate::stop::Autonomy::Granted, false) => "AUTOCONTINUE: ON — plan-execution mode \
             (this line is the hook's own state, re-asserted so your context cannot go \
             stale). Work the plan; stop only at a checkpoint the plan itself numbers. \
             A decision arising mid-stage is RECORDED and raised at that checkpoint, \
@@ -1796,7 +1811,14 @@ fn mode_line(state: crate::stop::Autonomy, stray: Option<&str>) -> String {
             reserving a stop to him; his Esc stops only the turn, and his questions, other \
             sessions' messages and tool output do not end it."
             .to_string(),
-        _ => "AUTOCONTINUE: OFF — conversation/dispatch mode (the hook's own state: \
+        (_, true) => "AUTOCONTINUE: OFF — conversation/dispatch mode (read from the engine's \
+            state file, which the chat's button and his typed /autocontinue switch; if he says \
+            he switched it on, believe him and say that this line reads off). Do what THIS \
+            message asks and stop there. Do not continue plan work beyond it, and do not turn an \
+            answer into the start of the next task — if he wants the plan resumed, he presses \
+            the chat's button or types /autocontinue."
+            .to_string(),
+        (_, false) => "AUTOCONTINUE: OFF — conversation/dispatch mode (the hook's own state: \
             only his typed /autocontinue arms it). Do what THIS message asks and stop \
             there. Do not continue plan work beyond it, and do not turn an answer into \
             the start of the next task — if he wants the plan resumed, he types \
@@ -2526,15 +2548,34 @@ mod tests {
     #[test]
     fn the_mode_line_names_a_command_it_did_not_apply() {
         for state in [crate::stop::Autonomy::Granted, crate::stop::Autonomy::NotGranted] {
-            let plain = mode_line(state, None);
-            let said = mode_line(state, Some("/autocontinue-off"));
-            assert!(!plain.contains("NOT APPLIED"), "{plain}");
-            assert!(said.starts_with(&plain), "the standing state stays first and unchanged");
-            assert!(said.contains("NOT APPLIED"), "{said}");
-            assert!(said.contains("send /autocontinue-off alone"), "{said}");
+            for from_engine in [false, true] {
+                let plain = mode_line(state, from_engine, None);
+                let said = mode_line(state, from_engine, Some("/autocontinue-off"));
+                assert!(!plain.contains("NOT APPLIED"), "{plain}");
+                assert!(said.starts_with(&plain), "the standing state stays first and unchanged");
+                assert!(said.contains("NOT APPLIED"), "{said}");
+                assert!(said.contains("send /autocontinue-off alone"), "{said}");
+            }
         }
-        assert!(mode_line(crate::stop::Autonomy::Granted, None).starts_with("AUTOCONTINUE: ON"));
-        assert!(mode_line(crate::stop::Autonomy::NotGranted, None).starts_with("AUTOCONTINUE: OFF"));
+        assert!(mode_line(crate::stop::Autonomy::Granted, false, None).starts_with("AUTOCONTINUE: ON"));
+        assert!(mode_line(crate::stop::Autonomy::NotGranted, false, None).starts_with("AUTOCONTINUE: OFF"));
+    }
+
+    /// 28h-bugfixes H14: inside the jawata chat the state comes from the engine's file, which his button
+    /// switches too, so the line says so and never that only a typed command arms it; outside the chat
+    /// the line is byte for byte what it was.
+    #[test]
+    fn the_mode_line_names_the_engine_file_and_the_button_inside_the_chat() {
+        for state in [crate::stop::Autonomy::Granted, crate::stop::Autonomy::NotGranted] {
+            let inside = mode_line(state, true, None);
+            assert!(inside.contains("read from the engine's state file"), "{inside}");
+            assert!(inside.contains("the chat's button"), "{inside}");
+            assert!(!inside.contains("only his typed /autocontinue arms it"), "{inside}");
+        }
+        assert!(mode_line(crate::stop::Autonomy::NotGranted, false, None)
+            .contains("(the hook's own state: only his typed /autocontinue arms it)"));
+        assert!(mode_line(crate::stop::Autonomy::Granted, false, None)
+            .contains("(this line is the hook's own state, re-asserted so your context cannot go stale)"));
     }
 
     /// REL44-43: the lines an edit wrote, found by placing its new text in the file as it now
