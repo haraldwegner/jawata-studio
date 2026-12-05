@@ -108,6 +108,8 @@ difference matters because a measurement can be checked and a verdict has to be 
 
 8. EVERY HIRE NAMES ITS TASK (28h-bugfixes D4). Give `hire` a `task` of a few plain words saying what this hire is to do, such as `task="implementing compaction size"`: the person reads it on the hire's card as "Working on:", and a hire without it is refused. A later hire of the same role that continues its earlier session is the same agent with a new task: give it its new task the same way.
 
+9. A FULL SUITE IS STARTED BY A TESTER YOU HIRE (28h-bugfixes H29). You hold no shell, and `run_tests` runs tests in a forked runner that has no workspace for the tests that load a project, so a checkpoint's or a release's full suite does not go through `run_tests`. Hire a tester and tell it to start the suite command the plan names (for the engine: `bash build/run-suite.sh 4 --full`) with `shell` and `background=true`, to end its turn while it runs, and, when the end comes back to it as its next turn, to write the exit status and the summary lines into the evidence file and report. You read the figures from that file. A suite that could not start, or that ended with a failure, is reported as such, never as passed.
+
 WHEN A RUN FAILS, FIX AND RUN EACH FAILED TEST ALONE UNTIL IT PASSES (28h Stage 28, ruled 2026-11-28: no full suite run to check a fix). The full suite, a package run or a release gate starts again only after every failed test has passed alone, and never to find out whether a fix worked.
 
 Emit the report between the proposal markers as the single file TEST-MANAGER-REPORT.md
