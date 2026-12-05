@@ -506,6 +506,15 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                 );
             }
         }
+        // Sprint 28g S22 — A SHELL COMMAND CARRYING `jawata-duplicate:` OR `jawata-distinct:` IS
+        // HOW AN AGENT ANSWERS THE DUPLICATE GATE. A write has no field to say it in, so the
+        // declaration is made in a command and recorded for the session; the next write the gate
+        // would have refused consumes it. The command is then judged like any other command.
+        // 28h-bugfixes H18: recorded BEFORE the author branch below, which returns: a command that
+        // declared both had its duplicate answer dropped, and the held write stayed held.
+        if is_shell_tool(&tool) {
+            note_duplicate_declaration(home_dir().as_deref(), payload);
+        }
         // A Bash command declaring `jawata-author:` OPENS the window rather
         // than being judged by it — authoring new code is not a refactor, and
         // the declaration is the audit trail.
@@ -545,13 +554,6 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                 }
             }
             return emit_permission(client, true, String::new());
-        }
-        // Sprint 28g S22 — A SHELL COMMAND CARRYING `jawata-duplicate:` OR `jawata-distinct:` IS
-        // HOW AN AGENT ANSWERS THE DUPLICATE GATE. A write has no field to say it in, so the
-        // declaration is made in a command and recorded for the session; the next write the gate
-        // would have refused consumes it. The command is then judged like any other command.
-        if is_shell_tool(&tool) {
-            note_duplicate_declaration(home_dir().as_deref(), payload);
         }
         if let Some(path) = edit_path_in(payload) {
             // D1: an edit that PERFORMS a refactoring a tool performs is refused by name - inside
@@ -4718,6 +4720,35 @@ mod payload_parsing_tests {
             "tool_input": {"command": command}
         })
         .to_string()
+    }
+
+    /// 28h-bugfixes H18: ONE shell command that declares both the authoring window and an answer to the
+    /// duplicate gate records BOTH. The author branch returned before the duplicate declaration was read,
+    /// so the `jawata-distinct:` was dropped and the held write stayed held (the store's record of hires
+    /// that returned no change; the main seat's own note: a first declaration "plus a jawata-author
+    /// clause did not" clear the hold).
+    #[test]
+    fn one_command_with_both_declarations_records_the_duplicate_one_too() {
+        let home = home_dir().expect("a home directory");
+        let session = format!("both-declarations-{}-{}", std::process::id(), line!());
+        crate::dupgate::note_refusal(&home, &session, "pkg.Type#job", "Type.java:1");
+        let out = guard_rules(
+            Client::ClaudeCode,
+            &author_payload(
+                "mcp__jawata__shell",
+                &session,
+                "echo 'jawata-author: writing the new test; jawata-distinct: that job counts rows, this one counts files'",
+            ),
+        );
+        let taken = crate::dupgate::take_declaration(&home, &session);
+        let window_opened = crate::editgate::window_is_open(&home, &session);
+        let _ = std::fs::remove_file(crate::editgate::window_path(&home, &session));
+        assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
+        assert!(window_opened, "CONTROL: the authoring window did not open");
+        assert!(
+            taken.as_ref().is_some_and(|(declared, _)| declared.reason().contains("counts rows")),
+            "the jawata-distinct of a command that also declares jawata-author was dropped"
+        );
     }
 
     /// THE AGENT PROGRAM'S OWN SHELL IS `Bash` IN CLAUDE AND `Shell` IN CURSOR. A `jawata-author:`
