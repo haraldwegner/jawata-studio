@@ -284,28 +284,20 @@ mod tests {
         assert!(pm.lines().any(|l| l.contains(heading) && l.contains(last)), "the heading and the closing sentence are not on one line");
     }
 
-    /// 28h Stage 28 (j): a role that hires, changes code or writes the store is told to run in the foreground; the set of such roles is
-    /// computed from each file's own front matter, so a new role that hires is held to the rule without a name written here.
+    /// 28h-bugfixes H30 (his word 2026-12-05, "jawata is the agent"), which replaced 28h Stage 28 (j): a role that runs commands starts a long one
+    /// in the background and ends its turn, and jawata gives it the end as its next turn; the old "run in the foreground" rule is gone from every
+    /// role. The set of roles that run commands is computed from each file's own tools, so a new one is held to the rule without a name here.
     #[test]
-    fn every_role_that_hires_or_changes_code_or_writes_the_store_runs_in_the_foreground() {
-        let begin = "RUN IN THE FOREGROUND (28h Stage 28 (j)):";
-        let sentence = "RUN IN THE FOREGROUND (28h Stage 28 (j)): nothing wakes you when a background job ends, so run every command and test in the foreground and wait for it; a turn that ends with a job still running loses the job.";
+    fn every_role_that_runs_commands_starts_a_long_one_in_the_background_and_ends_its_turn() {
+        let superseded = "RUN IN THE FOREGROUND (28h Stage 28 (j))";
+        let current = "END YOUR TURN (28h-bugfixes H30";
         let roles: Vec<(&str, &str)> = embedded().into_iter().filter(|(n, _)| n.ends_with(".md")).collect();
-        let in_set: Vec<&(&str, &str)> = roles
-            .iter()
-            .filter(|(_, text)| {
-                // the front matter: the lines between the first two `---` lines
-                let front: Vec<&str> = text.lines().skip_while(|l| *l != "---").skip(1).take_while(|l| *l != "---").collect();
-                tools_of(text).contains("hire") || front.iter().any(|l| *l == "changes_code: true" || *l == "writes_store: true")
-            })
-            .collect();
-        assert!(!in_set.is_empty(), "no role hires, changes code or writes the store, so the test would pass by finding none");
-        let lacking: Vec<&str> = in_set
-            .iter()
-            .filter(|(_, text)| !text.lines().any(|l| l.starts_with(begin) && l.contains(sentence)))
-            .map(|(n, _)| *n)
-            .collect();
-        assert!(lacking.is_empty(), "these roles lack the foreground line: {}", lacking.join(", "));
+        let still_foreground: Vec<&str> = roles.iter().filter(|(_, text)| text.contains(superseded)).map(|(n, _)| *n).collect();
+        assert!(still_foreground.is_empty(), "these roles still carry the superseded foreground rule: {}", still_foreground.join(", "));
+        let running: Vec<&(&str, &str)> = roles.iter().filter(|(_, text)| tools_of(text).contains("shell")).collect();
+        assert!(!running.is_empty(), "no role runs commands, so the test would pass by finding none");
+        let lacking: Vec<&str> = running.iter().filter(|(_, text)| !text.contains(current)).map(|(n, _)| *n).collect();
+        assert!(lacking.is_empty(), "these roles run commands and lack the background line: {}", lacking.join(", "));
     }
 
     /// 28h Stage 28, ruled 2026-11-28: after a red run the failed tests run alone, and the full suite only once all of them passed.
