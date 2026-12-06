@@ -625,7 +625,35 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
         }
     }
 
+
+    let command = command_in(payload).unwrap_or_default();
+
+    // The dev-machine guards, folded in at v4.1.6. Two of the four police
+    // PATHS rather than shell syntax, so they see the command AND the file a
+    // reading or editing tool is about to touch — a containment rule that
+    // watched only Bash would be satisfied while Read walked out of the
+    // workspace.
+    // studio#43: stamp when this command started, so the POST side has an
+    // honest lower bound for "changed by THIS command". It happens before any
+    // verdict because it is a fact about the command rather than about the
+    // decision — and a denied command changes nothing, so a bound left behind
+    // by one costs a scan that finds nothing.
+    if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
+        crate::javawatch::stamp_command_start(&home, &session);
+    }
+
+    let mut scan = command.clone();
+    if let Some(path) = edit_path_in(payload) {
+        scan.push(' ');
+        scan.push_str(&path);
+    }
+    // agy keeps its own skills, rules and subagents in a folder under the home, as the other clients keep theirs in one the rule knows.
+    let own_folders: &[&str] = if client == Client::Antigravity { &[crate::antigravity::OWN_FOLDER] } else { &[] };
+    if let crate::guard::Verdict::Deny { reason } = crate::local::judge_payload(&scan, own_folders) {
+        return emit_permission(client, false, reason);
+    }
     // z129 (a): the try-first rule for the agent's OWN Grep, Glob and Read tools. A shell search over
+    // (28h-bugfixes 4.6.30: after the workspace check, so a read outside the workspace is refused for that, not sent to jawata first.)
     // .java is refused unless it declares `jawata-fallback:`; the same search by the agent's own tool
     // passed unjudged. A shell command that declares it opens a one-use record, which the next refused
     // own read consumes.
@@ -662,33 +690,6 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                 }
             }
         }
-    }
-
-    let command = command_in(payload).unwrap_or_default();
-
-    // The dev-machine guards, folded in at v4.1.6. Two of the four police
-    // PATHS rather than shell syntax, so they see the command AND the file a
-    // reading or editing tool is about to touch — a containment rule that
-    // watched only Bash would be satisfied while Read walked out of the
-    // workspace.
-    // studio#43: stamp when this command started, so the POST side has an
-    // honest lower bound for "changed by THIS command". It happens before any
-    // verdict because it is a fact about the command rather than about the
-    // decision — and a denied command changes nothing, so a bound left behind
-    // by one costs a scan that finds nothing.
-    if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
-        crate::javawatch::stamp_command_start(&home, &session);
-    }
-
-    let mut scan = command.clone();
-    if let Some(path) = edit_path_in(payload) {
-        scan.push(' ');
-        scan.push_str(&path);
-    }
-    // agy keeps its own skills, rules and subagents in a folder under the home, as the other clients keep theirs in one the rule knows.
-    let own_folders: &[&str] = if client == Client::Antigravity { &[crate::antigravity::OWN_FOLDER] } else { &[] };
-    if let crate::guard::Verdict::Deny { reason } = crate::local::judge_payload(&scan, own_folders) {
-        return emit_permission(client, false, reason);
     }
     // One question where there were two. "Which repository" and "does the output
     // survive" used to be separate text rules; the bracket cannot be invoked without
