@@ -79,9 +79,12 @@ jobs:
         run: cargo test -p jawata-hook --release
 
       # 28h D58 (a): the one jawata server an agent session starts, on every target, for the same reason as the hook's.
+      # 28hb-35: the step took 26 s in 4.6.21, and one hang on ubuntu-22.04 held the release 48 minutes until it was cancelled by
+      # hand (the job's own limit is 6 hours); a hang now fails the step in 15 minutes, which leaves room for a cold build.
       - name: Test the forwarder crate
         shell: bash
         working-directory: src-tauri
+        timeout-minutes: 15
         run: cargo test -p jawata-forwarder --release
 
       # Sprint 28 outcome audit, F1: the STUDIO crate's suite — the carrier of
