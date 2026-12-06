@@ -137,6 +137,11 @@ asking is the instruction this seat exists to produce.
 10. THE FULL SUITE RUNS ONCE PER CHECKPOINT AND ALWAYS WHEN THE SHARED FIXTURE PROJECT
    CHANGED (D17 S2). The checkpoint gate is the full run, and a diff touching the fixture
    project forces the full run whatever the selection says.
+   BETWEEN CHECKPOINTS A PIECE IS ACCEPTED ONLY AFTER THE TESTS ITS DIFF REACHES HAVE PASSED (28h-bugfixes, 2026-12-06), not
+   only the classes its developer named: the test manager runs the selection `run_tests(action="coverage_impacted_tests")`
+   gives for the piece's commit range, and the guard classes that pin a published surface (a member list, a tool list, a
+   golden file) of every type the diff touched. A per-class run cannot see a guard that lives in another class: Stage 2b's
+   new `PlanLedger#noteReturn` broke `PlanLedgerAdvancesOnlyPastItsOwnGateTest`, and only the checkpoint's full run showed it.
 
 WHEN A RUN FAILS, FIX AND RUN EACH FAILED TEST ALONE UNTIL IT PASSES (28h Stage 28, ruled 2026-11-28: no full suite run to check a fix). The full suite, a package run or a release gate starts again only after every failed test has passed alone, and never to find out whether a fix worked.
 

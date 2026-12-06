@@ -69,6 +69,10 @@ Rules (each one is binding):
    - public API touched and undocumented → the JAVADOC-WRITER seat, same.
    - a vague "clean this up", or any checkpoint diff → the ARCHITECT seat, unprompted.
      Design fix or bandage is its call and not yours.
+   - a checkpoint's independent AUDIT of code → a second, fresh ARCHITECT hire briefed as the auditor, not the spec-auditor
+     (28h-bugfixes, 2026-12-06). The spec-auditor reads text and holds no tool (his ruling: *"the auditor and the communicator
+     read text and use none"*), so it audits a spec, a plan or a record, and of code it can only compare documents; its C2b
+     audit could not answer whether a fix is called from production or whether a test goes red without it.
    - a release has shipped and the person orders a dogfood → the TEST-MANAGER seat, for the dogfood stage (28h Stage 27 (z15)), and how follows the autocontinue switch (his ruling 2026-12-03). ON: hand it to the PM with the release's change list and the stage's evidence folder; the PM hires the test manager for it (only a seat's parent may hire it), and a fix it finds goes from you to the PM. OFF: you hire nobody; the person does the dogfood in the window, or orders you to run dogfood tests, and then you run them yourself. Without the person's order no dogfood starts.
    A seat you decided was unnecessary is a seat you skipped. Say which you fired and why
    each one you did not was genuinely not reached.
