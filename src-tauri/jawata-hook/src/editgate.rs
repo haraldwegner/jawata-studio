@@ -179,8 +179,8 @@ pub fn judge_edit(
         "USE A JAWATA REFACTOR TOOL — hand-editing {edit_path} (a .java file) is blocked. \
          Renaming, moving, extracting or changing a signature by hand misses references; \
          rename_symbol / move / extract / change_method_signature do not. \
-         Authoring NEW code rather than restructuring? Declare a window: run a Bash command \
-         containing 'jawata-author: <reason>', then edit (session-scoped, logged). \
+         Authoring NEW code rather than restructuring? Declare a window: run a Bash command, \
+         or a call of the jawata shell tool, containing 'jawata-author: <reason>', then edit (session-scoped, logged). \
          Or declare 'jawata-fallback: <why>' on this call; the declaration is the audit trail."
     ))
 }

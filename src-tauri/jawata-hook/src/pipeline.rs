@@ -566,6 +566,8 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                     .and_then(|content| crate::editshape::classify_new_file(&content));
                 let shapes = crate::editgate::edit_pairs(payload)
                     .into_iter()
+                    // An old text inside a comment of the file is prose, whatever its words look like (28h-bugfixes z200).
+                    .filter(|(old, _)| !old_text_in_comment(&path, old))
                     .filter_map(|(old, new)| crate::editshape::classify(&old, &new))
                     .chain(written);
                 for shape in shapes {
@@ -619,6 +621,45 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
         if is_mutating_tool(&tool) {
             if let Some(reason) = answering_then_working(payload) {
                 return emit_permission(client, false, reason);
+            }
+        }
+    }
+
+    // z129 (a): the try-first rule for the agent's OWN Grep, Glob and Read tools. A shell search over
+    // .java is refused unless it declares `jawata-fallback:`; the same search by the agent's own tool
+    // passed unjudged. A shell command that declares it opens a one-use record, which the next refused
+    // own read consumes.
+    if let Some(tool) = tool_name_in(payload) {
+        if is_shell_tool(&tool) {
+            if let Some(cmd) = command_in(payload) {
+                if cmd.contains(crate::guard::FALLBACK_DECLARATION) {
+                    if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
+                        let reason = after_marker(&cmd, crate::guard::FALLBACK_DECLARATION);
+                        crate::oneshot::open(&home, &session, "own-read", &[reason.as_str()]);
+                    }
+                }
+            }
+        }
+        if ["Grep", "Glob", "Read"].iter().any(|n| tool.eq_ignore_ascii_case(n)) {
+            let input = parse_payload(payload)
+                .ok()
+                .and_then(|v| v.get("tool_input").cloned())
+                .unwrap_or(serde_json::Value::Null);
+            let home = home_dir();
+            let session = session_id_in(payload);
+            let window = match (&home, &session) {
+                (Some(h), Some(s)) => crate::editgate::window_is_open(h, s),
+                _ => false,
+            };
+            let inline = payload.contains(crate::guard::FALLBACK_DECLARATION) || window;
+            if let crate::guard::Verdict::Deny { reason } = crate::guard::judge_own_read(&tool, &input, inline) {
+                let consumed = match (&home, &session) {
+                    (Some(h), Some(s)) => crate::oneshot::take(h, s, "own-read", |_| true).is_some(),
+                    _ => false,
+                };
+                if !consumed {
+                    return emit_permission(client, false, reason);
+                }
             }
         }
     }
@@ -1085,6 +1126,23 @@ fn note_duplicate_declaration(home: Option<&std::path::Path>, payload: &str) {
     }
 }
 
+/// True when the old text lies wholly inside a comment of the file at `path` (28h-bugfixes z200). An unreadable or
+/// large file is not read, so the answer is false and the edit is judged as before.
+fn old_text_in_comment(path: &str, old: &str) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() <= 2_000_000 => std::fs::read_to_string(path)
+            .map(|text| crate::editshape::lies_in_comment(&text, old))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// True when the edit has old texts and every one of them lies in a comment: nothing for the duplicate gate to ask.
+fn edits_only_in_comments(path: &str, payload: &str) -> bool {
+    let pairs = crate::editgate::edit_pairs(payload);
+    !pairs.is_empty() && pairs.iter().all(|(old, _)| old_text_in_comment(path, old))
+}
+
 fn dup_gate_in(
     home: Option<&std::path::Path>,
     client: Client,
@@ -1094,6 +1152,9 @@ fn dup_gate_in(
 ) -> Option<Outcome> {
     let tool = tool_name_in(payload)?;
     let path = edit_path_in(payload)?;
+    if edits_only_in_comments(&path, payload) {
+        return None;
+    }
     let mode = crate::dupgate::Mode::parse(config.dup_gate.as_deref());
     let verdict = crate::dupgate::judge(mode, &tool, &path, payload, |file, draft| {
         store.ask_value(serde_json::json!({
@@ -4582,6 +4643,96 @@ mod payload_parsing_tests {
             asked.as_ref().and_then(|r| r["replacing"].as_str()),
             "{asked:?}"
         );
+    }
+
+    /// (h) 28hb-5: a comment-only Edit of an existing .java file sends no duplicate_check through `run`.
+    #[test]
+    fn a_comment_only_edit_of_a_java_file_sends_no_duplicate_check() {
+        let dir = std::env::temp_dir().join(format!("jawata-row4h-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let file = dir.join("FooTest.java");
+        std::fs::write(
+            &file,
+            "class FooTest {\n    /** Counts the entries which are logged. */\n    @Test void counts() { assertEquals(3, 3); }\n}\n",
+        )
+        .expect("write the scratch file");
+        let payload = serde_json::json!({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": file.to_string_lossy(),
+                "old_string": "    /** Counts the entries which are logged. */",
+                "new_string": "    /** Counts the entries that are logged. */",
+            }
+        })
+        .to_string();
+        let store = Recording::new(Ok(Answer::Nothing)).answering_duplicate_check_with(nominee_answer());
+        run(Role::ToolRecall, &gate_config("claude-code"), &payload, &store);
+        let asked = store.requests().into_iter().any(|r| r["kind"].as_str() == Some("duplicate_check"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!asked, "a comment-only edit must not reach the duplicate gate's engine");
+    }
+
+    /// 28hb-5 row 4b: a MID-LINE fragment inside a Javadoc line sends no duplicate_check through `run`.
+    /// Stripping cannot see such a fragment, so only the file lookup (lies_in_comment) keeps it out.
+    #[test]
+    fn a_mid_line_fragment_in_a_javadoc_sends_no_duplicate_check() {
+        let dir = std::env::temp_dir().join(format!("jawata-row4b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let file = dir.join("CounterTest.java");
+        std::fs::write(
+            &file,
+            "class CounterTest {\n    /**\n     * Counts the entries which, when skipped, are logged.\n     */\n    void counts() { List<Integer> list = new ArrayList<>(); list.add(5); }\n}\n",
+        )
+        .expect("write the scratch file");
+        let payload = serde_json::json!({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": file.to_string_lossy(),
+                "old_string": "entries which, when skipped,",
+                "new_string": "entries that, when skipped,",
+            }
+        })
+        .to_string();
+        let store = Recording::new(Ok(Answer::Nothing)).answering_duplicate_check_with(nominee_answer());
+        run(Role::ToolRecall, &gate_config("claude-code"), &payload, &store);
+        let asked = store
+            .requests()
+            .into_iter()
+            .filter(|r| r["kind"].as_str() == Some("duplicate_check"))
+            .count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(0, asked, "a mid-line fragment in a Javadoc must not reach the duplicate gate's engine");
+    }
+
+    /// 28hb-5 row 4b control: a fragment inside a CODE line of the same file still makes one duplicate_check.
+    #[test]
+    fn a_mid_line_fragment_in_code_still_sends_the_duplicate_check() {
+        let dir = std::env::temp_dir().join(format!("jawata-row4b-code-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let file = dir.join("CounterTest.java");
+        std::fs::write(
+            &file,
+            "class CounterTest {\n    /**\n     * Counts the entries which, when skipped, are logged.\n     */\n    void counts() { List<Integer> list = new ArrayList<>(); list.add(5); }\n}\n",
+        )
+        .expect("write the scratch file");
+        let payload = serde_json::json!({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": file.to_string_lossy(),
+                "old_string": "list.add(5)",
+                "new_string": "list.add(6)",
+            }
+        })
+        .to_string();
+        let store = Recording::new(Ok(Answer::Nothing)).answering_duplicate_check_with(nominee_answer());
+        run(Role::ToolRecall, &gate_config("claude-code"), &payload, &store);
+        let asked = store
+            .requests()
+            .into_iter()
+            .filter(|r| r["kind"].as_str() == Some("duplicate_check"))
+            .count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(1, asked, "a code fragment must reach the duplicate gate's engine exactly once");
     }
 
     /// (f) A WRITE THAT ADDS A METHOD, WITH A NOMINEE AND NO DECLARATION, IS REFUSED — by

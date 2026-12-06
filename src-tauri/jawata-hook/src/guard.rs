@@ -380,6 +380,77 @@ pub fn judge(command: &str) -> Verdict {
     }
 }
 
+/// The try-first rule for the agent's OWN `Grep`, `Glob` and `Read` tools (z129 (a)).
+///
+/// A shell search over `.java` is refused unless it carries `jawata-fallback:`; the same search made
+/// by the agent's own tool passed unjudged. `declared` says the call is already declared (inline in
+/// the payload, by a pending record, or inside an open authoring window): the caller works that out,
+/// because it needs the home directory and the session.
+pub(crate) fn judge_own_read(tool: &str, input: &serde_json::Value, declared: bool) -> Verdict {
+    if declared || !names_java(tool, input) {
+        return Verdict::Allow;
+    }
+    Verdict::Deny {
+        reason: format!(
+            "Own `{tool}` search over Java is blocked, the same as the shell search: it reads text, \
+             not the compiler's view of symbols. Call search_symbols / find_references / \
+             get_call_hierarchy via JAWATA MCP instead. If JAWATA genuinely cannot answer this one, \
+             declare `{FALLBACK_DECLARATION} <why>` either in this call (as a final regex alternative \
+             at the end of a Grep pattern) or in a shell command made before it; the declaration is logged."
+        ),
+    }
+}
+
+fn own_str<'a>(input: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    input.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+}
+
+/// Whether an own Grep, Glob or Read call names Java: by its file, its glob or type, or, for a Grep
+/// that no glob or type narrows, a folder that holds Java sources.
+fn names_java(tool: &str, input: &serde_json::Value) -> bool {
+    let is_grep = tool.eq_ignore_ascii_case("Grep");
+    let is_glob = tool.eq_ignore_ascii_case("Glob");
+    let is_read = tool.eq_ignore_ascii_case("Read");
+    if !(is_grep || is_glob || is_read) {
+        return false;
+    }
+    let path = own_str(input, "file_path").or_else(|| own_str(input, "path"));
+    if path.is_some_and(|p| p.to_ascii_lowercase().ends_with(".java")) {
+        return true;
+    }
+    if own_str(input, "glob").is_some_and(|g| g.contains(".java")) {
+        return true;
+    }
+    if own_str(input, "type").is_some_and(|t| t.eq_ignore_ascii_case("java")) {
+        return true;
+    }
+    if is_glob && own_str(input, "pattern").is_some_and(|p| p.contains(".java")) {
+        return true;
+    }
+    let narrowed = own_str(input, "glob").is_some() || own_str(input, "type").is_some();
+    if is_grep && !narrowed {
+        if let Some(folder) = path {
+            return folder_holds_java(folder);
+        }
+    }
+    false
+}
+
+/// A folder that holds Java: one of its path components is `java`, or it has a `.java` file directly
+/// in it. Never walks the tree, so a repository root is not a Java folder.
+fn folder_holds_java(folder: &str) -> bool {
+    let p = std::path::Path::new(folder);
+    if p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("java")) {
+        return true;
+    }
+    std::fs::read_dir(p).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".java")
+        })
+    })
+}
+
 /// Words that open a declaration: a pattern that starts with one is a lookup of a definition, which
 /// `search_symbols` answers, so no more specific tool is named for it.
 const DECLARATION_WORDS: &[&str] = &[

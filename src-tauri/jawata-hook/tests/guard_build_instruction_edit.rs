@@ -1,0 +1,204 @@
+//! A BUILD instruction's new method logic, written by hand, through the REAL guard binary (28h-bugfixes z122).
+//!
+//! A chief engineer's BUILD instruction orders new logic that no refactoring tool performs; the developer writes it with
+//! its own editor. Today the `.java` edit gate refuses that edit, and the refusal names only "a Bash command". These tests
+//! pin the wanted behaviour: one `jawata-author:` declaration opens the window through a Bash command, through jawata's
+//! shell tool under either name, and, for a hire, only within the hire's own key; and the refusal names the shell tools too.
+
+#[path = "../src/testdir.rs"]
+mod testdir;
+use testdir::TestDir;
+
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+
+const HOOK: &str = env!("CARGO_BIN_EXE_jawata-hook");
+
+/// The Main.java fixture: an existing class, so the edit is a hand edit and not a new file.
+const CLASS_BEFORE: &str = "class Main {\n    int total() { return 0; }\n}\n";
+
+/// The new method logic a BUILD instruction asks for: a loop over a list, an if, a computed return.
+const NEW_METHOD: &str = "\n    int countPositive(java.util.List<Integer> values) {\n        int count = 0;\n        for (int value : values) {\n            if (value > 0) {\n                count++;\n            }\n        }\n        return count;\n    }\n";
+
+/// Feed one payload to the real binary under its guard role name, with optional environment variables, and return what it printed.
+fn guard_says(payload: &str, home: &std::path::Path, env: &[(&str, &str)]) -> String {
+    let dir = home.join("bin");
+    std::fs::create_dir_all(&dir).expect("scratch bin");
+    let exe = dir.join(if cfg!(windows) { "jawata-hook-guard.exe" } else { "jawata-hook-guard" });
+    // Copied ONCE per path: an executable overwritten after it ran is killed by macOS on the next exec (see edit_gate_runs_the_real_binary.rs).
+    if !exe.exists() {
+        std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
+    }
+    std::fs::write(
+        dir.join("hook_config.json"),
+        r#"{"url":"http://127.0.0.1:1/mcp","token":"t","client":"cursor"}"#,
+    )
+    .expect("write the hook config");
+
+    let mut attempt = 0;
+    let mut command = Command::new(&exe);
+    command
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env_remove("JAWATA_HIRE_PLAN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    // Retried on ETXTBSY (errno 26): these tests spawn the same copied binary concurrently.
+    let mut child = loop {
+        match command.spawn() {
+            Ok(c) => break c,
+            Err(e) if e.raw_os_error() == Some(26) && attempt < 40 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => panic!("the guard binary must be executable: {e}"),
+        }
+    };
+    child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(payload.as_bytes())
+        .expect("write the payload");
+    let status = child.wait().expect("the guard must terminate");
+    assert_eq!(Some(0), status.code(), "a guard must never fail the client");
+    let mut out = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_string(&mut out);
+    }
+    out
+}
+
+fn decision_of(out: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(out).unwrap_or_else(|e| panic!("JSON from {out:?}: {e}"));
+    v["hookSpecificOutput"]["permissionDecision"]
+        .as_str()
+        .or_else(|| v["permission"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn bash(session: &str, command: &str) -> String {
+    serde_json::json!({"session_id": session, "tool_name": "Bash", "tool_input": {"command": command}}).to_string()
+}
+
+fn tool(session: &str, name: &str, command: &str) -> String {
+    serde_json::json!({"session_id": session, "tool_name": name, "tool_input": {"command": command}}).to_string()
+}
+
+/// The BUILD edit: an Edit of Main.java whose new_string adds the new method, after the existing one.
+fn build_edit(session: &str, target: &std::path::Path) -> String {
+    serde_json::json!({
+        "session_id": session, "tool_name": "Edit",
+        "tool_input": {
+            "file_path": target.to_string_lossy(),
+            "old_string": "    int total() { return 0; }\n}\n",
+            "new_string": format!("    int total() {{ return 0; }}{NEW_METHOD}}}\n"),
+        }
+    })
+    .to_string()
+}
+
+fn scratch(name: &str) -> TestDir {
+    TestDir::new(&format!("jawata-buildedit-{name}"))
+}
+
+fn main_java(home: &std::path::Path) -> std::path::PathBuf {
+    let target = home.join("Main.java");
+    std::fs::write(&target, CLASS_BEFORE).unwrap();
+    target
+}
+
+const REASON: &str = "jawata-author: new method logic ordered by the chief engineer BUILD instruction";
+
+/// (a) An Edit of new method logic with no declaration is denied, and the deny reason contains `jawata-author:`.
+#[test]
+fn a_build_edit_with_no_declaration_is_denied_and_names_the_declaration() {
+    let home = scratch("a");
+    let target = main_java(&home);
+    let out = guard_says(&build_edit("s-a", &target), &home, &[]);
+    assert_eq!("deny", decision_of(&out), "new method logic by hand must be denied: {out}");
+    assert!(out.contains("jawata-author:"), "the deny must name the declaration: {out}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// (b) After ONE Bash declaration in the same session, the same Edit is allowed.
+#[test]
+fn one_bash_declaration_lets_the_same_build_edit_through() {
+    let home = scratch("b");
+    let target = main_java(&home);
+    let s = "s-b";
+    let declared = guard_says(&bash(s, &format!("echo '{REASON}'")), &home, &[]);
+    assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
+    let edited = guard_says(&build_edit(s, &target), &home, &[]);
+    assert_ne!("deny", decision_of(&edited), "the declared build edit must pass: {edited}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// (c1) The same, with the declaration made as jawata's shell tool under `mcp__jawata__shell`.
+#[test]
+fn one_declaration_through_the_mcp_jawata_shell_lets_the_build_edit_through() {
+    let home = scratch("c1");
+    let target = main_java(&home);
+    let s = "s-c1";
+    let declared = guard_says(&tool(s, "mcp__jawata__shell", &format!("echo '{REASON}'")), &home, &[]);
+    assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
+    let edited = guard_says(&build_edit(s, &target), &home, &[]);
+    assert_ne!("deny", decision_of(&edited), "the declared build edit must pass: {edited}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// (c2) The same, with the declaration made as `MCP:shell`.
+#[test]
+fn one_declaration_through_the_mcp_colon_shell_lets_the_build_edit_through() {
+    let home = scratch("c2");
+    let target = main_java(&home);
+    let s = "s-c2";
+    let declared = guard_says(&tool(s, "MCP:shell", &format!("echo '{REASON}'")), &home, &[]);
+    assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
+    let edited = guard_says(&build_edit(s, &target), &home, &[]);
+    assert_ne!("deny", decision_of(&edited), "the declared build edit must pass: {edited}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// (d) For a hire (JAWATA_HIRE_PLAN set on both hook processes), one declaration opens the window; a declaration
+/// made WITHOUT the variable does not open the window for an edit made WITH it.
+#[test]
+fn a_hires_declaration_opens_only_that_hires_window() {
+    let home = scratch("d");
+    let target = main_java(&home);
+    let s = "s-d";
+    let hire = [("JAWATA_HIRE_PLAN", "plan-test")];
+
+    let declared = guard_says(&bash(s, &format!("echo '{REASON}'")), &home, &hire);
+    assert_ne!("deny", decision_of(&declared), "declaring for a hire must not be denied: {declared}");
+    let edited = guard_says(&build_edit(s, &target), &home, &hire);
+    assert_ne!("deny", decision_of(&edited), "the hire's declared build edit must pass: {edited}");
+
+    // the hire key stays separate: a declaration without the variable does not cover the hire's edit
+    let other_home = scratch("d-other");
+    let other_target = main_java(&other_home);
+    let plain = guard_says(&bash(s, &format!("echo '{REASON}'")), &other_home, &[]);
+    assert_ne!("deny", decision_of(&plain), "{plain}");
+    let not_covered = guard_says(&build_edit(s, &other_target), &other_home, &hire);
+    assert_eq!("deny", decision_of(&not_covered), "a declaration without the hire key must not cover the hire's edit: {not_covered}");
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&other_home);
+}
+
+/// (e) The refusal of the Edit names the declaration AND the shell tools it can be made with (the word `shell`).
+#[test]
+fn the_refusal_names_the_declaration_and_the_jawata_shell_tool() {
+    let home = scratch("e");
+    let target = main_java(&home);
+    let out = guard_says(&build_edit("s-e", &target), &home, &[]);
+    assert_eq!("deny", decision_of(&out), "{out}");
+    assert!(out.contains("jawata-author:"), "the refusal names the declaration: {out}");
+    assert!(out.contains("shell"), "the refusal names the jawata shell tool, for a hire without Bash: {out}");
+    let _ = std::fs::remove_dir_all(&home);
+}

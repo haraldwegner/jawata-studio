@@ -86,10 +86,15 @@ const FIELD_CONSTRUCTOR: Shape = Shape {
 ///
 /// `old` is empty for a `Write` (a whole file), and a whole file is never a refactoring of itself.
 pub fn classify(old: &str, new: &str) -> Option<Shape> {
-    if old.trim().is_empty() || old == new {
+    if old.trim().is_empty() {
         return None;
     }
-    let (ot, nt) = (tokens(old), tokens(new));
+    // A pair that differs only in comment text is prose, not a shape (28h-bugfixes z200).
+    let (old_code, new_code) = (strip_comments(old), strip_comments(new));
+    if old_code == new_code {
+        return None;
+    }
+    let (ot, nt) = (tokens(&old_code), tokens(&new_code));
     if let Some(s) = import_shape(old, new, &ot, &nt) {
         return Some(s);
     }
@@ -112,6 +117,110 @@ pub fn classify(old: &str, new: &str) -> Option<Shape> {
 }
 
 // ---- tokens ---------------------------------------------------------------------------------
+
+/// The text with its comments removed: `//` to the end of the line, `/* ... */` ranges, the text before a first
+/// `*/` (a fragment that begins mid-doc-comment), and any line whose trimmed start is `*` or `///` (a continuation
+/// of a Javadoc block). String and char literals are left intact; line breaks are kept (28h-bugfixes z200).
+pub fn strip_comments(src: &str) -> String {
+    let src = match (src.find("*/"), src.find("/*")) {
+        (Some(close), open) if open.map_or(true, |o| close < o) => &src[close + 2..],
+        _ => src,
+    };
+    let b = src.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                if b[i] == b'\n' {
+                    out.push(b'\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+        } else if b[i] == b'"' || b[i] == b'\'' {
+            let quote = b[i];
+            let start = i;
+            i += 1;
+            while i < b.len() && b[i] != quote {
+                if b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+            out.extend_from_slice(&b[start..i]);
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    let text = String::from_utf8_lossy(&out).into_owned();
+    text.split('\n')
+        .filter(|line| {
+            let t = line.trim_start();
+            !(t.starts_with('*') || t.starts_with("///"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// True when `fragment` occurs in `file_text` and EVERY occurrence lies wholly inside a comment of that file, by a
+/// comment-aware scan that knows string and char literals, `//` and `/* */` (28h-bugfixes z200). An empty fragment is never
+/// inside a comment.
+pub fn lies_in_comment(file_text: &str, fragment: &str) -> bool {
+    if fragment.is_empty() {
+        return false;
+    }
+    let hits: Vec<usize> = file_text.match_indices(fragment).map(|(at, _)| at).collect();
+    if hits.is_empty() {
+        return false;
+    }
+    let mask = comment_mask(file_text.as_bytes());
+    hits.iter().all(|&at| (at..at + fragment.len()).all(|k| mask[k]))
+}
+
+/// One flag per byte of `b`: true where the byte is part of a comment (delimiters included).
+fn comment_mask(b: &[u8]) -> Vec<bool> {
+    let mut mask = vec![false; b.len()];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                mask[i] = true;
+                i += 1;
+            }
+        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            let start = i;
+            i += 2;
+            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+            for flag in &mut mask[start..i] {
+                *flag = true;
+            }
+        } else if b[i] == b'"' || b[i] == b'\'' {
+            let quote = b[i];
+            i += 1;
+            while i < b.len() && b[i] != quote {
+                if b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+        } else {
+            i += 1;
+        }
+    }
+    mask
+}
 
 /// Java tokens with comments and whitespace removed. A string or char literal is ONE token, so a
 /// change inside a literal is a change of that token and never reads as a rename.
@@ -738,6 +847,25 @@ pub fn classify_new_file(content: &str) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_comments_keeps_a_double_slash_and_a_block_opener_inside_a_string() {
+        // The comment scanner must not start a comment inside a string literal (28h-bugfixes z200).
+        let src = "String u = \"http://x\"; // gone\nString v = \"/* kept */\";";
+        let stripped = strip_comments(src);
+        assert!(stripped.contains("\"http://x\""), "{stripped}");
+        assert!(stripped.contains("\"/* kept */\""), "{stripped}");
+        assert!(!stripped.contains("gone"), "{stripped}");
+        assert!(stripped.contains('\n'), "line breaks are kept: {stripped:?}");
+    }
+
+    #[test]
+    fn lies_in_comment_ignores_a_block_closer_inside_a_string() {
+        // `*/` inside a string does not close a comment, so the word after it is code (28h-bugfixes z200).
+        let file = "class A { String s = \"*/\"; int which = 1; /* prose which */ }";
+        assert!(!lies_in_comment(file, "which = 1"));
+        assert!(lies_in_comment(file, "prose which"));
+    }
 
     fn tool(old: &str, new: &str) -> Option<&'static str> {
         classify(old, new).map(|s| s.tool)

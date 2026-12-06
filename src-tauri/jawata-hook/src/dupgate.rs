@@ -275,6 +275,10 @@ fn declaration_in_text(text: &str) -> Option<Declaration> {
 ///
 /// [`edit_path_in`]: crate::pipeline
 pub fn draft_text(payload: &str) -> Option<String> {
+    raw_draft_text(payload).map(|text| crate::editshape::strip_comments(&text))
+}
+
+fn raw_draft_text(payload: &str) -> Option<String> {
     let value: Value = serde_json::from_str(payload).ok()?;
     for scope in [value.get("tool_input"), Some(&value)].into_iter().flatten() {
         if let Some(content) = scope.get("content").and_then(Value::as_str) {
@@ -299,6 +303,10 @@ pub fn draft_text(payload: &str) -> Option<String> {
 /// The text an `Edit` or `MultiEdit` replaces, so the engine can tell a method the write adds
 /// from one the replaced text already held (28h z106). None for a `Write`.
 pub fn replaced_text(payload: &str) -> Option<String> {
+    raw_replaced_text(payload).map(|text| crate::editshape::strip_comments(&text))
+}
+
+fn raw_replaced_text(payload: &str) -> Option<String> {
     let value: Value = serde_json::from_str(payload).ok()?;
     for scope in [value.get("tool_input"), Some(&value)].into_iter().flatten() {
         if let Some(old_string) = scope.get("old_string").and_then(Value::as_str) {
@@ -363,6 +371,14 @@ where
     let Some(draft) = draft_text(payload) else {
         return Verdict::NoDraftMethods;
     };
+    // A draft that is only comment text (stripped to white space) has no method to look for (28h-bugfixes z200).
+    if draft.trim().is_empty() {
+        return Verdict::NoDraftMethods;
+    }
+    // An edit of a test file that changes only assertion statements adds no method (28hb-5).
+    if only_assertion_changes(path, payload) {
+        return Verdict::NoDraftMethods;
+    }
     match ask(path, &draft) {
         Ok(answer) => match first_nominee(&answer) {
             Some((method, job, location)) => Verdict::Nominated {
@@ -381,6 +397,74 @@ where
         },
         Err(e) => Verdict::Unavailable { why: format!("{e:?}") },
     }
+}
+
+/// True when an edit of a TEST file changes only assertion statements (28hb-5): every old/new pair adds
+/// only lines that belong to an assertion statement, and no method declaration. A `Write` has no pairs
+/// and is never skipped; anything unclear answers false, so the engine is asked as before.
+fn only_assertion_changes(path: &str, payload: &str) -> bool {
+    if !is_test_file(path) {
+        return false;
+    }
+    let pairs = crate::editgate::edit_pairs(payload);
+    !pairs.is_empty() && pairs.iter().all(|(old, new)| pair_adds_only_assertions(old, new))
+}
+
+/// A test file: a directory component named `test` or `tests`, or a file name ending in `Test.java`,
+/// `Tests.java`, `IT.java` or `TestCase.java`.
+fn is_test_file(path: &str) -> bool {
+    let mut parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let Some(name) = parts.pop() else { return false };
+    parts.iter().any(|d| *d == "test" || *d == "tests")
+        || ["Test.java", "Tests.java", "IT.java", "TestCase.java"].iter().any(|s| name.ends_with(s))
+}
+
+/// True when every line the new text adds (against the old text, both comment-stripped, compared trimmed, blanks
+/// ignored) belongs to an assertion statement, and none of those lines declares a method.
+fn pair_adds_only_assertions(old: &str, new: &str) -> bool {
+    let old_code = crate::editshape::strip_comments(old);
+    let new_code = crate::editshape::strip_comments(new);
+    let old_lines: std::collections::HashSet<&str> = old_code.lines().map(str::trim).collect();
+    // Depth of open parentheses while inside an assertion statement; zero means outside one.
+    let mut depth: i32 = 0;
+    let mut added_any = false;
+    for line in new_code.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let added = !old_lines.contains(line);
+        if depth == 0 {
+            if !is_assertion_start(line) {
+                if added {
+                    return false;
+                }
+                continue;
+            }
+        }
+        if added {
+            added_any = true;
+            // A method declaration is never an assertion line; refuse anything that looks like one.
+            if line.contains("{") || line.contains(" void ") {
+                return false;
+            }
+        }
+        depth += line.matches('(').count() as i32 - line.matches(')').count() as i32;
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0 && added_any
+}
+
+/// True when a trimmed line opens an assertion statement: `assert...(`, `assert...` qualified by `.`,
+/// `Assertions.`, `Assert.` or `Assumptions.`, or `verify(`, `verifyNoMoreInteractions(` or `fail(`.
+fn is_assertion_start(line: &str) -> bool {
+    let ident: String = line.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    let rest = &line[ident.len()..];
+    if ident.starts_with("assert") && (rest.starts_with('(') || rest.starts_with('.')) {
+        return true;
+    }
+    if ["Assertions", "Assert", "Assumptions"].contains(&ident.as_str()) && rest.starts_with('.') {
+        return true;
+    }
+    ["verify", "verifyNoMoreInteractions", "fail"].contains(&ident.as_str()) && rest.starts_with('(')
 }
 
 /// The line the agent is shown when the gate has a nominee.
