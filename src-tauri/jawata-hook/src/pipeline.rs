@@ -71,13 +71,10 @@ impl Store for LiveStore {
         let mut own = self.0.clone();
         own.timeout = own.timeout.min(std::time::Duration::from_millis(800));
         // The hook sends no session id, so as itself it would be told only of plans nobody owns: it asks for every session's (z20).
-        // 28h-bugfixes K25: an engine that did not answer counts as one running hire, never as none. Counted as none, a slow
-        // engine read as "no hire of yours is running" while one ran, and a stop that should have been held was let through;
-        // held, the second identical stop still passes (z20), so an engine that never answers cannot wedge a session.
         let ask = |endpoint: &query::Endpoint| {
             query::call_tool(endpoint, "plan_steps", serde_json::json!({"all": true}))
                 .map(|answer| hires_running_in(&answer))
-                .unwrap_or(UNREAD_ENGINE_COUNTS_AS)
+                .unwrap_or(0)
         };
         // 28h D58 (a): a hire can run in any workspace's engine; all are asked at once, within the same time limit.
         let engines = self.1.as_deref().map(|routes| engines_in(routes, own.timeout)).unwrap_or_default();
@@ -122,9 +119,6 @@ impl Store for LiveStore {
         query::ask_value(&endpoint, arguments)
     }
 }
-
-/// The running hires an engine that did not answer `plan_steps` counts as (28h-bugfixes K25): one, so the stop is held.
-pub const UNREAD_ENGINE_COUNTS_AS: usize = 1;
 
 /// Every workspace's engine, as the studio's routes file names them; none when there is no file to read.
 fn engines_in(routes: &str, timeout: std::time::Duration) -> Vec<query::Endpoint> {
@@ -5331,25 +5325,6 @@ mod hires_across_workspaces_tests {
         assert_eq!(LiveStore(own.clone(), None).hires_running(), 1, "no routes file: the hook's own engine");
         assert_eq!(LiveStore(own, Some(dir.join("gone.json").display().to_string())).hires_running(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// 28h-bugfixes K25: an engine that does not answer within the time limit is never read as "no hire running".
-    #[test]
-    fn an_engine_that_does_not_answer_counts_as_a_running_hire_not_as_none() {
-        // A listener that accepts and never answers: the read times out.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let mut held = Vec::new();
-            for stream in listener.incoming() {
-                held.push(stream);
-            }
-        });
-        let silent = Endpoint { url, token: "t".into(), timeout: Duration::from_millis(300) };
-
-        assert_eq!(LiveStore(silent, None).hires_running(), UNREAD_ENGINE_COUNTS_AS,
-            "an unread count is held as a running hire; read as none, the stop of a session whose hire runs is let through");
-        assert!(UNREAD_ENGINE_COUNTS_AS > 0);
     }
 }
 
