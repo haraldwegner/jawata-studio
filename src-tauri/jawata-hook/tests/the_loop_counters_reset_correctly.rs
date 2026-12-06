@@ -192,7 +192,7 @@ fn a_keyboard_window_resets_the_alarm() {
 /// the first attempt — no adaptation, nothing to detect. Here the same line is
 /// typed and the gate holds.
 #[test]
-fn a_self_declared_decision_no_longer_ends_the_turn() {
+fn a_self_declared_decision_changes_nothing_at_a_granted_stop() {
     let home = scratch_home("ceiling");
     let idle = window_transcript(&home, NOTICE, "All gates green. Continuing.");
     run(
@@ -201,8 +201,9 @@ fn a_self_declared_decision_no_longer_ends_the_turn() {
         &serde_json::json!({"session_id": "sess-ceil", "prompt": "/autocontinue"})
             .to_string(),
     );
+    // 28hb-12: the judge is retired and nothing replaces it, so a granted stop with nothing armed and no hire running is allowed.
     let push = run("stop", &home, &stop_payload("sess-ceil", &idle));
-    assert!(push.contains("RULE B"), "precondition: the push fired: {push}");
+    assert!(!push.contains("RULE B") && !push.contains("\"block\""), "the plain stop under the grant is allowed: {push}");
 
     // A later turn has made a call since the push, so the state Rule B fingerprints has moved (z20): the same
     // stop on an unmoved state is let through the second time, which is another test's subject.
@@ -223,8 +224,7 @@ fn a_self_declared_decision_no_longer_ends_the_turn() {
     .unwrap();
     let out = run("stop", &home, &stop_payload("sess-ceil", &ask));
     assert!(
-        out.contains("RULE B") && out.contains("autocontinue"),
-        "a decision the agent declares about itself must route to the judge, not \
-         end the turn: {out}"
+        !out.contains("RULE B") && !out.contains("autocontinue") && !out.contains("\"block\""),
+        "a decision the agent declares about itself changes nothing: it is read by no rule, and the retired judge is not asked: {out}"
     );
 }

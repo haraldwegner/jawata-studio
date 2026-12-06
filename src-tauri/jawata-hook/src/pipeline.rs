@@ -1874,8 +1874,8 @@ fn mode_line(state: crate::stop::Autonomy, from_engine: bool, stray: Option<&str
             stale). Work the plan; stop only at a checkpoint the plan itself numbers. \
             A decision arising mid-stage is RECORDED and raised at that checkpoint, \
             not a reason to stop; only a stage failing its written exit criteria \
-            stops earlier. Only his typed /autocontinue-off ends this mode, or the judge \
-            reserving a stop to him; his Esc stops only the turn, and his questions, other \
+            stops earlier. Only his typed /autocontinue-off ends this mode; \
+            his Esc stops only the turn, and his questions, other \
             sessions' messages and tool output do not end it."
             .to_string(),
         (_, true) => "AUTOCONTINUE: OFF — conversation/dispatch mode (read from the engine's \
@@ -2261,21 +2261,6 @@ fn stop_gate(
     let owed_a_reseed = facts.owes_a_reseed();
     let owed_a_job = facts.jobs_missing.as_ref().is_some_and(|m| !m.is_empty());
     let verdict = stop::judge(&facts);
-
-    // THE JUDGE'S RESERVED VERDICT ENDS THE GRANT (z99 d). A stop the judge reserved to him is a stop that needs him: a showstopper,
-    // a necessary redesign, a release decision, or no open step left in the plan. The run cannot go on without him, so the grant is
-    // switched off here and the mode line then reads OFF, rather than leaving a grant on that the next stop would push against.
-    // Only this hook's own grant file is cleared; the engine's state file (JAWATA_AUTONOMY_FILE) is not touched.
-    if facts.autonomy == stop::Autonomy::Granted
-        && verdict == StopVerdict::Allow
-        && matches!(facts.turn.live_verdict(), Some(stop::JudgeVerdict::Reserved))
-    {
-        if let Some(dir) = studio_dir() {
-            if crate::autonomy::clear(&dir, &session) {
-                crate::observer::emit_signal(&dir, "autonomy-ended", "the judge reserved the stop to him");
-            }
-        }
-    }
 
     // THE STATE A RULE B BLOCK WAS MADE ON is remembered, so the same block is not served twice on it (z20). Any other
     // verdict forgets it: only two stops in a row on one unchanged state are the loop.
@@ -2899,66 +2884,6 @@ mod tests {
             // fixture nobody wrote.
             Err(QueryError::ShapeChanged("this stub answers only the text path".into()))
         }
-    }
-
-    /// A store whose answer to "how many hires run" is the number given, and that answers nothing else.
-    struct HiresRunning(usize);
-    impl Store for HiresRunning {
-        fn ask(&self, _: serde_json::Value) -> Result<Answer, QueryError> {
-            Err(QueryError::Status(503))
-        }
-        fn hires_running(&self) -> usize {
-            self.0
-        }
-        fn ask_value(&self, _: serde_json::Value) -> Result<serde_json::Value, QueryError> {
-            Err(QueryError::ShapeChanged("this stub answers only how many hires run".into()))
-        }
-    }
-
-    /// 28h z20, THROUGH THE GATE (the C27 audit: every earlier test of this row stopped at `judge` or a helper, so replacing the
-    /// store's count by 0 left them green). A turn that ends with nothing armed is held under a grant; the same turn with a hire of the
-    /// engine running is a wait and is let through. The two differ only in what the store says about running hires.
-    #[test]
-    fn the_stop_gate_waits_for_a_hire_the_engine_has_running() {
-        let d = TestDir::new("jawata-hires-gate");
-        let p = d.join("t.jsonl");
-        std::fs::write(
-            &p,
-            format!("{}\n", serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}})),
-        )
-        .unwrap();
-        let payload = serde_json::json!({"transcript_path": p, "stop_hook_active": false}).to_string();
-
-        let nothing_running = stop_gate(Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(0));
-        let one_running = stop_gate(Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(1));
-
-        assert!(matches!(nothing_running, Outcome::Emitted(_)), "CONTROL: with no hire running the bare stop is held: {nothing_running:?}");
-        assert!(!matches!(one_running, Outcome::Emitted(_)), "a hire the engine has running did not make the stop a wait: {one_running:?}");
-    }
-
-    /// 28h z20, THROUGH THE GATE, the repeat check (the C27 audit: deleting the `note_rule_b_block` calls left every earlier test green). One
-    /// transcript and one session: the first bare stop under a grant is blocked by RULE B; the same stop again on a state that did not move is
-    /// let through; and once the state has moved (the transcript gained a call) it is blocked again, so the let-through is not simply a gate
-    /// that stopped blocking.
-    #[test]
-    fn the_stop_gate_lets_the_same_rule_b_block_through_the_second_time_on_an_unmoved_state() {
-        let d = TestDir::new("jawata-repeat-gate");
-        let p = d.join("t.jsonl");
-        let line = |text: &str| format!("{}\n", serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
-        std::fs::write(&p, line("done")).unwrap();
-        let session = format!("z20-repeat-{}", std::process::id());
-        let payload = serde_json::json!({"transcript_path": p, "session_id": session, "stop_hook_active": false}).to_string();
-        let ask = || stop_gate(Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(0));
-
-        let first = ask();
-        let again = ask();
-        let call = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "/tmp/x"}}]}});
-        std::fs::write(&p, format!("{}{}{}", line("done"), format!("{call}\n"), line("done again"))).unwrap();
-        let after_a_move = ask();
-
-        assert!(matches!(first, Outcome::Emitted(_)), "the first bare stop under a grant was not blocked: {first:?}");
-        assert!(!matches!(again, Outcome::Emitted(_)), "the same block on an unmoved state was served twice: {again:?}");
-        assert!(matches!(after_a_move, Outcome::Emitted(_)), "CONTROL: a state that moved was not blocked again: {after_a_move:?}");
     }
 
     /// 28h z20: a plan listed as `inFlight` has a hire working on it; a plan merely waiting for its gate has none.
@@ -3710,10 +3635,12 @@ mod tests {
             review_rounds: 0,
             already_bounced: false,
             bounces: 0,
-            turn: Turn { final_text: "summary".into(), launches: vec![], carried: vec![], instruction_open: false, refusals_emitted: 0, judge_verdict: None, judge_call_ids: vec![], human_window: false, sidechain: false, signoff_emitted: false, interrupted: false, narration: String::new(), degraded_consumed: 0, seats_invoked: vec![], gate_ran: true, changed_code: false, wrote_markdown: false, changed_java_files: vec![], java_edits: vec![], worked_since_push: false, answered_substantially: false, capture: Default::default(), closed: vec![] },
+            turn: Turn { final_text: "summary".into(), launches: vec![], carried: vec![], refusals_emitted: 0, human_window: false, sidechain: false, signoff_emitted: false, interrupted: false, narration: String::new(), degraded_consumed: 0, seats_invoked: vec![], gate_ran: true, changed_code: false, wrote_markdown: false, changed_java_files: vec![], java_edits: vec![], worked_since_push: false, answered_substantially: false, capture: Default::default(), closed: vec![] },
             autonomy: Autonomy::Granted,
             substrate: None,
-            reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: crate::stop::EngineWatch::default(),
+            reseed_bounces: 0, jobs_missing: None, job_bounces: 0,
+            // Rule B is the hire arm only (28hb-12): a running hire whose report does not arrive as a turn is what blocks.
+            engine: crate::stop::EngineWatch { hires_running: 1, autonomy_source: "this hook's grant file".into(), ..Default::default() },
         };
         let StopVerdict::Block { reason } = crate::stop::judge(&facts) else {
             panic!("must block");
@@ -3725,8 +3652,8 @@ mod tests {
         .expect("claude renders a stop decision");
         let v: serde_json::Value = serde_json::from_str(&rendered).expect("valid JSON");
         assert_eq!("block", v["decision"], "got {rendered}");
-        // v4.0.0: the blocking rule for this fixture is Rule B — granted, and
-        // nothing armed. The subject here is the DIALECT, not which rule fired,
+        // The blocking rule for this fixture is Rule B — granted, nothing armed,
+        // a hire running (28hb-12: the judge is retired). The subject here is the DIALECT, not which rule fired,
         // so it pins that a reason reaches the client at all.
         assert!(v["reason"].as_str().unwrap().contains("RULE B"), "got {rendered}");
     }
@@ -4323,6 +4250,91 @@ mod tests {
         );
     }
 
+    /// A store that says only how many hires of the engine run (28hb-12 coverage: the deleted gate tests used this stub).
+    struct HiresRunning(usize);
+    impl Store for HiresRunning {
+        fn ask(&self, _: serde_json::Value) -> Result<Answer, QueryError> {
+            Err(QueryError::Status(503))
+        }
+        fn ask_value(&self, _: serde_json::Value) -> Result<serde_json::Value, QueryError> {
+            Err(QueryError::ShapeChanged("this stub answers only the hire count".into()))
+        }
+        fn hires_running(&self) -> usize {
+            self.0
+        }
+    }
+
+    /// Takes every file the gate keeps for `session` out of the studio directory, so a test that grants a
+    /// session leaves none behind.
+    fn scrub_session(session: &str) {
+        let Some(dir) = studio_dir() else { return };
+        let stem = sanitize_session(session);
+        for sub in ["autonomy", "bounces"] {
+            if let Ok(entries) = std::fs::read_dir(dir.join(sub)) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with(&stem) {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+    }
+
+    /// A payload for a session whose grant is THIS HOOK'S OWN FILE (written in the studio directory, which the gate
+    /// reads), over a transcript whose last turn armed nothing. Returns the payload and the transcript's folder.
+    fn a_granted_stop_payload(label: &str) -> (String, String, TestDir) {
+        let session = format!("{label}-{}-{}", std::process::id(), line!());
+        scrub_session(&session);
+        let dir = studio_dir().expect("a home directory");
+        std::fs::create_dir_all(dir.join("autonomy")).unwrap();
+        std::fs::write(dir.join("autonomy").join(sanitize_session(&session)), "0").unwrap();
+        let d = TestDir::new("jawata-hire-gate");
+        let p = d.join("t.jsonl");
+        std::fs::write(&p, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n").unwrap();
+        let payload = serde_json::json!({"session_id": session, "transcript_path": p, "stop_hook_active": false}).to_string();
+        (payload, session, d)
+    }
+
+    /// 28hb-12 coverage lost with the judge: THE ENGINE'S HIRE COUNT REACHES THE GATE. Under this hook's own grant file a
+    /// hire's report does not arrive as a turn, so a stop with a hire running is held and told to call `hire_wait`; the
+    /// same stop with no hire running is allowed.
+    #[test]
+    fn the_stop_gate_waits_for_a_hire_the_engine_has_running() {
+        let (payload, session, _folder) = a_granted_stop_payload("hire-gate");
+        let held = stop_gate(Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(1));
+        let Outcome::Emitted(rendered) = &held else {
+            scrub_session(&session);
+            panic!("a running hire must hold the stop: {held:?}");
+        };
+        assert!(rendered.contains("RULE B") && rendered.contains("hire_wait"), "the block says to collect the report: {rendered}");
+        scrub_session(&session);
+
+        let (payload, session, _folder) = a_granted_stop_payload("hire-gate-none");
+        let free = stop_gate(Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(0));
+        scrub_session(&session);
+        assert!(!matches!(free, Outcome::Emitted(_)), "CONTROL: no hire running, nothing armed: the stop is allowed: {free:?}");
+    }
+
+    /// 28hb-12 coverage lost with the judge: THE REPEAT CHECK IS WIRED THROUGH THE GATE. The same hire block on a state
+    /// that did not move is served once; the second identical stop passes, and a changed state (a second hire) is served again.
+    #[test]
+    fn the_stop_gate_lets_the_same_rule_b_block_through_the_second_time_on_an_unmoved_state() {
+        let (payload, session, _folder) = a_granted_stop_payload("hire-repeat");
+        let granted = crate::stop::Autonomy::Granted;
+        let first = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(1));
+        let second = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(1));
+        scrub_session(&session);
+        assert!(matches!(first, Outcome::Emitted(_)), "the first stop is held: {first:?}");
+        assert!(!matches!(second, Outcome::Emitted(_)), "the second identical stop passes: {second:?}");
+
+        // CONTROL, in a session of its own (a third empty stop would meet the ceiling): a state that moved is served again.
+        let (payload, session, _folder) = a_granted_stop_payload("hire-moved");
+        let first = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(1));
+        let moved = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(2));
+        scrub_session(&session);
+        assert!(matches!(first, Outcome::Emitted(_)), "the first stop is held: {first:?}");
+        assert!(matches!(moved, Outcome::Emitted(_)), "a second hire changes the state, so the block is served again: {moved:?}");
+    }
 
     /// F2: the probe-is-newline branch was correct but UNFORCED — mutating its
     /// guard to `if true` left all 141 tests green. The existing manufactured-

@@ -173,10 +173,6 @@ fn calls(name: &str, args: Value) -> Value {
     json!({ "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{ "name": name, "args": args }] })
 }
 
-fn result(content: &str) -> Value {
-    json!({ "source": "MODEL", "type": "GENERIC", "content": content })
-}
-
 fn system(inner: &str) -> Value {
     json!({ "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": format!("The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n{inner}\n</SYSTEM_MESSAGE>") })
 }
@@ -331,61 +327,6 @@ fn granted(machine: &Machine, conversation: &str) {
 }
 
 #[test]
-fn the_stop_gate_holds_a_granted_turn_and_names_the_transcript_it_can_be_judged_from() {
-    let machine = Machine::new("stop");
-    granted(&machine, "c-s");
-    machine.transcript("c-s", &[typed("/autocontinue"), says("I will do the next part later.")]);
-    let out = machine.stops("c-s", true);
-    let v: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not agy's stop decision ({e}): {out:?}"));
-    assert_eq!("continue", v["decision"], "{out}");
-    let reason = v["reason"].as_str().unwrap();
-    assert!(reason.contains("RULE B"), "{reason}");
-    let named = reason.lines().find_map(|l| l.trim().strip_prefix("TRANSCRIPT: ")).unwrap_or_else(|| panic!("no transcript named: {reason}"));
-    let read = std::fs::read_to_string(named).unwrap_or_else(|e| panic!("{named}: {e}"));
-    assert!(read.contains("I will do the next part later."), "the judge reads this file: {read}");
-}
-
-/// Review 2026-11-26: agy's count of how often it was sent back is what releases a gate that would otherwise send it back for ever.
-#[test]
-fn a_second_stop_of_the_same_turn_is_not_sent_back_again() {
-    let machine = Machine::new("stop-again");
-    granted(&machine, "c-a");
-    machine.transcript("c-a", &[typed("/autocontinue"), says(&"x".repeat(20_000))]);
-    let stop = |execution: u32| {
-        machine.event("stop", "Stop", "c-a", "go", json!({ "executionNum": execution, "fullyIdle": false, "terminationReason": "NO_TOOL_CALL" }))
-    };
-
-    assert!(stop(0).contains("continue"), "CONTROL: the first stop is sent back");
-    assert!(!stop(1).contains("continue"), "sent back again: {}", stop(1));
-}
-
-#[test]
-fn the_conversation_copy_is_the_persons_alone_and_old_copies_go_when_a_turn_ends() {
-    let machine = Machine::new("stop-copies");
-    granted(&machine, "c-p");
-    machine.transcript("c-p", &[typed("/autocontinue"), says("I will do the next part later.")]);
-    let out = machine.stops("c-p", true);
-    let v: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not agy's stop decision ({e}): {out:?}"));
-    let copy = PathBuf::from(
-        v["reason"].as_str().unwrap().lines().find_map(|l| l.trim().strip_prefix("TRANSCRIPT: ")).expect("a transcript is named"),
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(0o600, std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, "readable by others");
-    }
-    let old = copy.with_file_name("an-earlier-conversation.jsonl");
-    std::fs::write(&old, "x\n").unwrap();
-    let eight_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
-    std::fs::File::options().write(true).open(&old).unwrap().set_modified(eight_days_ago).unwrap();
-
-    machine.stops("c-p", true);
-
-    assert!(!old.exists(), "a copy eight days old outlived the end of a turn");
-    assert!(copy.exists(), "CONTROL: this turn's copy stays");
-}
-
-#[test]
 fn the_stop_gate_waits_for_background_work_and_leaves_a_subagent_alone() {
     let machine = Machine::new("stop-wait");
     granted(&machine, "c-w");
@@ -397,27 +338,34 @@ fn the_stop_gate_waits_for_background_work_and_leaves_a_subagent_alone() {
     );
 }
 
+/// The restated copy of the conversation lives in the state folder beside the binary (28hb-12: this test found the copy through
+/// the stop block's TRANSCRIPT line until the judge was retired; it now reads the folder).
 #[test]
-fn a_reserved_verdict_from_agys_judge_subagent_lets_the_stop_through() {
-    let machine = Machine::new("stop-judged");
-    granted(&machine, "c-j");
-    let judged = |verdict: &str| {
-        [
-            typed("/autocontinue"),
-            calls("invoke_subagent", json!({ "TypeName": "autocontinue", "Role": "judge", "Prompt": "TRANSCRIPT: x" })),
-            result("Created the following subagent:\n{\n  \"conversationId\":  \"c-judge\"\n}"),
-            says("Waiting for the judge."),
-            system(&format!("[Message] timestamp=2026-11-26T03:18:52Z sender=c-judge priority=MESSAGE_PRIORITY_HIGH content={verdict}")),
-            says("It answered."),
-        ]
-    };
-    machine.transcript("c-j", &judged("VERDICT: RESERVED"));
-    passes(&machine.stops("c-j", true), "the plan reserves this for him");
-    // The first verdict of an attempt governs (stop.rs), so the other verdict is judged in a conversation of its own.
-    granted(&machine, "c-k");
-    machine.transcript("c-k", &judged("VERDICT: RESOLVABLE — run the tests"));
-    let out = machine.stops("c-k", true);
-    assert!(out.contains("run the tests") && out.contains("\"continue\""), "CONTROL: {out}");
+fn the_conversation_copy_is_the_persons_alone_and_old_copies_go_when_a_turn_ends() {
+    let machine = Machine::new("copy");
+    machine.transcript("c-k", &[typed("hello"), says("done")]);
+    let folder = machine.home.join("bin/state/transcripts");
+    std::fs::create_dir_all(&folder).unwrap();
+    let old = folder.join("c-old.jsonl");
+    let recent = folder.join("c-recent.jsonl");
+    std::fs::write(&old, "a conversation of last month\n").unwrap();
+    std::fs::write(&recent, "a conversation of today\n").unwrap();
+    let eight_days = std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - eight_days).unwrap();
+
+    machine.stops("c-k", true);
+
+    let copy = folder.join("c-k.jsonl");
+    let text = std::fs::read_to_string(&copy).unwrap_or_else(|e| panic!("the turn's copy is not at {}: {e}", copy.display()));
+    assert!(text.contains("hello") && text.contains("done"), "the copy holds the conversation: {text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777;
+        assert_eq!(0o600, mode, "the person's conversation, tool answers included, is readable by this user only");
+    }
+    assert!(!old.exists(), "a copy untouched for a week goes when a turn ends");
+    assert!(recent.exists(), "CONTROL: a copy of today stays");
 }
 
 #[test]

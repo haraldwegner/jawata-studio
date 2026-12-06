@@ -13,7 +13,12 @@
 //!     it", was false.
 //!   - Even unforged, it proves only that the communicator was CALLED. It
 //!     cannot read the verdict, so running it and ignoring the answer passes.
-//! * **Rule B — do not stop when autonomy is granted and nothing is armed.**
+//! * **Rule B — do not stop beside a running hire whose report will not
+//!   arrive as a turn, when autonomy is granted and nothing is armed.** Since
+//!   28hb-12 this is ALL that is left of it: the autocontinue judge it used to
+//!   demand is retired, nothing replaces it, and a granted stop with nothing
+//!   armed and no hire running is allowed. The rest of this item is how it was
+//!   built.
 //!   LIVE since v3.14.1: the grant is Harald's own word, recorded by
 //!   `autonomy.rs` when he types it and cleared when he types anything else,
 //!   so its trigger is a fact the agent did not author. Before that release
@@ -70,39 +75,6 @@ pub const ANSWER_LENGTH: usize = 600;
 /// keys on it, and sharing the constant is what keeps the two from drifting the
 /// way every duplicated condition in this crate has.
 pub const TURNAROUND_MARKER: &str = "ANSWER FIRST OR WORK FIRST";
-
-/// The subagent that judges a stop under a live grant.
-pub const JUDGE_SEAT: &str = "autocontinue";
-
-/// What the [`JUDGE_SEAT`] said about this stop.
-///
-/// It replaced the agent's own `DECISION:` line as Rule B's exemption (v4.0.0),
-/// and the reason is the defect measured on 2026-09-03. That line keyed the
-/// exemption on text the AGENT writes. The gate's own doc had already named
-/// the risk — "the agent's discretion wearing a detector's clothes" — and
-/// answered it by demanding a deliberate marker instead of a guess. But a
-/// declaration is still the agent's text, and an agent whose training rewards
-/// ending a turn produces the mandated format on the first attempt, with no
-/// adaptation and nothing to detect. Two stops that night, both formatted
-/// correctly, neither carrying a decision: a release the plan schedules for a
-/// later stage, and a refused review whose findings the agent had already fixed
-/// and simply not re-run.
-///
-/// So the exemption moved onto text the agent does NOT author: a verdict a
-/// fresh-context seat wrote, read out of the harness's own tool-result record.
-/// v4.1.3 then deleted the last phrase list the gate still computed (an ask
-/// detector over the agent's closing message, unread by any rule since v4.0.0)
-/// — every phrase in it was an appeal to a HUMAN reader, meaningless with a
-/// machine in the driver's seat, and a list keyed on the agent's own wording
-/// fails open by construction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JudgeVerdict {
-    /// The plan reserves this for the human. The stop stands.
-    Reserved,
-    /// The agent can resolve it — carrying the seat's own next action, so the
-    /// block that follows tells it what to do rather than merely to continue.
-    Resolvable(String),
-}
 
 /// How many times a turn may be bounced for a missing review before the gate
 /// gives up and lets it through. Bounded on purpose: the valve this replaces
@@ -362,7 +334,7 @@ pub struct ToolUse {
     /// THE POINT OF KEEPING IT IS THAT IT IS A FACT ON THE MACHINE, not a
     /// sentence about one. Everything else in this struct is read out of the
     /// transcript, which is correct for every other question the gate asks —
-    /// did the agent work, did the user speak, has the judge answered — and
+    /// did the agent work, did the user speak, was a reviewer consulted — and
     /// WRONG for this one. "Is a job still running" is answered by the system,
     /// in microseconds, exactly; inferring it from prose is how the 2026-10-04
     /// sleep happened. The path is never constructed from a template: the
@@ -382,15 +354,12 @@ impl ToolUse {
     /// background call whose completion the harness has already recorded is in
     /// exactly the same state, and until v4.1.3 this read it as armed.
     ///
-    /// The communicator and the judge are NOT excepted here any more. They
-    /// were, on the reasoning that consulting the judge must not satisfy the
-    /// rule that demands the judge. With completion in view the exception is
-    /// redundant: a foreground consultation is not backgrounded and arms
-    /// nothing, and a background one is genuinely pending — its answer WILL
-    /// wake the session, at which point this gate runs again with the answer
-    /// in hand (the reader carries a judge's verdict across that wake-up). What
-    /// the two are still not is WORK — see the `worked_since_push` handling in
-    /// `read_turn`, which keeps them off the emptiness ceiling.
+    /// The communicator is NOT excepted here any more. With completion in view
+    /// the exception is redundant: a foreground consultation is not
+    /// backgrounded and arms nothing, and a background one is genuinely
+    /// pending — its answer WILL wake the session, at which point this gate
+    /// runs again. What it is still not is WORK — see the `worked_since_push`
+    /// handling in `read_turn`, which keeps it off the emptiness ceiling.
     pub fn arms_work(&self) -> bool {
         self.backgrounded && !self.completed && !matches!(self.on_machine(), MachineState::Finished)
     }
@@ -427,18 +396,6 @@ impl ToolUse {
             // Absent, unreadable, a directory — nothing is established.
             Err(_) => MachineState::Unknown,
         }
-    }
-
-    /// A run of the `autocontinue` judge — the seat that decides whether a stop
-    /// under a live grant is the human's to make.
-    ///
-    /// Like the communicator it is NOT work: it judges the turn that is trying
-    /// to end. Counted as work it would reset the empty-turn ceiling that is
-    /// this rule's only release valve, so a session that spun on the judge
-    /// could never be let go.
-    pub fn is_autocontinue_judge(&self) -> bool {
-        (self.name == "Agent" || self.name == "SendMessage")
-            && self.subagent.as_deref() == Some(JUDGE_SEAT)
     }
 
     pub fn is_communicator(&self) -> bool {
@@ -672,73 +629,6 @@ pub struct Turn {
     /// a compaction stores every one of them; the stop and the cadence capture need only
     /// [`Turn::capture`].
     pub closed: Vec<WindowCapture>,
-    /// Whether the judge has given an instruction that no work has followed.
-    ///
-    /// THE IDLE VALVE'S EXEMPTION MUST OUTLIVE THE PUSH (the architect's F2 on
-    /// this release, 2026-09-05). The verdict itself belongs to one attempt and
-    /// is cleared at the gate's own bounce — but the valve that releases a
-    /// wedged session after two empty attempts must not release an agent that
-    /// was TOLD what to do and is doing nothing. v4.1.0 held that case until
-    /// work; the first cut of v4.1.3 silently narrowed it to the attempt: told,
-    /// pushed, idle, pushed, idle → released → asleep, the very shape this
-    /// release exists to end. So this bit is set when a RESOLVABLE verdict is
-    /// read, cleared by the next real tool call, and NOT cleared by the bounce.
-    /// It disables the valve and nothing else: it never re-serves the
-    /// instruction's text (the judge is consulted afresh and repeats it
-    /// itself) and never decides a stop — the gate remembers one bit, not what
-    /// the work was, which is the whole of what "the acted-on path is gone"
-    /// leaves standing.
-    pub instruction_open: bool,
-    /// The `tool_use` ids of the [`JUDGE_SEAT`] spawns in this ATTEMPT.
-    ///
-    /// THE VERDICT IS BOUND TO THE CALL THAT ASKED FOR IT (v4.0.2). Until this
-    /// existed the reader took the first verdict line out of ANY tool result
-    /// that followed a judge spawn, and the line-start discipline was the only
-    /// thing standing between that and a quotation — which it does not survive,
-    /// because the reader trims indentation before matching and the files that
-    /// carry the line indented are exactly the ones an agent has reason to
-    /// open: the judge's own stance, and the release notes describing it.
-    ///
-    /// Measured against the shipped v4.0.1 binary: spawn the judge, let it
-    /// answer nothing, then read `~/.claude/agents/autocontinue.md`, and the
-    /// stop was ALLOWED.
-    ///
-    /// A client that omits `id` on a tool call yields an empty list here, and
-    /// then no verdict is ever read and the turn is held until the empty-turn
-    /// ceiling releases it. That is the safe direction: holding a turn costs
-    /// two pushes, accepting a quoted line costs the whole rule.
-    pub judge_call_ids: Vec<String>,
-    /// The verdict, read from the HARNESS's tool-result record rather than from
-    /// the agent's own prose — and scoped to ONE ATTEMPT.
-    ///
-    /// AN ATTEMPT IS WHAT LIES BETWEEN TWO PUSHES. The gate's own block comes
-    /// back as a `Stop hook feedback` line, and everything the judge said
-    /// before that line belonged to the attempt the line ended. So the reader
-    /// clears the verdict and the call ids at every bounce, and the FIRST
-    /// verdict after it governs the next stop: a second spawn in the same
-    /// attempt is a re-roll and is ignored.
-    ///
-    /// This replaces the verdict LIFETIME of v4.1.0 — `verdict_spent`, a flag
-    /// that work set and that made a stale instruction demand a fresh
-    /// consultation ("THE JUDGE'S LAST VERDICT HAS BEEN ACTED ON"). Harald,
-    /// 2026-09-05: that path stops being a gate — it is subsumed by the one
-    /// rule. Every stop under a live grant with nothing pending consults the
-    /// judge; the judge reads the transcript itself and sees what happened since
-    /// its last word, so the gate has no reason to remember it. What the
-    /// v4.1.0 flag protected against is still covered: told "fix X", fixed X,
-    /// stopped → the block that carried the instruction was a push, so this is
-    /// a new attempt and the judge is asked afresh; told "fix X", did nothing,
-    /// asked the judge again inside the same attempt → ignored, the instruction
-    /// stands; a stale RESERVED cannot end a later attempt because it does not
-    /// survive the push that would have to precede it.
-    ///
-    /// That distinction is the whole mechanism. `verdict_lines` already reads
-    /// relayed audit verdicts out of assistant text, and for those it is right:
-    /// the agent is reporting someone else's finding and has no motive to
-    /// misreport it. Here it has exactly that motive — the verdict decides
-    /// whether its turn may end — so the line is taken from the tool result the
-    /// harness wrote, which the agent did not author.
-    pub judge_verdict: Option<JudgeVerdict>,
     /// Whether the human INTERRUPTED this window (Esc, or a stop mid-tool).
     ///
     /// His Esc must stop the work, full stop. A gate that answers an interrupt
@@ -899,8 +789,7 @@ impl Turn {
     ///
     /// NOTHING IN `judge` READS THIS ANY MORE (v4.0.1). It survives as a probe
     /// over the parser — the window-reset tests use it to ask whether a subagent
-    /// launch was seen at all, which is live behaviour that
-    /// [`ToolUse::is_autocontinue_judge`] now depends on.
+    /// launch was seen at all.
     ///
     /// The predicate it used to feed, `owes_a_review`, is deleted rather than
     /// left unused: an unread predicate beside a retired rule is how the valve
@@ -920,40 +809,6 @@ impl Turn {
     /// The launches still pending, wherever they were started.
     pub fn pending(&self) -> impl Iterator<Item = &ToolUse> {
         self.launches.iter().chain(self.carried.iter()).filter(|l| l.arms_work())
-    }
-
-    /// Was the [`JUDGE_SEAT`] spawned in this window — with an id the harness
-    /// minted, so that its answer can be bound to the call?
-    ///
-    /// Derived, not stored. It was a separate boolean until v4.1.0, set by the
-    /// spawn whether or not an id was present, so a client omitting ids left
-    /// the two facts disagreeing: "ran" true, ids empty, no verdict ever
-    /// readable, and the turn held on "RAN AND RETURNED NO VERDICT" with no
-    /// way out. One source, and a spawn without an id is honestly not a run.
-    pub fn judge_ran(&self) -> bool {
-        !self.judge_call_ids.is_empty()
-    }
-
-    /// The verdict that governs this stop — the judge's first word in this
-    /// attempt, or None if it has not been consulted since the last push.
-    pub fn live_verdict(&self) -> Option<&JudgeVerdict> {
-        self.judge_verdict.as_ref()
-    }
-
-    /// Is the agent holding an instruction it has not acted on?
-    ///
-    /// This is the one state in which idling must NOT release the turn. The
-    /// idle valve exists to free a session that is wedged with nothing to do;
-    /// an agent that has been told what to do and is doing nothing is not
-    /// wedged, it is refusing. Measured before this existed: spawn the judge
-    /// three times, do nothing else, and the valve let the turn end without a
-    /// verdict ever being read.
-    ///
-    /// Two sources, because they have different lifetimes: a RESOLVABLE verdict
-    /// in this attempt, or the open-instruction bit that survives the push —
-    /// see `Turn::instruction_open`.
-    pub fn holds_an_unspent_fix(&self) -> bool {
-        self.instruction_open || matches!(self.live_verdict(), Some(JudgeVerdict::Resolvable(_)))
     }
 }
 
@@ -1443,119 +1298,25 @@ of in front of it?",
         if facts.repeats_the_last_rule_b_block() {
             return StopVerdict::Allow;
         }
-        // THE REVIEW CEILING IS GONE FROM HERE (v4.1.0), and so is the early
-        // `Reserved` return that used to sit above it.
-        //
-        // The ceiling blocked with a message and no exit — both fresh reviews
-        // of v4.0.2 named it as the reason a stuck review was unbounded — and
-        // its job is now the judge's: the seat counts the refusals itself when
-        // it reads the transcript, and past his cap it takes the architect's
-        // position on the dispute (fixable → name the fix; not → reserved).
-        // Harald's three situations, 2026-09-03; the third is exactly this.
-        //
-        // The early return was a second reader of the same fact as the match
-        // below — the v4.0.1 defect's shape, in the file that defect was about.
-        // One reader now.
-        //
-        // THE JUDGE DECIDES, NOT THE AGENT'S OWN WORDING (Harald, 2026-09-03).
-        //
-        // This read `declares_a_decision`: a line beginning `DECISION:`, which
-        // replaced a 42-phrase substring list after that list slept a session
-        // for 21 minutes. The declaration was better than the guess and it was
-        // still the agent's own text, so it failed the same way one level up —
-        // an agent trained to end turns well writes the mandated format on the
-        // first attempt. Measured that night: a release ask at a stage the plan
-        // schedules the release five stages later, and a "checkpoint refused"
-        // whose findings the agent had already fixed and simply not re-run.
-        // Both correctly formatted, both allowed, neither a decision. His
-        // words: *"YOU WANT TO STOP ALL THE TIME AND ARE TRAINED ON THE QUICK
-        // RESULT."*
-        //
-        // A rule the agent can satisfy by phrasing is not a rule, so the
-        // exemption moves onto a fact it does not author: a fresh-context seat
-        // reads the transcript ITSELF — the plan's reserved-decision list, the
-        // gate results, the checkpoint reached — and answers one question. The
-        // verdict is taken from the harness's tool-result record, so the agent
-        // cannot supply it by writing the line in its own prose.
-        //
-        // Note what is NOT claimed. The transcript is writable by the uid the
-        // agent runs as, so a forged result line would pass. That is a
-        // different act from phrasing a stop to fit a rule — it is not the
-        // failure that has ever occurred here — and the honest bound is the one
-        // this module's own header already draws for Rule A.
-        // ONE RULE, ONE CELL (Harald, 2026-09-05). Grant ON and nothing
-        // pending → the judge is consulted, every time, and its word for THIS
-        // attempt decides. There is no second path to it any more: v4.1.0's
-        // "THE JUDGE'S LAST VERDICT HAS BEEN ACTED ON" arm — the gate
-        // remembering that work had happened since a verdict — is gone, because
-        // the block that carried the verdict's instruction was itself a push,
-        // the push ended the attempt, and the next stop consults the judge
-        // afresh by construction. The judge reads the transcript; the gate has
-        // no reason to remember what the judge can see — with ONE exception
-        // that decides no stop: `Turn::instruction_open`, which keeps the idle
-        // valve shut while an instruction is unresolved.
+        // Rule B is the hire arm only: the judge that used to be demanded here is retired and nothing replaces it, so a
+        // granted stop with nothing armed and no hire running is allowed.
         let read_from = if facts.engine.autonomy_source.is_empty() {
             String::new()
         } else {
             format!(" (read from {})", facts.engine.autonomy_source)
         };
-        match facts.turn.live_verdict() {
-            Some(JudgeVerdict::Reserved) => return StopVerdict::Allow,
-            Some(JudgeVerdict::Resolvable(next)) => {
-                // Told what to do, in this attempt, and stopping anyway. The
-                // instruction is re-served unchanged — re-asking the judge
-                // inside the attempt is ignored (first verdict wins), and the
-                // idle valve stands down while this is unresolved.
-                return StopVerdict::Block {
-                    reason: format!(
-                        "THE JUDGE SAYS THIS IS YOURS TO RESOLVE, not his. It read the \
-plan and the transcript with no session context and found nothing reserved here. Its next \
-action: {next}\n\nDo that, then stop again: the next stop consults the judge afresh and it \
-will see what you did. Re-asking it now changes nothing — the first verdict of an attempt is \
-the one read — and neither does idling. If you believe it is wrong, do the part you can and \
-say what you cannot; the judge will see both."
-                    ),
-                }
-            }
-            None if facts.turn.judge_ran() => {
-                return StopVerdict::Block {
-                    reason: format!(
-                        "THE {JUDGE_SEAT} SEAT RAN AND RETURNED NO VERDICT. Its answer \
-must end with a line of its own reading `VERDICT: RESERVED` or `VERDICT: RESOLVABLE — \
-<next action>`; nothing else in it is read. Run it again and pass the verdict through, or \
-say what stopped it from answering."
-                    ),
-                }
-            }
-            None if facts.engine.hires_running > 0 && !facts.engine.hire_reports_arrive_as_turns() => {
-                // A plain client is its own principal: the report of its running hire will not arrive as a turn, so a stop here is a sleep.
-                return StopVerdict::Block {
-                    reason: format!(
-                        "RULE B: autonomy is granted{read_from} and {n} hire(s) of the engine are running, but in this client a hire's \
+        if facts.engine.hires_running > 0 && !facts.engine.hire_reports_arrive_as_turns() {
+            // A plain client is its own principal: the report of its running hire will not arrive as a turn, so a stop here is a sleep.
+            return StopVerdict::Block {
+                reason: format!(
+                    "RULE B: autonomy is granted{read_from} and {n} hire(s) of the engine are running, but in this client a hire's \
 report does not arrive as a new turn, so ending here sleeps until he returns. Collect the report: call \
 `hire_wait` with the hireId the hire answered with (waitSeconds up to 50) and call it again while it says \
 `running`; end your turn only when it says `finished` and you have read the report, or `stalled` and you \
 have said so.",
-                        n = facts.engine.hires_running
-                    ),
-                }
-            }
-            None => {
-                return StopVerdict::Block {
-                    reason: format!(
-                        "RULE B: autonomy is granted{read_from} and this turn armed no background \
-work — nothing you launched is still pending and no hire of yours is running — so ending here sleeps until he returns. \
-Whether that is his call is not yours to decide — spawn the `{JUDGE_SEAT}` subagent and \
-give it ONE line, the transcript this session is writing:\n\n    TRANSCRIPT: <this \
-session's transcript path>\n\nRun it in the foreground so its answer lands in this turn (a \
-background run also works: its answer wakes you and is read then). It reads the plan and \
-the facts itself; do not summarise them for it, and do not argue your case. Its verdict \
-decides: RESERVED lets this stop through, RESOLVABLE names what you do next.\n\nIf this \
-session cannot start that subagent (it has no tool for it), say so plainly in your reply and stop: \
-a second stop on the same unchanged state is let through."
-                    ),
-                }
-            }
+                    n = facts.engine.hires_running
+                ),
+            };
         }
     }
 
@@ -1704,147 +1465,10 @@ fn verdict_lines(text: &str, verdict: &str) -> usize {
         .count()
 }
 
-/// Every string a tool-result line carries, joined so it can be read by LINE.
-///
-/// The neighbouring turn-around check serializes the whole value and looks for
-/// a marker with `contains`, and says why: a result's content is a string on
-/// one client and an array of blocks on another. That works for a marker. It
-/// does NOT work here, because a verdict is only a verdict when it STARTS a
-/// line — the discipline `verdict_lines` exists to enforce — and in a
-/// serialized value every newline is the two characters `\` and `n`, so there
-/// are no lines left to start.
-///
-/// So this walks the value and collects the strings, whatever shape they came
-/// in, and hands back something with real newlines in it.
-fn tool_result_text(v: &serde_json::Value) -> String {
-    fn walk(v: &serde_json::Value, out: &mut String) {
-        match v {
-            serde_json::Value::String(s) => {
-                out.push_str(s);
-                out.push('\n');
-            }
-            serde_json::Value::Array(items) => items.iter().for_each(|i| walk(i, out)),
-            serde_json::Value::Object(map) => map.values().for_each(|i| walk(i, out)),
-            _ => {}
-        }
-    }
-    let mut out = String::new();
-    walk(v, &mut out);
-    out
-}
-
-/// Is this tool-result line the answer to one of `ids`?
-///
-/// The whole defence of the verdict rests here. `judge_ran` was the previous
-/// test and it is not one: it says a judge was spawned SOMEWHERE in the window,
-/// so every later tool result inherited the judge's authority — including a
-/// file read. Binding to the call's own id makes the answer unforgeable by
-/// quotation, because the id is minted by the harness per call.
-fn answers_one_of(v: &serde_json::Value, ids: &[String]) -> bool {
-    if ids.is_empty() {
-        return false;
-    }
-    v.get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_array())
-        .is_some_and(|blocks| {
-            blocks.iter().any(|b| {
-                b.get("tool_use_id")
-                    .and_then(|i| i.as_str())
-                    .is_some_and(|id| ids.iter().any(|k| k == id))
-            })
-        })
-}
-
-/// The report an agent handed back as a message, as (its agent id, the text), in either of the two shapes the client
-/// writes: the `queue-operation` holding the message, and the `user` line whose `origin` says `handback`.
-fn handed_back(v: &serde_json::Value) -> Option<(String, String)> {
-    match v.get("type")?.as_str()? {
-        "user" => {
-            let origin = v.get("origin")?;
-            if origin.get("handback")?.as_bool() != Some(true) {
-                return None;
-            }
-            Some((origin.get("senderTaskId")?.as_str()?.to_string(), origin.get("handbackReportText")?.as_str()?.to_string()))
-        }
-        "queue-operation" => {
-            let text = v.get("content")?.as_str()?;
-            let sender = text.strip_prefix("<agent-message from=\"")?.split('"').next()?;
-            Some((sender.to_string(), text.to_string()))
-        }
-        _ => None,
-    }
-}
-
-/// The judge's verdict out of its hand-back. Bound to the agent id the judge's own launch was answered with: another
-/// agent's message that quotes the verdict line is not the judge's word.
-fn take_handed_back_verdict(turn: &mut Turn, v: &serde_json::Value) {
-    let Some((sender, report)) = handed_back(v) else { return };
-    let judge = turn
-        .launches
-        .iter()
-        .chain(turn.carried.iter())
-        .find(|l| l.is_autocontinue_judge() && l.task.as_deref() == Some(sender.as_str()))
-        .and_then(|l| l.id.clone());
-    let (Some(id), Some(verdict)) = (judge, verdict_in(&report)) else { return };
-    // It has reported: nothing is pending on it any more.
-    mark_completed(turn, Some(&Completion { tool_use_id: Some(id.clone()), task_id: None }));
-    if !turn.judge_call_ids.contains(&id) {
-        turn.judge_call_ids = vec![id];
-        turn.judge_verdict = None;
-    }
-    if turn.judge_verdict.is_none() {
-        turn.instruction_open = matches!(verdict, JudgeVerdict::Resolvable(_));
-        turn.judge_verdict = Some(verdict);
-    }
-}
-
-/// The judge's verdict line, or None when it said nothing decidable.
-///
-/// THE LAST MATCHING LINE WINS. The seat is told to put its verdict last, and
-/// this is why: it reasons in prose first, and prose about a plan that has
-/// already produced verdicts quotes them — "the audit's VERDICT: REFUSE was
-/// on…", "one could argue VERDICT: RESOLVABLE — but…". The first build took the
-/// first match, so a judge that cited a verdict before giving its own was read
-/// as having given the cited one. Both fresh reviews of v4.0.2 named it.
-///
-/// The word is matched as a whole — `RESERVED` followed by end-of-line or
-/// whitespace — so `VERDICT: RESERVED is not warranted` and
-/// `VERDICT: RESERVEDLY` are not reservations.
-fn verdict_in(text: &str) -> Option<JudgeVerdict> {
-    let mut found = None;
-    for line in text.lines() {
-        let l = line.trim_start().trim_start_matches(['#', '*', '>', '-', ' ']);
-        // A background judge's answer arrives inside a task notification, and
-        // the harness appends the closing tag to the answer's LAST line rather
-        // than giving it a line of its own — measured in this session's own
-        // transcript: `VERDICT: keep</result>`. Without this the whole-word
-        // check below would read a reservation as "RESERVED followed by
-        // something" and discard it.
-        let l = l.trim_end().strip_suffix("</result>").unwrap_or(l).trim_end();
-        if let Some(rest) = l.strip_prefix("VERDICT: RESERVED") {
-            if rest.trim().is_empty() {
-                found = Some(JudgeVerdict::Reserved);
-            }
-            continue;
-        }
-        if let Some(rest) = l.strip_prefix("VERDICT: RESOLVABLE") {
-            let boundary_ok = rest.chars().next().is_none_or(|c| !c.is_alphanumeric());
-            if boundary_ok {
-                let next = rest.trim_start_matches(['—', '-', ':', ' ']).trim();
-                found = Some(JudgeVerdict::Resolvable(next.to_string()));
-            }
-        }
-    }
-    found
-}
-
-/// Is this block reason one of Rule B's three: the plain ask, the re-served instruction, the judge that answered nothing?
-/// The pipeline remembers the state a block of these was made on, so the same block is not served twice on it.
+/// Is this block reason Rule B's? The pipeline remembers the state a block of it was made on, so the same block is not
+/// served twice on it.
 pub fn is_rule_b_block(reason: &str) -> bool {
     reason.starts_with("RULE B")
-        || reason.starts_with("THE JUDGE SAYS THIS IS YOURS TO RESOLVE")
-        || reason.starts_with(&format!("THE {JUDGE_SEAT} SEAT RAN AND RETURNED NO VERDICT"))
 }
 
 /// Is Rule B live for this turn — granted, nothing armed, not interrupted, and
@@ -1862,12 +1486,8 @@ fn rule_b_engaged(facts: &StopFacts) -> bool {
         // A hire of the engine that is running will report back as a new turn of this session: the session is waiting,
         // and a wait is not the sleep Rule B exists to prevent (z20).
         && (facts.engine.hires_running == 0 || !facts.engine.hire_reports_arrive_as_turns())
-        // The idle valve — UNLESS the agent is sitting on an instruction it
-        // has not acted on. See `Turn::holds_an_unspent_fix`: an agent that
-        // has been told what to do and does nothing is not wedged, and the
-        // valve that frees a wedged session must not free that one. His
-        // interrupt above still wins over everything.
-        && (facts.empty_turns < MAX_EMPTY_TURNS || facts.turn.holds_an_unspent_fix())
+        // The idle valve: His interrupt above still wins over everything.
+        && facts.empty_turns < MAX_EMPTY_TURNS
 }
 
 pub fn read_turn(transcript_text: &str) -> Result<Turn, SilenceReason> {
@@ -1923,18 +1543,6 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                 // the work done BEFORE it, never advance, and turn the wedge it
                 // guards into an endless push loop.
                 turn.worked_since_push = false;
-                // AND THE JUDGE'S WORD (v4.1.3): a verdict belongs to the attempt
-                // it was given in, and this line is what ends an attempt. The
-                // next stop consults the judge afresh — it reads the transcript
-                // itself and sees whatever was done on the last instruction —
-                // so nothing here has to remember whether that instruction was
-                // acted on. This is the whole of "the acted-on path is subsumed
-                // by the one rule".
-                turn.judge_call_ids.clear();
-                turn.judge_verdict = None;
-                // `instruction_open` deliberately SURVIVES this line — see its
-                // doc: the verdict is the attempt's, the open instruction is
-                // the agent's until it works.
                 // AND THE ANSWERED FLAG, measured the very morning v3.17.4
                 // shipped without this line: the flag set by one substantial
                 // answer stayed up for the REST of the window, so under a
@@ -1994,24 +1602,6 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                 // no flag on the call, so the flag alone misses most of them —
                 // and they carry the task id a later `task_status` record names.
                 note_launch_results(&mut turn, &v);
-                // THE JUDGE'S ANSWER, and it is read HERE rather than from the
-                // agent's own text on purpose — see `Turn::judge_verdict`.
-                //
-                // Bound to the spawn's own id: without that any tool result
-                // quoting the verdict line would count — reading this very
-                // file, for instance, which contains both spellings.
-                //
-                // THE FIRST VERDICT OF THE ATTEMPT GOVERNS. A second spawn inside
-                // the same attempt is a re-roll — the agent asked again without
-                // a push in between, i.e. without having been sent to work — and
-                // it is ignored. The attempt ends at the gate's own bounce,
-                // where both fields are cleared.
-                if answers_one_of(&v, &turn.judge_call_ids) && turn.judge_verdict.is_none() {
-                    if let Some(verdict) = verdict_in(&tool_result_text(&v)) {
-                        turn.instruction_open = matches!(verdict, JudgeVerdict::Resolvable(_));
-                        turn.judge_verdict = Some(verdict);
-                    }
-                }
             }
             Some("user") if !is_tool_result(&v) && is_harness_line(&v) => {
                 // A NOTIFICATION IS ALSO A COMPLETION RECORD (v4.1.3): the
@@ -2021,28 +1611,7 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                 let text = user_text(&v);
                 let done = completion_in(&text);
                 mark_completed(&mut turn, done.as_ref());
-                // ...AND IT MAY BE THE JUDGE'S ANSWER. A judge spawned in the
-                // background reports through this line rather than through a
-                // tool result, and its verdict must survive the window it opens
-                // — otherwise the stop that follows would be sent to consult a
-                // judge that has just spoken.
-                // A verdict the judge already handed back (see `take_handed_back_verdict`) is kept: this notice then holds
-                // no report. A RESOLVABLE one is kept only while its instruction is still open.
-                let reported = done
-                    .as_ref()
-                    .and_then(|d| d.tool_use_id.clone())
-                    .filter(|id| turn.judge_call_ids.contains(id));
-                let judge_answer = reported.and_then(|id| {
-                    turn.judge_verdict
-                        .clone()
-                        .filter(|held| matches!(held, JudgeVerdict::Reserved) || turn.instruction_open)
-                        .or_else(|| verdict_in(&text))
-                        .map(|verdict| (id, verdict))
-                });
                 let carry = pending_carry(&turn);
-                // An open instruction survives a wake-up too: a job finishing
-                // does not discharge what the judge asked for.
-                let open = turn.instruction_open;
                 let closed = history_through(&mut turn, keep);
                 turn = Turn::default();
                 turn.closed = closed;
@@ -2050,12 +1619,6 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                 turn.capture = WindowCapture::opened_by(&v, String::new());
                 turn.sidechain = is_sidechain(&v);
                 turn.carried = carry;
-                turn.instruction_open = open;
-                if let Some((id, verdict)) = judge_answer {
-                    turn.instruction_open = matches!(verdict, JudgeVerdict::Resolvable(_));
-                    turn.judge_call_ids = vec![id];
-                    turn.judge_verdict = Some(verdict);
-                }
             }
             Some("user") if !is_tool_result(&v) && is_interruption(&v) => {
                 // An interrupt is the human, so it opens a new window like any
@@ -2324,27 +1887,8 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
                             // 2026-08-31: a finished session needed one
                             // communicator pass and three further pushes to be
                             // let go, where two should have ended it.
-                            // AND NOT THE JUDGE, for the same reason and one
-                            // sharper: the empty-turn ceiling is Rule B's only
-                            // release valve, and Rule B is the rule that
-                            // DEMANDS the judge. Counted as work, consulting it
-                            // would reset the ceiling that exists to let a
-                            // wedged session go, so a session stuck in the
-                            // judge loop could never be released — the rule
-                            // arguing itself into a corner it built.
-                            if the_agents && !launch.is_communicator() && !launch.is_autocontinue_judge() {
+                            if the_agents && !launch.is_communicator() {
                                 turn.worked_since_push = true;
-                                // WORK CLOSES THE INSTRUCTION — the one bit the
-                                // gate keeps past a push; see `Turn::instruction_open`.
-                                turn.instruction_open = false;
-                            }
-                            if launch.is_autocontinue_judge() {
-                                // The id is what binds the answer to the ask. A
-                                // spawn without one is not a run — `judge_ran`
-                                // derives from this list on purpose.
-                                if let Some(id) = b.get("id").and_then(|i| i.as_str()) {
-                                    turn.judge_call_ids.push(id.to_string());
-                                }
                             }
                             turn.launches.push(launch);
                         }
@@ -2354,8 +1898,6 @@ pub fn read_turn_keeping(transcript_text: &str, keep: usize) -> Result<Turn, Sil
             }
             _ => {}
         }
-        // After the arms: the message that carries a hand-back must not reset a window and lose what it brought.
-        take_handed_back_verdict(&mut turn, &v);
     }
     // (Seats are read from the human's own message where the window opens —
     // see `seats_in`. A `Skill` launch counts too: an agent may invoke a seat
@@ -3214,134 +2756,6 @@ mod tests {
     fn bg(name: &str) -> ToolUse {
         ToolUse { backgrounded: true, ..tool(name) }
     }
-    /// The whole verdict path, read out of a transcript rather than assembled
-    /// from struct fields — this is where the two halves meet, and either one
-    /// alone would pass while the pair was broken.
-    #[test]
-    fn the_verdict_is_read_from_the_harnesss_record_and_not_from_our_own_prose() {
-        // The spawn CARRIES ITS ID, because since v4.0.2 the id is what binds a
-        // result to this call — see `Turn::judge_call_ids`.
-        let spawn = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\
-\"id\":\"toolu_J\",\"name\":\"Agent\",\"input\":{\"subagent_type\":\"autocontinue\"}}]}}\n";
-
-        // PROOF OF LIFE first: without it the negative cases below would pass
-        // over a parser that reads nothing at all.
-        let t = read_turn(&format!(
-            "{spawn}{}",
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\
-\"tool_result\",\"tool_use_id\":\"toolu_J\",\"content\":\"read the plan.\\nVERDICT: RESOLVABLE \
-— re-run the two reviews\"}]}}\n"
-        ))
-        .unwrap();
-        assert!(t.judge_ran(), "the spawn must register");
-        assert_eq!(
-            Some(JudgeVerdict::Resolvable("re-run the two reviews".into())),
-            t.judge_verdict,
-            "the next action travels with the verdict, or the block cannot name it"
-        );
-
-        // THE POINT OF THE WHOLE DESIGN. The same line in the AGENT's own text
-        // buys nothing: that is the text it authors, and authoring the exemption
-        // is exactly what `declares_a_decision` allowed.
-        let ours = read_turn(&format!(
-            "{spawn}{}",
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\
-\"VERDICT: RESERVED\"}]}}\n"
-        ))
-        .unwrap();
-        assert_eq!(
-            None, ours.judge_verdict,
-            "writing the verdict ourselves must not satisfy the gate — that is the defect"
-        );
-
-        // And a result with no judge behind it is not a verdict either, so a
-        // tool result that merely QUOTES the line (reading this very file, say)
-        // cannot stand a stop down.
-        let unasked = read_turn(
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\
-\"tool_result\",\"tool_use_id\":\"x\",\"content\":\"VERDICT: RESERVED\"}]}}\n",
-        )
-        .unwrap();
-        assert_eq!(None, unasked.judge_verdict, "no judge ran, so there is no verdict");
-
-        // THE v4.0.2 DEFECT: a judge DID run, answered nothing, and a LATER
-        // tool result quotes the line. Measured against the shipped v4.0.1
-        // binary by reading `~/.claude/agents/autocontinue.md` — whose own
-        // stance carries `VERDICT: RESERVED` indented by four spaces — and the
-        // stop was ALLOWED.
-        //
-        // Indentation is why the line-start discipline did not save it: the
-        // reader trims leading whitespace before matching, and every file that
-        // documents this mechanism indents its example. So the binding is to
-        // the CALL, not to the text.
-        let quoted = read_turn(&format!(
-            "{}{}{}",
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\
-\"id\":\"toolu_JUDGE\",\"name\":\"Agent\",\"input\":{\"subagent_type\":\"autocontinue\"}}]}}\n",
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\
-\"tool_result\",\"tool_use_id\":\"toolu_JUDGE\",\"content\":\"I could not read it.\"}]}}\n",
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\
-\"tool_result\",\"tool_use_id\":\"toolu_READ\",\"content\":\"the stance reads:\\n    VERDICT: RESERVED\"}]}}\n",
-        ))
-        .unwrap();
-        assert!(quoted.judge_ran(), "the judge did run");
-        assert_eq!(
-            None, quoted.judge_verdict,
-            "a file read cannot answer for the judge — the verdict binds to the CALL id"
-        );
-
-        // ...and the same shape with the id MATCHING is accepted, or the
-        // assertion above would pass on a reader that accepts nothing at all.
-        let answered = read_turn(&format!(
-            "{}{}",
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\
-\"id\":\"toolu_JUDGE\",\"name\":\"Agent\",\"input\":{\"subagent_type\":\"autocontinue\"}}]}}\n",
-            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\
-\"tool_result\",\"tool_use_id\":\"toolu_JUDGE\",\"content\":\"    VERDICT: RESERVED\"}]}}\n",
-        ))
-        .unwrap();
-        assert_eq!(
-            Some(JudgeVerdict::Reserved),
-            answered.judge_verdict,
-            "the judge's OWN result is still read, indentation and all"
-        );
-
-        // THE LAST LINE WINS (v4.1.0). It was first-match, and both reviews
-        // named the failure: a judge that cites an earlier verdict in its
-        // reasoning was read as having given the cited one. The seat is told
-        // to put its verdict last; this is the reader honouring that.
-        assert_eq!(
-            Some(JudgeVerdict::Resolvable("go on".into())),
-            verdict_in("the audit's VERDICT: RESERVED was premature.\nVERDICT: RESOLVABLE — go on"),
-        );
-        // And a whole word: a reservation that is being argued AGAINST is not one.
-        assert_eq!(None, verdict_in("VERDICT: RESERVED is not warranted here"));
-        assert_eq!(None, verdict_in("VERDICT: RESERVEDLY"));
-        // Bulleted and quoted forms parse; a judge that lists its conclusion
-        // must not be read as having said nothing.
-        assert_eq!(Some(JudgeVerdict::Reserved), verdict_in("- VERDICT: RESERVED"));
-        assert_eq!(Some(JudgeVerdict::Reserved), verdict_in("> VERDICT: RESERVED"));
-    }
-
-    /// The judge is not work and does not arm — the two carve-outs that keep
-    /// Rule B from arguing itself into a corner, since consulting the judge
-    /// would otherwise both satisfy the rule and reset its release valve.
-    #[test]
-    fn the_judge_neither_arms_work_nor_counts_as_it() {
-        let j = ToolUse { subagent: Some(JUDGE_SEAT.into()), ..tool("Agent") };
-        assert!(j.is_autocontinue_judge());
-        assert!(!j.arms_work(), "a foreground consultation has already answered; nothing is pending");
-        let t = read_turn(
-            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\
-\"name\":\"Agent\",\"input\":{\"subagent_type\":\"autocontinue\"}}]}}\n",
-        )
-        .unwrap();
-        assert!(
-            !t.worked_since_push,
-            "counted as work it would reset the empty-turn ceiling, and a session \
-stuck in the judge loop could never be released"
-        );
-    }
 
     /// THE v4.0.1 DEFECT, as the discriminator that would have caught it.
     ///
@@ -3404,6 +2818,10 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
         );
     }
 
+    /// One engine hire running in a client where its report does not arrive as a turn: the one state Rule B still blocks on.
+    fn a_guest_hire() -> EngineWatch {
+        EngineWatch { hires_running: 1, autonomy_source: "this hook's grant file".into(), ..EngineWatch::default() }
+    }
     fn communicator() -> ToolUse {
         ToolUse { subagent: Some("communicator".into()), ..tool("Agent") }
     }
@@ -3416,7 +2834,7 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
             // Mirrors reality rather than defaulting: a turn carrying tool calls
             // HAS worked. A helper that always said `false` would let a test pass
             // against a fixture that could not occur.
-            turn: Turn { final_text: "done".into(), worked_since_push: !launches.is_empty(), launches, carried: vec![], instruction_open: false, refusals_emitted: 0, judge_verdict: None, judge_call_ids: vec![], human_window: false, sidechain: false, signoff_emitted: false, interrupted: false, narration: String::new(), degraded_consumed: 0, seats_invoked: vec![], gate_ran: true, changed_code: false, wrote_markdown: false, changed_java_files: vec![], java_edits: vec![], answered_substantially: false, capture: WindowCapture::default(), closed: vec![] },
+            turn: Turn { final_text: "done".into(), worked_since_push: !launches.is_empty(), launches, carried: vec![], refusals_emitted: 0, human_window: false, sidechain: false, signoff_emitted: false, interrupted: false, narration: String::new(), degraded_consumed: 0, seats_invoked: vec![], gate_ran: true, changed_code: false, wrote_markdown: false, changed_java_files: vec![], java_edits: vec![], answered_substantially: false, capture: WindowCapture::default(), closed: vec![] },
             autonomy,
             substrate: None,
             reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: EngineWatch::default(),
@@ -3771,7 +3189,10 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
     /// nothing.
     #[test]
     fn the_ceiling_releases_but_only_emptiness_reaches_it() {
+        // Rule B is the hire arm only (28hb-12): the push this ceiling bounds is the one beside a running hire whose
+        // report will not arrive as a turn, so the fixture runs one.
         let mut f = facts(Autonomy::Granted, vec![tool("Edit")]);
+        f.engine = a_guest_hire();
         assert!(!f.turn.armed_anything(), "precondition: nothing will wake this");
         assert!(f.turn.worked_since_push, "precondition: but it did work");
 
@@ -4064,17 +3485,21 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
     /// and the hook returned Allow. `user_asked` must not stand the push down.
     #[test]
     fn a_stale_keyboard_line_that_is_not_a_question_does_not_silence_rule_b() {
+        // Rule B is the hire arm only (28hb-12): a plain stop with nothing armed and no hire running is allowed, so the
+        // fixture runs a hire whose report will not arrive as a turn.
         let mut f = facts(Autonomy::Granted, vec![tool("Edit"), tool("Bash")]);
         f.turn.final_text =
             "Both findings are homed to Sprint 28e. Continuing to S9a.2, the patch-streak gate."
                 .into();
+        assert_eq!(StopVerdict::Allow, judge(&f), "CONTROL: with no hire running the stop is allowed");
+        f.engine = a_guest_hire();
         match judge(&f) {
             StopVerdict::Block { reason } => assert!(
                 reason.contains("RULE B"),
-                "the rule's two facts were true: {reason}"
+                "the rule's facts were true: {reason}"
             ),
             StopVerdict::Allow => panic!(
-                "user_asked silenced Rule B on a grant + no armed work — the 22:54 sleep"
+                "user_asked silenced Rule B on a grant + no armed work + a running hire — the 22:54 sleep"
             ),
         }
     }
@@ -4091,7 +3516,9 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
     /// positive did not cost a bounce, it disabled the push.
     #[test]
     fn a_retry_still_gets_pushed_when_nothing_is_armed() {
+        // Rule B is the hire arm only (28hb-12), so the retry runs beside a hire whose report will not arrive as a turn.
         let mut f = facts(Autonomy::Granted, vec![tool("Edit")]);
+        f.engine = a_guest_hire();
         f.already_bounced = true; // the retry after an UNJUDGED MESSAGE bounce
         assert!(!f.turn.armed_anything(), "precondition: an Edit arms no later wake-up");
         match judge(&f) {
@@ -4118,10 +3545,11 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
     /// since v4.0.0. This is what replaces them: under a grant with nothing
     /// pending, the message's wording changes NOTHING about the verdict, in
     /// either direction. A plain summary and a formally declared decision ask
-    /// are held identically, and only the judge's word tells them apart.
+    /// are held identically. (The fixtures run a hire: Rule B is the hire arm only, 28hb-12.)
     #[test]
     fn the_wording_of_the_stop_changes_nothing() {
-        let plain = facts(Autonomy::Granted, vec![]);
+        let mut plain = facts(Autonomy::Granted, vec![]);
+        plain.engine = a_guest_hire();
         for shaped in [
             "DECISION: close C7? I recommend yes. Your call.",
             "Blocked on your ruling about the cut line — say the word.",
@@ -4129,6 +3557,7 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
             "Two design decisions in the tool worth naming.",
         ] {
             let mut f = facts(Autonomy::Granted, vec![]);
+            f.engine = a_guest_hire();
             f.turn.final_text = shaped.into();
             assert_eq!(
                 judge(&plain),
@@ -4173,13 +3602,14 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
             turn,
             autonomy: Autonomy::Granted,
             substrate: None,
-            reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: EngineWatch::default(),
+            reseed_bounces: 0, jobs_missing: None, job_bounces: 0,
+            // Rule B is the hire arm only (28hb-12): the notice-opened turn is held beside a running hire.
+            engine: a_guest_hire(),
         };
         match judge(&f) {
             StopVerdict::Block { reason } => assert!(
                 reason.contains("RULE B"),
-                "v4.0.0: the ask is held by Rule B and released by the judge, not by a \
-reviewer — but it is still HELD, which is this test's whole subject: {reason}"
+                "the notice grants no exemption from the hire arm of Rule B: {reason}"
             ),
             StopVerdict::Allow => {
                 panic!("allowed — this is the 03:01:23 stop-allowed that slept the night")
@@ -4210,13 +3640,15 @@ reviewer — but it is still HELD, which is this test's whole subject: {reason}"
             turn,
             autonomy: Autonomy::Granted,
             substrate: None,
-            reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: EngineWatch::default(),
+            reseed_bounces: 0, jobs_missing: None, job_bounces: 0,
+            // Rule B is the hire arm only (28hb-12): the idle notice turn is pushed beside a running hire.
+            engine: a_guest_hire(),
         };
         match judge(&f) {
             StopVerdict::Block { reason } => {
                 assert!(reason.contains("RULE B"), "{reason}");
             }
-            StopVerdict::Allow => panic!("an idle turn under the grant must be pushed"),
+            StopVerdict::Allow => panic!("an idle turn under the grant with a running hire must be pushed"),
         }
     }
 
@@ -4252,9 +3684,11 @@ reviewer — but it is still HELD, which is this test's whole subject: {reason}"
     #[test]
     fn autonomy_without_a_communicator_pass_blocks() {
         // v4.0.0: it still blocks, and for a DIFFERENT rule. The reviewer is
-        // retired, so what holds this turn is Rule B — granted, nothing armed —
-        // and the way out is the judge, not a readback.
-        let f = facts(Autonomy::Granted, vec![tool("Bash")]);
+        // retired, so what holds this turn is Rule B — granted, nothing armed,
+        // a hire running (28hb-12: the judge is retired too) — and the way out
+        // is `hire_wait`, not a readback.
+        let mut f = facts(Autonomy::Granted, vec![tool("Bash")]);
+        f.engine = a_guest_hire();
         match judge(&f) {
             StopVerdict::Block { reason } => {
                 assert!(reason.contains("RULE B"), "{reason}");
@@ -4276,9 +3710,6 @@ reviewer — but it is still HELD, which is this test's whole subject: {reason}"
         // exists, so it now pins the retirement: the reviewer's presence must
         // change NOTHING. A gate still keyed on it would fail here.
         //
-        // The discriminating role passes to the judge — see
-        // `the_verdict_is_read_from_the_harnesss_record_and_not_from_our_own_prose`,
-        // where one fixture differs only by the verdict and flips the verdict.
         let armed = ToolUse { subagent: Some("general-purpose".into()), ..bg("Agent") };
         let with = facts(Autonomy::Granted, vec![communicator(), armed.clone()]);
         let without = facts(Autonomy::Granted, vec![armed]);
@@ -4288,10 +3719,12 @@ reviewer — but it is still HELD, which is this test's whole subject: {reason}"
 
     #[test]
     fn autonomy_with_nothing_armed_blocks_even_after_the_communicator() {
-        let v = judge(&facts(Autonomy::Granted, vec![communicator()]));
-        match v {
-            StopVerdict::Block { reason } => assert!(reason.contains("armed no background work")),
-            StopVerdict::Allow => panic!("a turn that armed nothing must not end"),
+        // Rule B is the hire arm only (28hb-12): the turn that armed nothing is held beside a running hire.
+        let mut f = facts(Autonomy::Granted, vec![communicator()]);
+        f.engine = a_guest_hire();
+        match judge(&f) {
+            StopVerdict::Block { reason } => assert!(reason.contains("hire_wait")),
+            StopVerdict::Allow => panic!("a turn that armed nothing beside a running hire must not end"),
         }
     }
 
@@ -4312,178 +3745,26 @@ reviewer — but it is still HELD, which is this test's whole subject: {reason}"
         assert!(bg("ScheduleWakeup").arms_work(), "a scheduled wake is a wake");
     }
 
-    /// The anti-loop flag must win, or the gate can wedge a session — worse
-    /// than the problem it solves.
-    #[test]
-    /// THE PREMISE THIS REPLACES: "a second pass always allows". Harald,
-    /// 2026-08-20, on the live 3.12.2 measurement (block at 15:53:52, allowed
-    /// 0.8 s later): "not acceptable". A rule you can walk past by doing
-    /// nothing is not a gate.
-    ///
-    /// The retry now excuses everything EXCEPT a missing review — and even
-    /// that only until the ceiling, so it bounds rather than wedges.
-    /// THE REVIEW CEILING IS THE JUDGE'S NOW (v4.1.0). It was a rule here that
-    /// blocked with a message and no exit; the seat reads the refusal count
-    /// itself and takes the architect's position past the cap. What this test
-    /// pins is that the gate no longer walls anything off on the count alone,
-    /// and that the verdict — not the count — decides.
-    #[test]
-    fn the_review_ceiling_ends_a_loop_that_does_work_every_round() {
-        // At the cap with no verdict: the ordinary push — spawn the judge — and
-        // nothing about "REVIEW CEILING". The judge will see the rounds.
-        let mut at_cap = facts(Autonomy::Granted, vec![]);
-        at_cap.review_rounds = crate::autonomy::MAX_REVIEW_ROUNDS;
-        match judge(&at_cap) {
-            StopVerdict::Block { reason } => {
-                assert!(reason.contains("RULE B"), "{reason}");
-                assert!(!reason.contains("REVIEW CEILING"), "the count-only wall is gone: {reason}");
-            }
-            StopVerdict::Allow => panic!("at the cap the judge is still owed"),
-        }
-        // At the cap with the judge's reservation: the stop stands. This is
-        // his situation 3 — the architect took the dispute and called it not
-        // fixable — and it ends the loop visibly, on a verdict.
-        let mut settled = facts(Autonomy::Granted, vec![]);
-        settled.review_rounds = crate::autonomy::MAX_REVIEW_ROUNDS;
-        settled.turn.judge_call_ids = vec!["toolu_J".into()];
-        settled.turn.judge_verdict = Some(JudgeVerdict::Reserved);
-        assert_eq!(StopVerdict::Allow, judge(&settled));
-        // And the agent cannot end it by saying so itself: its words are not
-        // read (v4.1.3 deleted the last detector over them), so a message
-        // shaped like a decision changes nothing.
-        let mut declared = facts(Autonomy::Granted, vec![]);
-        declared.review_rounds = crate::autonomy::MAX_REVIEW_ROUNDS;
-        declared.turn.final_text = "DECISION: stop here? Awaiting your word.".into();
-        assert!(matches!(judge(&declared), StopVerdict::Block { .. }));
-    }
-
-    /// THE C3 STOP, AND THE TWO ABUSES ON EITHER SIDE OF IT (Harald, 2026-09-03:
-    /// *"We had the agent saying I can fix and he did not move on."*) — under
-    /// the v4.1.3 rule, where a verdict belongs to ONE ATTEMPT and the attempt
-    /// ends at the gate's own push.
-    ///
-    /// Three claims, each with its control:
-    /// 1. told to fix, did nothing, re-asked inside the attempt → held with the
-    ///    SAME instruction, and the idle valve does not release it;
-    /// 2. the push ends the attempt → the next stop consults the judge afresh
-    ///    whatever was done: the stale instruction is never re-served (the
-    ///    v4.0.2 wedge) and a stale reservation is never honoured;
-    /// 3. after the push a fresh verdict is accepted and governs.
-    #[test]
-    fn an_instruction_holds_for_its_attempt_and_the_next_attempt_consults_afresh() {
-        let spawn = |id: &str| {
-            format!(
-                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\
-\"id\":\"{id}\",\"name\":\"Agent\",\"input\":{{\"subagent_type\":\"autocontinue\"}}}}]}}}}\n"
-            )
-        };
-        let answer = |id: &str, text: &str| {
-            format!(
-                "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\
-\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"{text}\"}}]}}}}\n"
-            )
-        };
-        let work = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\
-\"id\":\"toolu_E\",\"name\":\"Edit\",\"input\":{\"file_path\":\"/x/A.rs\"}}]}}\n";
-        let push = human_line("Stop hook feedback:\nTHE JUDGE SAYS THIS IS YOURS TO RESOLVE …") + "\n";
-        let fix = "VERDICT: RESOLVABLE — re-run the two reviews";
-
-        // 1. Told, did nothing, re-asked inside the attempt: the re-roll is
-        //    IGNORED and the same instruction stands. A kinder second judge
-        //    changes nothing.
-        let t = read_turn(&format!(
-            "{}{}{}{}",
-            spawn("J1"),
-            answer("J1", fix),
-            spawn("J2"),
-            answer("J2", "VERDICT: RESERVED")
-        ))
-        .unwrap();
-        assert_eq!(
-            Some(JudgeVerdict::Resolvable("re-run the two reviews".into())),
-            t.judge_verdict,
-            "re-spawning inside the attempt must not replace the instruction"
-        );
-        let mut f = facts(Autonomy::Granted, vec![]);
-        f.turn = t;
-        match judge(&f) {
-            StopVerdict::Block { reason } => assert!(reason.contains("re-run the two reviews"), "{reason}"),
-            StopVerdict::Allow => panic!("an unacted instruction must hold the turn"),
-        }
-        // ...and idling does not release it either — the idle valve is off
-        // while an instruction is unresolved. This is the self-disarm control.
-        f.empty_turns = MAX_EMPTY_TURNS;
-        assert!(
-            matches!(judge(&f), StopVerdict::Block { .. }),
-            "three judge spawns and nothing else used to trip the idle valve and end the turn"
-        );
-
-        // 2. Told, PUSHED, did the work, stopped: a new attempt with no verdict,
-        //    so the judge is asked afresh — never the stale message (the wedge),
-        //    and never a bare "acted on" either (that arm is gone).
-        let t = read_turn(&format!("{}{}{push}{}", spawn("J1"), answer("J1", fix), work)).unwrap();
-        assert!(t.judge_verdict.is_none() && !t.judge_ran(), "the push ended the attempt the verdict belonged to");
-        assert!(!t.holds_an_unspent_fix());
-        let mut f = facts(Autonomy::Granted, vec![]);
-        f.turn = t;
-        match judge(&f) {
-            StopVerdict::Block { reason } => {
-                assert!(reason.contains("RULE B"), "{reason}");
-                assert!(!reason.contains("re-run the two reviews"), "the stale instruction must not be re-served: {reason}");
-                assert!(!reason.contains("ACTED ON"), "the gate no longer remembers work for the judge: {reason}");
-            }
-            StopVerdict::Allow => panic!("work does not end the turn by itself; the judge sees it first"),
-        }
-        // A RESERVED given before a push (another rule's bounce, say) is just as
-        // spent: the new attempt consults afresh.
-        let t = read_turn(&format!("{}{}{push}{}", spawn("J1"), answer("J1", "VERDICT: RESERVED"), work)).unwrap();
-        let mut f = facts(Autonomy::Granted, vec![]);
-        f.turn = t;
-        assert!(
-            matches!(judge(&f), StopVerdict::Block { .. }),
-            "a reservation from before the push is stale in the other direction"
-        );
-
-        // 3. After the push a FRESH verdict is accepted and governs.
-        let t = read_turn(&format!(
-            "{}{}{push}{}{}{}",
-            spawn("J1"),
-            answer("J1", fix),
-            work,
-            spawn("J2"),
-            answer("J2", "VERDICT: RESERVED")
-        ))
-        .unwrap();
-        assert_eq!(Some(&JudgeVerdict::Reserved), t.live_verdict());
-        let mut f = facts(Autonomy::Granted, vec![]);
-        f.turn = t;
-        assert_eq!(StopVerdict::Allow, judge(&f), "the judge saw the work and reserved: the stop stands");
-    }
-
     #[test]
     fn a_second_pass_excuses_everything_except_a_missing_review() {
-        // Retry, nothing armed: still held — by RULE B now, since the reviewer
-        // that used to hold it is retired. The valve's subject is unchanged: a
-        // second pass must not excuse a turn that is about to sleep with
-        // nothing pending.
+        // Rule B is the hire arm only (28hb-12): the judge it used to demand is retired and nothing replaces it. A retry
+        // that armed nothing is let through when no hire is running, and held while one is whose report will not arrive
+        // as a turn — the one sleep left that the valve must not excuse.
         let mut f = facts(Autonomy::Granted, vec![]);
         f.turn.final_text = "Stage 3 is committed. Shall I push it?".into();
         f.already_bounced = true;
+        assert_eq!(StopVerdict::Allow, judge(&f), "no hire running and nothing armed: the retry is let through");
+        f.engine = a_guest_hire();
         match judge(&f) {
             StopVerdict::Block { reason } => {
                 assert!(reason.contains("RULE B"), "{reason}");
             }
-            StopVerdict::Allow => panic!("the retry must not excuse a turn that armed nothing"),
+            StopVerdict::Allow => panic!("the retry must not excuse a turn that sleeps beside a running hire"),
         }
-        // Retry, reviewer consulted (in the foreground — it has answered, so
-        // it arms nothing), nothing pending: Rule B PUSHES ANYWAY.
-        //
-        // This asserts the 2026-08-29 contract change. It used to expect Allow,
-        // because a phrase list over the agent's own prose stood the push down.
-        // That is what slept a session for 21 minutes by matching "SAY THE
-        // WORD" inside "Nothing needed from you". Harald's ruling: the agent
-        // may not stop on its own inference.
+        // Retry, reviewer consulted (in the foreground — it has answered, so it arms nothing), a hire running:
+        // Rule B PUSHES ANYWAY. The agent's own wording decides nothing.
         let mut judged = facts(Autonomy::Granted, vec![communicator()]);
+        judged.engine = a_guest_hire();
         judged.turn.final_text = "Nothing needed from you — say the word only if you want one back.".into();
         judged.already_bounced = true;
         match judge(&judged) {
@@ -4495,54 +3776,27 @@ reviewer — but it is still HELD, which is this test's whole subject: {reason}"
                 panic!("an inferred ask stopped the session — the switch is the agent's again")
             }
         }
-        // ...AND NEITHER DOES THE DECLARED FORM (2026-09-03). A `DECISION:`
-        // line was the exemption once, on the reasoning that a deliberate
-        // marker is different in kind from an inferred phrase. It is — and it
-        // failed the same way one level up, because the marker is still the
-        // agent's own text and an agent that wants the turn to end simply
-        // writes it. Two stops that night were correctly formatted and carried
-        // no decision at all. v4.1.3 deleted the reader of that line too; this
-        // is the control: teach the gate to read it again and this goes red.
+        // ...AND NEITHER DOES THE DECLARED FORM (2026-09-03): a `DECISION:` line is the agent's own text, and the gate
+        // does not read it. Teach the gate to read it again and this goes red.
         let mut declared = facts(Autonomy::Granted, vec![communicator()]);
+        declared.engine = a_guest_hire();
         declared.turn.final_text = "DECISION: hold the release for M5? I recommend yes.".into();
         declared.already_bounced = true;
         match judge(&declared) {
             StopVerdict::Block { reason } => assert!(
-                reason.contains(JUDGE_SEAT),
-                "the agent's own DECISION line must now route to the judge: {reason}"
+                reason.contains("hire_wait"),
+                "the agent's own DECISION line must not release a stop beside a running hire: {reason}"
             ),
             StopVerdict::Allow => {
                 panic!("a self-declared decision stopped the session — the switch is the agent's again")
             }
-        }
-        // And the judge's verdict IS the switch, both ways. RESERVED lets the
-        // same stop through; RESOLVABLE holds it and carries the next action.
-        let mut reserved = facts(Autonomy::Granted, vec![communicator()]);
-        reserved.turn.judge_call_ids = vec!["toolu_J".into()];
-        reserved.turn.judge_verdict = Some(JudgeVerdict::Reserved);
-        reserved.already_bounced = true;
-        assert_eq!(
-            StopVerdict::Allow,
-            judge(&reserved),
-            "a fresh-context seat saying the plan reserves this is a legitimate stop"
-        );
-        let mut resolvable = facts(Autonomy::Granted, vec![communicator()]);
-        resolvable.turn.judge_call_ids = vec!["toolu_J".into()];
-        resolvable.turn.judge_verdict =
-            Some(JudgeVerdict::Resolvable("re-run the two reviews".into()));
-        resolvable.already_bounced = true;
-        match judge(&resolvable) {
-            StopVerdict::Block { reason } => assert!(
-                reason.contains("re-run the two reviews"),
-                "the block must carry the seat's own next action, not a bare 'continue': {reason}"
-            ),
-            StopVerdict::Allow => panic!("a resolvable stop must not end the turn"),
         }
         // The ceiling: it gives up rather than wedging the session. Rule B's
         // bound is the EMPTY-TURN count, not a bounce count — a turn that does
         // real work resets it, so a working session never approaches it while a
         // wedged one is released in two.
         let mut spent = facts(Autonomy::Granted, vec![]);
+        spent.engine = a_guest_hire();
         spent.already_bounced = true;
         spent.empty_turns = MAX_EMPTY_TURNS;
         assert_eq!(
@@ -4989,91 +4243,8 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
         assert!(!read_turn(&fired).unwrap().armed_anything(), "carried, it would read as pending forever");
     }
 
-    /// THE HAND-BACK (2026-11-30, measured live). The client now delivers a background judge's report as a message from the
-    /// agent: a `queue-operation` holding the `<agent-message from=…>` text, and a `user` line whose `origin` says
-    /// `handback` and carries the report. The completion notice that follows holds no report at all. Both shapes below are
-    /// copied from that day's transcript. Unread, a RESERVED left the grant on and the next stop said "returned no verdict".
-    #[test]
-    fn a_verdict_the_judge_hands_back_as_a_message_is_read() {
-        let spawn = launch_line("toolu_J", "Agent", serde_json::json!({"subagent_type":"autocontinue","prompt":"TRANSCRIPT: /t.jsonl"}));
-        let launched = result_for("toolu_J", "Async agent launched successfully. (internal)\nagentId: j1 (internal ID - do not mention)\nThe agent is working in the background.");
-        let queued = |from: &str, verdict: &str| {
-            serde_json::json!({"type":"queue-operation","operation":"enqueue","content":
-                format!("<agent-message from=\"{from}\">\n  [Subagent hand-back] The report follows:\n  The plan was read.\n  \n  {verdict}\n</agent-message>")})
-            .to_string()
-        };
-        let delivered = |from: &str, verdict: &str| {
-            serde_json::json!({"type":"user","isMeta":true,"turnOrigin":"peer",
-                "message":{"role":"user","content":format!("Another Claude session sent a message:\n<agent-message from=\"{from}\">\n  {verdict}\n</agent-message>")},
-                "origin":{"kind":"peer","from":from,"senderTaskId":from,"handback":true,"handbackReportText":format!("The plan was read.\n\n{verdict}"),"name":"autocontinue"}})
-            .to_string()
-        };
-        let noti = concat!("task-notifi", "cation");
-        let notice_without_report = human_line(&format!(
-            "<{noti}>\n<task-id>j1</task-id>\n<tool-use-id>toolu_J</tool-use-id>\n<status>completed</status>\n<result>This agent's report was delivered to you as a message. Read it there; it is not repeated here.\n</result>\n</{noti}>"
-        ));
-        let base = format!("{}\n{spawn}\n{launched}\n{}", human_line("go"), assistant_line("consulting"));
-        let done = assistant_line("the check agrees");
-
-        let reserved = "VERDICT: RESERVED";
-        let shapes = [
-            ("the queued message alone", format!("{base}\n{}\n{done}\n", queued("j1", reserved))),
-            ("the delivered message alone", format!("{base}\n{}\n{done}\n", delivered("j1", reserved))),
-            ("both, as recorded", format!("{base}\n{}\n{}\n{done}\n", queued("j1", reserved), delivered("j1", reserved))),
-            ("followed by the notice", format!("{base}\n{}\n{}\n{done}\n{notice_without_report}\n{done}\n", queued("j1", reserved), delivered("j1", reserved))),
-        ];
-        for (name, t) in shapes {
-            let turn = read_turn(&t).unwrap();
-            assert!(turn.judge_ran(), "{name}: the judge ran");
-            assert_eq!(Some(&JudgeVerdict::Reserved), turn.live_verdict(), "{name}: its verdict is read");
-            assert!(!turn.armed_anything(), "{name}: it has reported, nothing is pending");
-            assert_eq!(StopVerdict::Allow, judge(&granted(turn)), "{name}");
-        }
-
-        let next = "VERDICT: RESOLVABLE — proceed to Stage 6";
-        let t = format!("{base}\n{}\n{}\n{done}\n", queued("j1", next), delivered("j1", next));
-        match judge(&granted(read_turn(&t).unwrap())) {
-            StopVerdict::Block { reason } => assert!(reason.contains("proceed to Stage 6"), "{reason}"),
-            StopVerdict::Allow => panic!("a resolvable verdict handed back must hold the turn"),
-        }
-
-        // THE CONTROL: another agent's hand-back that quotes the line is not the judge's word.
-        let t = format!("{base}\n{}\n{}\n{done}\n", queued("other", reserved), delivered("other", reserved));
-        assert_eq!(None, read_turn(&t).unwrap().live_verdict(), "only the judge's own agent is read");
-    }
-
-    /// A judge spawned in the background reports through the wake-up it
-    /// causes, and its verdict must survive that window reset — otherwise the
-    /// stop that follows would be sent to consult a judge that just spoke.
-    #[test]
-    fn a_background_judges_verdict_survives_the_wake_up_it_causes() {
-        let spawn = launch_line("toolu_J", "Agent", serde_json::json!({"subagent_type":"autocontinue","prompt":"TRANSCRIPT: /t.jsonl"}));
-        let launched = result_for("toolu_J", "Async agent launched successfully.\nagentId: j1 (internal ID)\nThe agent is working in the background.");
-        let noti = concat!("task-notifi", "cation");
-        for (verdict, reserved) in [("VERDICT: RESERVED", true), ("VERDICT: RESOLVABLE — proceed to Stage 6", false)] {
-            let wake = format!(
-                "<{noti}>\n<task-id>j1</task-id>\n<tool-use-id>toolu_J</tool-use-id>\n<status>completed</status>\n<result>The plan reserves nothing here.\n{verdict}</result>\n</{noti}>"
-            );
-            let t = format!("{}\n{spawn}\n{launched}\n{}\n{}\n", human_line("go"), human_line(&wake), assistant_line("the judge answered"));
-            let turn = read_turn(&t).unwrap();
-            assert!(turn.judge_ran(), "the spawn is remembered across the wake-up it caused");
-            assert!(!turn.armed_anything(), "the judge has answered; nothing is pending");
-            match (reserved, judge(&granted(turn))) {
-                (true, v) => assert_eq!(StopVerdict::Allow, v),
-                (false, StopVerdict::Block { reason }) => assert!(reason.contains("proceed to Stage 6"), "{reason}"),
-                (false, StopVerdict::Allow) => panic!("a resolvable verdict must hold the turn"),
-            }
-        }
-        // While it is still out, the stop may end: its answer WILL wake the session.
-        let out = format!("{}\n{spawn}\n{launched}\n{}\n", human_line("go"), assistant_line("consulting"));
-        let turn = read_turn(&out).unwrap();
-        assert!(turn.armed_anything());
-        assert_eq!(StopVerdict::Allow, judge(&granted(turn)));
-    }
-
     /// THE ARCHITECT'S F1 ON THIS RELEASE, before the tag. A foreground call
-    /// whose OUTPUT quotes the harness's launch sentence — a transcript dig, the
-    /// judge citing what it read — is not a launch. Matched with `contains` it
+    /// whose OUTPUT quotes the harness's launch sentence — a transcript dig — is not a launch. Matched with `contains` it
     /// was: marked backgrounded, never completed, carried across every window,
     /// Rule B disarmed for the session. Six such results in this session's own
     /// transcript, two of them the judge's; 1800 genuine answers all BEGIN with
@@ -5090,62 +4261,12 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
         assert!(!turn.launches[0].backgrounded, "a quotation is not the harness's answer");
         assert!(!turn.armed_anything(), "a quotation is not a launch");
 
-        // The judge citing the transcript is the same shape, in blocks — and
-        // its verdict must still be read.
-        let spawn = launch_line("toolu_J", "Agent", serde_json::json!({"subagent_type":"autocontinue"}));
-        let cite = serde_json::json!({"type":"user","message":{"role":"user","content":[
-            {"type":"tool_result","tool_use_id":"toolu_J","content":[
-                {"type":"text","text":"I read the transcript. Its launch line says: Async agent launched successfully. agentId: a1\nVERDICT: RESERVED"}]}]}})
-        .to_string();
-        let t = format!("{}\n{spawn}\n{cite}\n{}\n", human_line("go"), assistant_line("noted"));
-        let turn = read_turn(&t).unwrap();
-        assert!(!turn.armed_anything(), "the judge quoting a launch is not a launch");
-        assert_eq!(Some(JudgeVerdict::Reserved), turn.judge_verdict, "and its verdict is still read");
-
         // THE CONTROL: the genuine answer BEGINS with the sentence and arms.
         let real = result_for("toolu_D", "Command running in background with ID: b9. Output is being written to: /tmp/x");
         let t = format!("{}\n{dig}\n{real}\n{}\n", human_line("go"), assistant_line("waiting"));
         assert!(read_turn(&t).unwrap().armed_anything(), "the real answer still arms — or the anchor broke the feature");
     }
 
-    /// THE ARCHITECT'S F2 ON THIS RELEASE, before the tag. The verdict dies at
-    /// the push; the fact that an instruction is OPEN must not, or two empty
-    /// attempts after "fix X" release the turn — told, pushed, idle, pushed,
-    /// idle → asleep. Work, and only work, closes it.
-    #[test]
-    fn an_open_instruction_keeps_the_idle_valve_shut_across_the_push() {
-        let spawn = launch_line("toolu_J", "Agent", serde_json::json!({"subagent_type":"autocontinue"}));
-        let told = result_for("toolu_J", "VERDICT: RESOLVABLE — re-run the two reviews");
-        let push = human_line("Stop hook feedback:\nTHE JUDGE SAYS THIS IS YOURS TO RESOLVE …");
-
-        // Told, pushed, idle: the verdict is gone but the instruction is open.
-        let idle = format!("{}\n{spawn}\n{told}\n{push}\n{}\n", human_line("go"), assistant_line("nothing more from me"));
-        let turn = read_turn(&idle).unwrap();
-        assert!(turn.judge_verdict.is_none(), "the push ended the attempt");
-        assert!(turn.holds_an_unspent_fix(), "but the instruction is still open");
-        let mut f = granted(turn);
-        f.empty_turns = MAX_EMPTY_TURNS;
-        match judge(&f) {
-            StopVerdict::Block { reason } => assert!(reason.contains("RULE B"), "{reason}"),
-            StopVerdict::Allow => panic!(
-                "the idle valve released an agent sitting on an instruction — that is a sleep, not a wedge"
-            ),
-        }
-
-        // Told, pushed, WORKED, then idle at the ceiling: the instruction is
-        // closed and the wedge valve works as before.
-        let worked = format!(
-            "{}\n{spawn}\n{told}\n{push}\n{}\n{}\n",
-            human_line("go"),
-            edit_line(),
-            assistant_line("did what it said")
-        );
-        let turn = read_turn(&worked).unwrap();
-        assert!(!turn.holds_an_unspent_fix(), "work closes the instruction");
-        let mut f = granted(turn);
-        f.empty_turns = MAX_EMPTY_TURNS;
-        assert_eq!(StopVerdict::Allow, judge(&f), "with the instruction closed, the valve releases as before");
-    }
     // -----------------------------------------------------------------
     // 28h z20 — THE STOP THAT BLOCKED A SESSION WAITING ON ITS OWN HIRES
     // -----------------------------------------------------------------
@@ -5156,10 +4277,8 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
     #[test]
     fn a_running_engine_hire_is_a_wait_and_not_a_sleep() {
         let mut f = facts(Autonomy::Granted, vec![]);
-        match judge(&f) {
-            StopVerdict::Block { reason } => assert!(reason.contains("RULE B"), "{reason}"),
-            StopVerdict::Allow => panic!("CONTROL: with no hire running and nothing armed, an idle turn is held"),
-        }
+        // 28hb-12: the judge is retired and nothing replaces it, so with no hire running an idle turn is allowed.
+        assert_eq!(StopVerdict::Allow, judge(&f), "CONTROL: with no hire running and nothing armed, an idle turn is allowed");
         f.engine.hires_running = 2;
         assert_eq!(StopVerdict::Allow, judge(&f), "two hires will each report back: the session is waiting, not asleep");
     }
@@ -5188,16 +4307,14 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
 
         let mut none = facts(Autonomy::Granted, vec![]);
         none.engine.autonomy_source = "this hook's grant file".into();
-        match judge(&none) {
-            StopVerdict::Block { reason } => assert!(reason.contains("TRANSCRIPT:") && !reason.contains("hire_wait"), "CONTROL: with no hire running the old block stands: {reason}"),
-            StopVerdict::Allow => panic!("CONTROL: an idle guest turn with no hire is held"),
-        }
+        assert_eq!(StopVerdict::Allow, judge(&none), "CONTROL: with no hire running an idle guest turn is allowed (28hb-12: the judge is retired)");
     }
 
     /// The same unchanged state is never blocked twice: the second identical stop passes, and a changed state is held again.
     #[test]
     fn rule_b_never_blocks_twice_on_the_same_unchanged_state() {
         let mut f = facts(Autonomy::Granted, vec![]);
+        f.engine = a_guest_hire(); // Rule B is the hire arm only (28hb-12)
         assert!(matches!(judge(&f), StopVerdict::Block { .. }), "the first stop on this state is held");
         f.engine.last_rule_b_fingerprint = Some(f.rule_b_fingerprint());
         assert!(f.repeats_the_last_rule_b_block());
@@ -5212,28 +4329,29 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
     /// The block says which autonomy it read and from where, and asks only for what a session can do.
     #[test]
     fn the_rule_b_block_says_what_it_read_and_asks_only_what_a_session_can_do() {
+        // 28hb-12: the block is the hire arm's. It names the engine's own state as the source only where a hire's report
+        // does not arrive as a turn, which is where the grant is this hook's own file.
         let mut f = facts(Autonomy::Granted, vec![]);
-        f.engine.autonomy_source = "the engine's state file".into();
+        f.engine = a_guest_hire();
         match judge(&f) {
             StopVerdict::Block { reason } => {
                 assert!(reason.contains("granted"), "it must state the autonomy it read: {reason}");
-                assert!(reason.contains("the engine's state file"), "and where it read it: {reason}");
-                assert!(reason.contains("cannot start") && reason.contains("say so"),
-                    "a session without the subagent tool is told what to do instead: {reason}");
+                assert!(reason.contains("(read from this hook's grant file)"), "and where it read it: {reason}");
+                assert!(reason.contains("hire_wait") && reason.contains("`finished`"),
+                    "and asks only what a session can do, which is collect the report: {reason}");
             }
-            StopVerdict::Allow => panic!("an idle turn under the grant is held the first time"),
+            StopVerdict::Allow => panic!("a session sleeping beside a running hire is held the first time"),
         }
     }
 
-    /// 28h z20: the three blocks the repeat check covers are told apart from every other rule's block by their opening.
+    /// 28h z20, after 28hb-12: the one Rule B block that is left (the hire arm's) is told apart from every other rule's
+    /// block by its opening, so the repeat check covers it and no other.
     #[test]
-    fn the_three_rule_b_blocks_are_recognised_and_no_other() {
+    fn the_rule_b_block_is_recognised_and_no_other() {
         let mut f = facts(Autonomy::Granted, vec![]);
+        f.engine = a_guest_hire();
         let StopVerdict::Block { reason } = judge(&f) else { panic!("held") };
-        assert!(is_rule_b_block(&reason), "the plain ask: {reason}");
-        f.turn.judge_verdict = Some(JudgeVerdict::Resolvable("fix it".into()));
-        let StopVerdict::Block { reason } = judge(&f) else { panic!("held") };
-        assert!(is_rule_b_block(&reason), "the re-served instruction: {reason}");
+        assert!(is_rule_b_block(&reason), "the hire arm: {reason}");
         assert!(!is_rule_b_block("UNJUDGED MESSAGE: run the reviewer"), "another rule's block is not Rule B's");
     }
 
@@ -5414,16 +4532,23 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
                 reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: EngineWatch::default() }),
             "with no grant in force, an ask is just a message"
         );
-        // ...and WITH the grant it is held, by Rule B, until the judge speaks.
-        // That is where a self-initiated ask is now examined.
+        // ...and WITH the grant (28hb-12: the judge is retired and nothing replaces it) it is allowed too, unless a hire
+        // is running whose report will not arrive as a turn: that is the one stop Rule B still holds.
+        assert_eq!(
+            StopVerdict::Allow,
+            judge(&StopFacts { empty_turns: 0, review_rounds: 0, already_bounced: false,
+                bounces: 0, turn: turn.clone(), autonomy: Autonomy::Granted, substrate: None,
+                reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: EngineWatch::default() }),
+            "under a grant with no hire running, a self-initiated ask is just a message"
+        );
         assert!(
             matches!(
                 judge(&StopFacts { empty_turns: 0, review_rounds: 0, already_bounced: false,
                     bounces: 0, turn, autonomy: Autonomy::Granted, substrate: None,
-                    reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: EngineWatch::default() }),
+                    reseed_bounces: 0, jobs_missing: None, job_bounces: 0, engine: a_guest_hire() }),
                 StopVerdict::Block { .. }
             ),
-            "under a grant, a self-initiated ask must reach the judge"
+            "under a grant beside a running guest hire, the stop is held"
         );
     }
 

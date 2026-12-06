@@ -88,17 +88,8 @@ fn every_stop_rule_that_claims_rust_code_has_its_marker_in_judge() {
         // contract row survives as "absent" carrying the reason, which is what
         // keeps a retirement distinguishable from a deletion nobody explained.
         //
-        // The judge shares Rule B's marker rather than owning one, and that is
-        // a fact about its SHAPE: bounce-and-verify means both of its outcomes
-        // — demand the seat, and carry the seat's next action — are Rule B
-        // blocks. A second marker would claim a second rule.
-        // THE CONSTANT, not the string it expands to. Every branch names the
-        // seat through `JUDGE_SEAT` so the deployed file, the block reason and
-        // the launch detector cannot drift to three different spellings — which
-        // means the literal "autocontinue" does not appear in `judge` at all,
-        // and a marker of that word would fail here while the rule was present
-        // and working.
-        ("autocontinue_judge", "JUDGE_SEAT"),
+        // `autocontinue_judge` is gone from this table with the rule (28hb-12):
+        // the judge is retired and nothing replaces it; Rule B is the hire arm.
         ("unreported_degradation", "UNREPORTED DEGRADATION"),
         
         ("nothing_armed_rule_b", "RULE B:"),
@@ -158,6 +149,34 @@ fn no_rule_is_lost_when_the_scripts_retire() {
             "if nothing is outstanding, retire the scripts and flip SCRIPTS_RETIRED"
         );
     }
+}
+
+/// The autocontinue judge is retired (row 28hb-12): nothing of it may live in
+/// the stop hook, and the contract must not declare it. Read at run time from
+/// the files on disk, so a name hiding in a test module or a doc comment counts.
+#[test]
+fn the_retired_judge_is_gone_from_the_stop_hook() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let stop = std::fs::read_to_string(root.join("src/stop.rs")).expect("src/stop.rs is readable");
+    let left: Vec<&str> = [
+        "JUDGE_SEAT",
+        "judge_verdict",
+        "judge_call_ids",
+        "JudgeVerdict",
+        "is_autocontinue_judge",
+        "live_verdict",
+    ]
+    .into_iter()
+    .filter(|name| stop.contains(name))
+    .collect();
+    assert!(left.is_empty(), "the retired judge still lives in stop.rs: {left:?}");
+    let contract = std::fs::read_to_string(root.join("../hook-events.json"))
+        .expect("../hook-events.json is readable");
+    let contract: Value = serde_json::from_str(&contract).expect("committed contract");
+    assert!(
+        contract["stop_rules"]["rules"].get("autocontinue_judge").is_none(),
+        "hook-events.json still declares the retired rule autocontinue_judge"
+    );
 }
 
 /// The other half of the shared budget fact.

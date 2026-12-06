@@ -277,6 +277,5 @@ mod tests {
         assert!(restated.contains("Stop hook feedback: RULE B"), "{restated}");
         let turn = read_turn(&restated).unwrap();
         assert_eq!("go", turn.capture.his, "the bounce does not open a window of his");
-        assert_eq!(None, turn.live_verdict(), "a message from a conversation not started here is no judge's answer");
     }
 }
