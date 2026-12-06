@@ -996,8 +996,8 @@ pub fn judge(facts: &StopFacts) -> StopVerdict {
     // The release note said no gate consults it. That was false, and the shape
     // is the one this repository has shipped before — the rule removed from one
     // implementation and left in a second reader that no test covered.
-    let rule_b_would_push = rule_b_engaged(facts);
-    if facts.already_bounced && !facts.owes_a_reseed() && !rule_b_would_push {
+    let rule_b_holds = rule_b_engaged(facts);
+    if facts.already_bounced && !facts.owes_a_reseed() && !rule_b_holds {
         return StopVerdict::Allow;
     }
 
@@ -1479,13 +1479,16 @@ pub fn is_rule_b_block(reason: &str) -> bool {
 /// "character for character". They did, and the comment was still the wrong
 /// instrument: this crate shipped a fix taught to one copy of a pair twice in
 /// one week, most recently on the streak gate. A shared function cannot drift.
+///
+/// It is the HIRE ARM of Rule B only: granted, nothing armed, not interrupted, the wedge ceiling not yet reached, and a hire of
+/// the engine running whose report does not arrive as a turn. With no hire running it is false.
 fn rule_b_engaged(facts: &StopFacts) -> bool {
     facts.autonomy == Autonomy::Granted
         && !facts.turn.armed_anything()
         && !facts.turn.interrupted
         // A hire of the engine that is running will report back as a new turn of this session: the session is waiting,
         // and a wait is not the sleep Rule B exists to prevent (z20).
-        && (facts.engine.hires_running == 0 || !facts.engine.hire_reports_arrive_as_turns())
+        && facts.engine.hires_running > 0 && !facts.engine.hire_reports_arrive_as_turns()
         // The idle valve: His interrupt above still wins over everything.
         && facts.empty_turns < MAX_EMPTY_TURNS
 }
@@ -4111,7 +4114,8 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
     /// runs launched in the background, four completions delivered mid-turn —
     /// a `queue-operation` each, no user line — a closing summary, nothing
     /// pending. v4.1.2 read `armed=true` off the launch lines, allowed the
-    /// stop, and the session slept 4h 13m.
+    /// stop, and the session slept 4h 13m. With the judge retired (his ruling 2026-11-27) Rule B is the hire arm only, so with no hire
+    /// running a finished suite does not block.
     #[test]
     fn four_finished_suite_runs_do_not_arm_the_turn() {
         let runs = ["ba78fhp8z", "bxwdlum6x", "bezkgpqdy", "bu8spqnvd"];
@@ -4126,10 +4130,11 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
         let turn = read_turn(&t).unwrap();
         assert_eq!(4, turn.launches.iter().filter(|l| l.backgrounded).count(), "all four launched in the background");
         assert!(!turn.armed_anything(), "every one had finished — nothing was going to wake the session");
-        match judge(&granted(turn)) {
-            StopVerdict::Block { reason } => assert!(reason.contains("RULE B"), "{reason}"),
-            StopVerdict::Allow => panic!("this is the 03:13 allow"),
-        }
+        assert_eq!(
+            StopVerdict::Allow,
+            judge(&granted(turn)),
+            "the 03:13 sleep: with the judge retired (his ruling 2026-11-27) Rule B is the hire arm only, and with no hire running a finished suite does not block"
+        );
 
         // THE CONTROL: the same four runs with no completion recorded ARE
         // pending, and a pending suite is exactly what lets a stop end.
@@ -4281,6 +4286,28 @@ message while you were working:\n<agent-message from=\"a14a4ae2f3b5ee48b\">\nVER
         assert_eq!(StopVerdict::Allow, judge(&f), "CONTROL: with no hire running and nothing armed, an idle turn is allowed");
         f.engine.hires_running = 2;
         assert_eq!(StopVerdict::Allow, judge(&f), "two hires will each report back: the session is waiting, not asleep");
+    }
+
+    /// K19: the anti-loop valve releases a bounced retry unless Rule B is live, and Rule B is live only beside a running hire
+    /// whose report does not arrive as a turn; with no hire the retry falls to the audit-fix loop block as before.
+    #[test]
+    fn a_bounced_retry_under_a_grant_with_no_hire_is_released_by_the_valve() {
+        let mut f = facts(Autonomy::Granted, vec![]);
+        f.already_bounced = true;
+        f.turn.refusals_emitted = 3;
+        assert!(!rule_b_engaged(&f), "with no hire running, Rule B is not engaged");
+        assert_eq!(StopVerdict::Allow, judge(&f), "the valve releases the bounced retry when no hire is running");
+
+        let mut guest = facts(Autonomy::Granted, vec![]);
+        guest.already_bounced = true;
+        guest.turn.refusals_emitted = 3;
+        guest.engine = a_guest_hire();
+        assert!(rule_b_engaged(&guest), "CONTROL: one guest hire running is the hire arm of Rule B");
+        assert!(matches!(judge(&guest), StopVerdict::Block { ref reason } if reason.starts_with("AUDIT-FIX LOOP")), "CONTROL: the valve does not release while Rule B is live");
+
+        let mut first = facts(Autonomy::Granted, vec![]);
+        first.turn.refusals_emitted = 3;
+        assert!(matches!(judge(&first), StopVerdict::Block { ref reason } if reason.starts_with("AUDIT-FIX LOOP")), "CONTROL: with no bounce the audit-fix loop block still applies");
     }
 
     /// 28h z30: a hire's report arrives as a new turn only where jawata is the principal (the chat, which reads the engine's state file).
