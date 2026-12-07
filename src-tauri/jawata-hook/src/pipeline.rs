@@ -482,6 +482,19 @@ fn is_shell_tool(tool: &str) -> bool {
     }
 }
 
+/// Why this call is refused because it writes a file a running hire holds, given the engine's list
+/// of what is held (`None` where this process was told of none). Only the agent program's own
+/// editors are judged: a read names a path too, and reading a held file harms nobody.
+fn held_denial(tool: &str, payload: &str, listing: Option<&str>) -> Option<String> {
+    // Claude's editors, and Cursor's under the names it gives them.
+    if !matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "StrReplace" | "EditNotebook" | "Delete") {
+        return None;
+    }
+    let path = edit_path_in(payload)?;
+    let holder = crate::held::holder_in(listing?, &path)?;
+    Some(crate::held::refusal(&path, &holder))
+}
+
 fn guard_rules(client: Client, payload: &str) -> Outcome {
     // THE EDIT HALF, FIRST. Sprint 28's binary read only a shell command and
     // never looked at which tool fired, so a front-door `Edit` of a `.java`
@@ -505,6 +518,13 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                     ),
                 );
             }
+        }
+        // 28hb-85 (K28): A FILE A RUNNING HIRE HOLDS IS NOT MAIN'S TO CHANGE. With autocontinue off main
+        // changes code itself, and a hire started before the switch, or a reviewer hired beside it, may
+        // still be running; two writers of one file undo each other. The engine names what is held only
+        // to the brain it started as a chat's principal, so no other session is judged here.
+        if let Some(refused) = held_denial(&tool, payload, crate::held::listing().as_deref()) {
+            return emit_permission(client, false, refused);
         }
         // Sprint 28g S22 — A SHELL COMMAND CARRYING `jawata-duplicate:` OR `jawata-distinct:` IS
         // HOW AN AGENT ANSWERS THE DUPLICATE GATE. A write has no field to say it in, so the
@@ -2595,6 +2615,27 @@ pub(crate) fn read_tail(path: &str, max: u64) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 28hb-85 (K28): main's own editor is refused a file a running hire holds, naming the holder; a file beside it, a read of
+    /// the held file, and a session the engine told of nothing are not refused.
+    #[test]
+    fn an_edit_of_a_file_a_running_hire_holds_is_refused_naming_the_holder() {
+        let root = std::env::temp_dir().join("jawata-held-pipeline-test");
+        let listing = format!("{}\tAda · developer (hire plan-k28)", crate::held::comparable(&root.join("src/held")));
+        let call = |tool: &str, file: &std::path::Path| {
+            serde_json::json!({"tool_name": tool, "tool_input": {"file_path": file.to_string_lossy()}}).to_string()
+        };
+        let held = root.join("src/held/Theirs.java");
+        let free = root.join("src/free/Mine.java");
+
+        let edit = held_denial("Edit", &call("Edit", &held), Some(&listing));
+        let write = held_denial("Write", &call("Write", &held), Some(&listing));
+        assert!(edit.as_deref().is_some_and(|said| said.contains("Ada · developer (hire plan-k28)") && said.contains("Theirs.java")), "{edit:?}");
+        assert!(write.is_some(), "a Write of the held file went through");
+        assert_eq!(held_denial("Edit", &call("Edit", &free), Some(&listing)), None, "a file no hire holds was refused");
+        assert_eq!(held_denial("Read", &call("Read", &held), Some(&listing)), None, "a read of the held file was refused");
+        assert_eq!(held_denial("Edit", &call("Edit", &held), None), None, "a session told of nothing held was judged");
+    }
 
     /// S25-2: the line names a command it did not act on, in both states, and says nothing extra
     /// when there is none — so the standing line he is used to is byte for byte what it was.
