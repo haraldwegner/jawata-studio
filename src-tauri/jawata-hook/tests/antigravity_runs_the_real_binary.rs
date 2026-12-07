@@ -235,13 +235,30 @@ fn a_java_text_search_in_agys_shell_tool_is_refused_and_a_plain_command_passes()
     passes(&machine.says("run_command", serde_json::json!({ "CommandLine": "ls -la" })), "a plain command");
 }
 
+/// 28h-bugfixes z122 (his word 2026-12-07): an edit that performs a tool's refactoring is refused by the tool's name and a
+/// whole-file overwrite is refused; new logic written by hand passes with no declaration.
 #[test]
-fn a_hand_edit_of_a_java_file_is_refused_and_a_new_or_other_file_passes() {
+fn a_refactoring_by_hand_and_an_overwrite_of_a_java_file_are_refused_and_new_logic_a_new_or_other_file_pass() {
     let machine = Machine::new("edit");
     let java = machine.path("project/Main.java");
-    std::fs::write(&java, "class Main { int a; }\n").unwrap();
-    refusal(&machine.says("edit_file", serde_json::json!({ "Path": java, "Target": "int a;", "Replacement": "long a;" })));
+    std::fs::write(&java, "class Main {\n    int total() { return 0; }\n}\n").unwrap();
+    let by_name = refusal(&machine.says(
+        "edit_file",
+        serde_json::json!({ "Path": java, "Target": "    int total() { return 0; }", "Replacement": "    public int total() { return 0; }" }),
+    ));
+    assert!(by_name.contains("change_method_signature"), "the refusal does not name the tool that does it: {by_name}");
     refusal(&machine.says("write_file", serde_json::json!({ "Path": java, "Content": "class Main {}\n", "Overwrite": true })));
+    passes(
+        &machine.says(
+            "edit_file",
+            serde_json::json!({
+                "Path": java,
+                "Target": "    int total() { return 0; }",
+                "Replacement": "    int total() { return 0; }\n\n    int twice(int n) {\n        return n + n;\n    }",
+            }),
+        ),
+        "new logic written by hand",
+    );
     passes(
         &machine.says("write_file", serde_json::json!({ "Path": machine.path("project/notes.md"), "Content": "x", "Overwrite": false })),
         "a text document",

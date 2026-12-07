@@ -1,9 +1,10 @@
-//! A BUILD instruction's new method logic, written by hand, through the REAL guard binary (28h-bugfixes z122).
+//! New method logic written by hand, through the REAL guard binary (28h-bugfixes z122, his word 2026-12-07).
 //!
 //! A chief engineer's BUILD instruction orders new logic that no refactoring tool performs; the developer writes it with
-//! its own editor. Today the `.java` edit gate refuses that edit, and the refusal names only "a Bash command". These tests
-//! pin the wanted behaviour: one `jawata-author:` declaration opens the window through a Bash command, through jawata's
-//! shell tool under either name, and, for a hire, only within the hire's own key; and the refusal names the shell tools too.
+//! its own editor. The `.java` edit gate refused every such edit until `jawata-author:` was declared. His ruling: the
+//! gate keeps refusing BY NAME an edit that performs a tool's refactoring, and the blanket refusal of new logic is dropped,
+//! so an `Edit` of new logic needs no declaration. What still needs one is a `Write` over an existing file: it replaces the
+//! whole text, so nothing can tell new logic in it from a rename or a move done by hand. These tests pin all three.
 
 #[path = "../src/testdir.rs"]
 mod testdir;
@@ -103,6 +104,31 @@ fn build_edit(session: &str, target: &std::path::Path) -> String {
     .to_string()
 }
 
+/// The same new logic as a Write of the whole file over the existing one.
+fn whole_file_write(session: &str, target: &std::path::Path) -> String {
+    serde_json::json!({
+        "session_id": session, "tool_name": "Write",
+        "tool_input": {
+            "file_path": target.to_string_lossy(),
+            "content": format!("class Main {{\n    int total() {{ return 0; }}{NEW_METHOD}}}\n"),
+        }
+    })
+    .to_string()
+}
+
+/// An Edit that performs what a tool performs: the visibility of an existing method changed by hand.
+fn visibility_edit(session: &str, target: &std::path::Path) -> String {
+    serde_json::json!({
+        "session_id": session, "tool_name": "Edit",
+        "tool_input": {
+            "file_path": target.to_string_lossy(),
+            "old_string": "    int total() { return 0; }",
+            "new_string": "    public int total() { return 0; }",
+        }
+    })
+    .to_string()
+}
+
 fn scratch(name: &str) -> TestDir {
     TestDir::new(&format!("jawata-buildedit-{name}"))
 }
@@ -115,90 +141,110 @@ fn main_java(home: &std::path::Path) -> std::path::PathBuf {
 
 const REASON: &str = "jawata-author: new method logic ordered by the chief engineer BUILD instruction";
 
-/// (a) An Edit of new method logic with no declaration is denied, and the deny reason contains `jawata-author:`.
+/// (a) THE CLAIM: an Edit of new method logic with no declaration is let through.
 #[test]
-fn a_build_edit_with_no_declaration_is_denied_and_names_the_declaration() {
+fn new_method_logic_by_hand_needs_no_declaration() {
     let home = scratch("a");
     let target = main_java(&home);
     let out = guard_says(&build_edit("s-a", &target), &home, &[]);
-    assert_eq!("deny", decision_of(&out), "new method logic by hand must be denied: {out}");
-    assert!(out.contains("jawata-author:"), "the deny must name the declaration: {out}");
+    assert_ne!("deny", decision_of(&out), "new method logic written by hand was refused with no declaration: {out}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// (b) After ONE Bash declaration in the same session, the same Edit is allowed.
+/// (b) The other half of the ruling: an Edit that performs a tool's refactoring is refused by the tool's name, with no
+/// declaration and inside a declared authoring window alike.
 #[test]
-fn one_bash_declaration_lets_the_same_build_edit_through() {
+fn an_edit_that_performs_a_tools_refactoring_is_refused_by_name_inside_a_window_too() {
     let home = scratch("b");
     let target = main_java(&home);
     let s = "s-b";
+    let plain = guard_says(&visibility_edit(s, &target), &home, &[]);
+    assert_eq!("deny", decision_of(&plain), "a visibility change by hand passed with no declaration: {plain}");
+    assert!(plain.contains("change_method_signature"), "the refusal does not name the tool that does it: {plain}");
+
     let declared = guard_says(&bash(s, &format!("echo '{REASON}'")), &home, &[]);
     assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
-    let edited = guard_says(&build_edit(s, &target), &home, &[]);
-    assert_ne!("deny", decision_of(&edited), "the declared build edit must pass: {edited}");
+    let windowed = guard_says(&visibility_edit(s, &target), &home, &[]);
+    assert_eq!("deny", decision_of(&windowed), "an authoring window covered an edit a tool performs: {windowed}");
+    assert!(windowed.contains("change_method_signature"), "the refusal inside the window does not name the tool: {windowed}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// (c1) The same, with the declaration made as jawata's shell tool under `mcp__jawata__shell`.
+/// (c) A Write over an existing file with no declaration is denied; the refusal names the declaration, the shell tools it
+/// can be made with (the word `shell`, for a hire without Bash), and that an Edit needs none.
 #[test]
-fn one_declaration_through_the_mcp_jawata_shell_lets_the_build_edit_through() {
-    let home = scratch("c1");
+fn a_whole_file_write_over_an_existing_file_is_denied_and_names_the_declaration() {
+    let home = scratch("c");
     let target = main_java(&home);
-    let s = "s-c1";
+    let out = guard_says(&whole_file_write("s-c", &target), &home, &[]);
+    assert_eq!("deny", decision_of(&out), "a Write over an existing .java file passed with no declaration: {out}");
+    assert!(out.contains("jawata-author:"), "the refusal names the declaration: {out}");
+    assert!(out.contains("shell"), "the refusal names the jawata shell tool, for a hire without Bash: {out}");
+    assert!(out.contains("Edit"), "the refusal says that an Edit of new logic needs no declaration: {out}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// (d1) After ONE Bash declaration in the same session, the same Write is allowed.
+#[test]
+fn one_bash_declaration_lets_the_whole_file_write_through() {
+    let home = scratch("d1");
+    let target = main_java(&home);
+    let s = "s-d1";
+    let declared = guard_says(&bash(s, &format!("echo '{REASON}'")), &home, &[]);
+    assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
+    let written = guard_says(&whole_file_write(s, &target), &home, &[]);
+    assert_ne!("deny", decision_of(&written), "the declared write must pass: {written}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// (d2) The same, with the declaration made as jawata's shell tool under `mcp__jawata__shell`.
+#[test]
+fn one_declaration_through_the_mcp_jawata_shell_lets_the_whole_file_write_through() {
+    let home = scratch("d2");
+    let target = main_java(&home);
+    let s = "s-d2";
     let declared = guard_says(&tool(s, "mcp__jawata__shell", &format!("echo '{REASON}'")), &home, &[]);
     assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
-    let edited = guard_says(&build_edit(s, &target), &home, &[]);
-    assert_ne!("deny", decision_of(&edited), "the declared build edit must pass: {edited}");
+    let written = guard_says(&whole_file_write(s, &target), &home, &[]);
+    assert_ne!("deny", decision_of(&written), "the declared write must pass: {written}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// (c2) The same, with the declaration made as `MCP:shell`.
+/// (d3) The same, with the declaration made as `MCP:shell`.
 #[test]
-fn one_declaration_through_the_mcp_colon_shell_lets_the_build_edit_through() {
-    let home = scratch("c2");
+fn one_declaration_through_the_mcp_colon_shell_lets_the_whole_file_write_through() {
+    let home = scratch("d3");
     let target = main_java(&home);
-    let s = "s-c2";
+    let s = "s-d3";
     let declared = guard_says(&tool(s, "MCP:shell", &format!("echo '{REASON}'")), &home, &[]);
     assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
-    let edited = guard_says(&build_edit(s, &target), &home, &[]);
-    assert_ne!("deny", decision_of(&edited), "the declared build edit must pass: {edited}");
+    let written = guard_says(&whole_file_write(s, &target), &home, &[]);
+    assert_ne!("deny", decision_of(&written), "the declared write must pass: {written}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// (d) For a hire (JAWATA_HIRE_PLAN set on both hook processes), one declaration opens the window; a declaration
-/// made WITHOUT the variable does not open the window for an edit made WITH it.
+/// (e) For a hire (JAWATA_HIRE_PLAN set on both hook processes), one declaration opens the window; a declaration
+/// made WITHOUT the variable does not open the window for a write made WITH it.
 #[test]
 fn a_hires_declaration_opens_only_that_hires_window() {
-    let home = scratch("d");
+    let home = scratch("e");
     let target = main_java(&home);
-    let s = "s-d";
+    let s = "s-e";
     let hire = [("JAWATA_HIRE_PLAN", "plan-test")];
 
     let declared = guard_says(&bash(s, &format!("echo '{REASON}'")), &home, &hire);
     assert_ne!("deny", decision_of(&declared), "declaring for a hire must not be denied: {declared}");
-    let edited = guard_says(&build_edit(s, &target), &home, &hire);
-    assert_ne!("deny", decision_of(&edited), "the hire's declared build edit must pass: {edited}");
+    let written = guard_says(&whole_file_write(s, &target), &home, &hire);
+    assert_ne!("deny", decision_of(&written), "the hire's declared write must pass: {written}");
 
-    // the hire key stays separate: a declaration without the variable does not cover the hire's edit
-    let other_home = scratch("d-other");
+    // the hire key stays separate: a declaration without the variable does not cover the hire's write
+    let other_home = scratch("e-other");
     let other_target = main_java(&other_home);
     let plain = guard_says(&bash(s, &format!("echo '{REASON}'")), &other_home, &[]);
     assert_ne!("deny", decision_of(&plain), "{plain}");
-    let not_covered = guard_says(&build_edit(s, &other_target), &other_home, &hire);
-    assert_eq!("deny", decision_of(&not_covered), "a declaration without the hire key must not cover the hire's edit: {not_covered}");
+    let not_covered = guard_says(&whole_file_write(s, &other_target), &other_home, &hire);
+    assert_eq!("deny", decision_of(&not_covered), "a declaration without the hire key must not cover the hire's write: {not_covered}");
 
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&other_home);
-}
-
-/// (e) The refusal of the Edit names the declaration AND the shell tools it can be made with (the word `shell`).
-#[test]
-fn the_refusal_names_the_declaration_and_the_jawata_shell_tool() {
-    let home = scratch("e");
-    let target = main_java(&home);
-    let out = guard_says(&build_edit("s-e", &target), &home, &[]);
-    assert_eq!("deny", decision_of(&out), "{out}");
-    assert!(out.contains("jawata-author:"), "the refusal names the declaration: {out}");
-    assert!(out.contains("shell"), "the refusal names the jawata shell tool, for a hire without Bash: {out}");
-    let _ = std::fs::remove_dir_all(&home);
 }

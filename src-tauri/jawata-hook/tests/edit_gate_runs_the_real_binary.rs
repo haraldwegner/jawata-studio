@@ -112,8 +112,10 @@ fn scratch(name: &str) -> TestDir {
     TestDir::new(&format!("jawata-editgate-e2e-{name}"))
 }
 
+/// 28h-bugfixes z122 (his word 2026-12-07): an `Edit` of new logic needs no declaration any more (pinned in
+/// `guard_build_instruction_edit.rs`); what the gate still holds until one is made is a `Write` over an existing file.
 #[test]
-fn a_java_hand_edit_is_denied_by_the_real_binary() {
+fn a_whole_file_write_over_an_existing_java_file_is_denied_by_the_real_binary() {
     let home = scratch("deny");
     // The file must EXIST — otherwise the new-file allowance would let it
     // through and this test would pass for the wrong reason.
@@ -122,8 +124,8 @@ fn a_java_hand_edit_is_denied_by_the_real_binary() {
 
     let payload = serde_json::json!({
         "session_id": "s-deny",
-        "tool_name": "Edit",
-        "tool_input": { "file_path": target.to_string_lossy() }
+        "tool_name": "Write",
+        "tool_input": { "file_path": target.to_string_lossy(), "content": "class Main { int a; }" }
     })
     .to_string();
 
@@ -135,7 +137,7 @@ fn a_java_hand_edit_is_denied_by_the_real_binary() {
         .as_str()
         .or_else(|| v["permission"].as_str())
         .unwrap_or("");
-    assert_eq!("deny", decision, "a .java hand-edit must be denied; got {out}");
+    assert_eq!("deny", decision, "a Write over an existing .java file must be denied; got {out}");
 
     let reason = out.to_lowercase();
     assert!(reason.contains("jawata-author"), "the deny must name the authoring escape: {out}");
@@ -144,7 +146,7 @@ fn a_java_hand_edit_is_denied_by_the_real_binary() {
 }
 
 #[test]
-fn a_declared_authoring_window_lets_the_next_java_edit_through() {
+fn a_declared_authoring_window_lets_the_next_whole_file_write_through() {
     let home = scratch("window");
     let target = home.join("Main.java");
     std::fs::write(&target, "class Main {}").unwrap();
@@ -162,11 +164,11 @@ fn a_declared_authoring_window_lets_the_next_java_edit_through() {
         "declaring an authoring window must not itself be denied: {opened}"
     );
 
-    // 2. The SAME session's .java edit now passes.
+    // 2. The SAME session's Write over the existing .java file now passes.
     let edit = serde_json::json!({
         "session_id": "s-window",
-        "tool_name": "Edit",
-        "tool_input": { "file_path": target.to_string_lossy() }
+        "tool_name": "Write",
+        "tool_input": { "file_path": target.to_string_lossy(), "content": "class Main { int a; }" }
     })
     .to_string();
     let out = guard_says(&edit, &home);
@@ -175,14 +177,14 @@ fn a_declared_authoring_window_lets_the_next_java_edit_through() {
         .as_str()
         .or_else(|| v["permission"].as_str())
         .unwrap_or("");
-    assert_ne!("deny", decision, "an edit inside a declared window must pass; got {out}");
+    assert_ne!("deny", decision, "a write inside a declared window must pass; got {out}");
 
     // 3. A DIFFERENT session is not covered — the window is session-scoped, or
     //    it is a standing bypass one declaration away.
     let other = serde_json::json!({
         "session_id": "s-other",
-        "tool_name": "Edit",
-        "tool_input": { "file_path": target.to_string_lossy() }
+        "tool_name": "Write",
+        "tool_input": { "file_path": target.to_string_lossy(), "content": "class Main { int a; }" }
     })
     .to_string();
     let out2 = guard_says(&other, &home);

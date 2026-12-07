@@ -20,21 +20,31 @@
 //! lets the guard role go binary-live, the Cursor scripts be deleted, and
 //! Windows need no shell.
 //!
-//! # The rules, ported from the script generation
+//! # The rules
 //!
-//! 1. A `.java` hand-edit through `Edit`/`Write`/`MultiEdit` is **denied** and
-//!    redirected to jawata's refactoring tools.
-//! 2. A declared `jawata-fallback:` proceeds — the declaration is the audit
+//! Ported from the script generation, and changed once: until 28h-bugfixes z122
+//! (his word 2026-12-07) EVERY `.java` hand-edit was denied until a reason was
+//! declared. That blanket refusal is gone for an edit that carries its old and
+//! new text, because [`crate::editshape`] can judge those.
+//!
+//! 1. An `Edit`/`MultiEdit` of a `.java` file that **performs a refactoring a
+//!    tool performs** (a rename, an import, a visibility or parameter-list
+//!    change, an extraction, ...) is **denied by that tool's name**, inside an
+//!    authoring window too ([`judge_shaped`]). A declared failure of the tool
+//!    covers one such edit.
+//! 2. An `Edit`/`MultiEdit` that performs none of them is **authoring** and
+//!    passes with no declaration.
+//! 3. A `Write` over an **existing** `.java` file is denied until a `Bash` or
+//!    jawata shell command declares `jawata-author:`, which opens a short,
+//!    session-scoped window: the whole text is replaced and there is no pair to
+//!    judge, so new logic cannot be told from a refactoring done by hand. The
+//!    window is TTL-bounded so it cannot become a standing bypass.
+//! 4. A declared `jawata-fallback:` proceeds — the declaration is the audit
 //!    trail, not a bypass.
-//! 3. **Authoring is not refactoring.** Writing new Java is not a restructuring
-//!    jawata can express, and no text-level hook can tell the two apart (that
-//!    judgement needs the AST). So a `Bash` command declaring `jawata-author:`
-//!    opens a short, session-scoped window; `.java` edits inside it pass and are
-//!    logged. The window is TTL-bounded so it cannot become a standing bypass.
-//! 4. A `Write` to a path that does **not exist** passes: a brand-new file has
+//! 5. A `Write` to a path that does **not exist** passes: a brand-new file has
 //!    nothing to refactor.
 //!
-//! Rule 4 is the one that keeps this honest. Without it the gate would block
+//! Rule 5 is the one that keeps this honest. Without it the gate would block
 //! the creation of every new Java file in the project, which is authoring by
 //! definition.
 
@@ -171,17 +181,27 @@ pub fn judge_edit(
     if window_open {
         return EditVerdict::Allowed("inside a declared authoring window");
     }
+    // 28h-bugfixes z122 (his word 2026-12-07): new logic written by hand needs no declaration. An `Edit` or `MultiEdit`
+    // is asked here only after each of its text pairs was judged for the shape of a refactoring a tool performs, and
+    // refused by that tool's name when it had one ([`judge_shaped`], asked first by the pipeline). What is left is
+    // authoring, and refusing it until a reason was stamped cost a declaration on exactly the edits that were right.
+    if !tool_name.eq_ignore_ascii_case("Write") {
+        return EditVerdict::Allowed("new logic by hand, no refactoring a tool performs");
+    }
     // A brand-new file has nothing to refactor.
-    if tool_name.eq_ignore_ascii_case("Write") && !path_exists {
+    if !path_exists {
         return EditVerdict::Allowed("new file — nothing to refactor");
     }
+    // A `Write` over an existing file carries the whole text and no pair to judge, so new logic in it cannot be told
+    // from a rename or a move done by hand. It keeps the declaration.
     EditVerdict::Denied(format!(
-        "USE A JAWATA REFACTOR TOOL — hand-editing {edit_path} (a .java file) is blocked. \
-         Renaming, moving, extracting or changing a signature by hand misses references; \
-         rename_symbol / move / extract / change_method_signature do not. \
-         Authoring NEW code rather than restructuring? Declare a window: run a Bash command, \
-         or a call of the jawata shell tool, containing 'jawata-author: <reason>', then edit (session-scoped, logged). \
-         Or declare 'jawata-fallback: <why>' on this call; the declaration is the audit trail."
+        "USE Edit, OR A JAWATA REFACTOR TOOL — a Write over {edit_path} replaces a whole existing .java file, so it \
+         cannot be checked for a refactoring done by hand. Renaming, moving, extracting or changing a signature by \
+         hand misses references; rename_symbol / move / extract / change_method_signature do not. \
+         New logic goes in with Edit, which needs no declaration. To replace the whole file all the same, declare a \
+         window: run a Bash command, or a call of the jawata shell tool, containing 'jawata-author: <reason>', then \
+         write (session-scoped, logged). Or declare 'jawata-fallback: <why>' on this call; the declaration is the \
+         audit trail."
     ))
 }
 
@@ -325,24 +345,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_java_hand_edit_is_denied_and_told_where_to_go() {
-        match judge_edit("Edit", "/p/src/Main.java", "{}", false, true) {
+    fn a_whole_file_write_over_an_existing_java_file_is_denied_and_told_where_to_go() {
+        match judge_edit("Write", "/p/src/Main.java", "{}", false, true) {
             EditVerdict::Denied(reason) => {
                 assert!(reason.contains("rename_symbol"), "names the tools: {reason}");
                 assert!(reason.contains("jawata-author:"), "names the authoring escape");
                 assert!(reason.contains("jawata-fallback:"), "names the fallback escape");
+                assert!(reason.contains("Edit, which needs no declaration"), "says where new logic goes: {reason}");
             }
-            other => panic!("a .java hand-edit must be denied, got {other:?}"),
+            other => panic!("a Write over an existing .java file must be denied, got {other:?}"),
+        }
+    }
+
+    /// 28h-bugfixes z122 (his word 2026-12-07): the blanket refusal of a hand edit is dropped. An edit that carries its
+    /// old and new text was judged for a tool's refactoring before this is asked, so what reaches it is new logic.
+    #[test]
+    fn new_logic_by_edit_needs_no_declaration() {
+        for tool in ["Edit", "MultiEdit", "edit"] {
+            assert!(
+                matches!(judge_edit(tool, "A.java", "{}", false, true), EditVerdict::Allowed(_)),
+                "THE CLAIM: {tool} of new logic is refused until a reason is declared"
+            );
         }
     }
 
     #[test]
     fn every_editing_tool_is_covered() {
         for tool in ["Edit", "Write", "MultiEdit", "edit", "WRITE"] {
+            assert_ne!(
+                EditVerdict::NotApplicable,
+                judge_edit(tool, "A.java", "{}", false, true),
+                "{tool} must reach the gate"
+            );
+        }
+        for tool in ["Write", "WRITE"] {
             // `path_exists: true` so the new-file allowance cannot mask a gap.
             assert!(
                 matches!(judge_edit(tool, "A.java", "{}", false, true), EditVerdict::Denied(_)),
-                "{tool} must reach the gate"
+                "{tool} over an existing file must be denied"
             );
         }
     }
@@ -361,9 +401,9 @@ mod tests {
             judge_edit("Write", "New.java", "{}", false, false),
             EditVerdict::Allowed(_)
         ));
-        // ...but EDITING a file that exists is still a hand-edit.
+        // ...but WRITING over a file that exists replaces it whole, which is not a new file.
         assert!(matches!(
-            judge_edit("Edit", "New.java", "{}", false, false),
+            judge_edit("Write", "New.java", "{}", false, true),
             EditVerdict::Denied(_)
         ));
     }
@@ -379,13 +419,13 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_window_covers_the_edit_and_an_expired_one_does_not() {
+    fn a_declared_window_covers_the_whole_file_write_and_an_expired_one_does_not() {
         assert!(matches!(
-            judge_edit("Edit", "A.java", "{}", true, true),
+            judge_edit("Write", "A.java", "{}", true, true),
             EditVerdict::Allowed(_)
         ));
         assert!(matches!(
-            judge_edit("Edit", "A.java", "{}", false, true),
+            judge_edit("Write", "A.java", "{}", false, true),
             EditVerdict::Denied(_)
         ));
     }
@@ -393,7 +433,7 @@ mod tests {
     #[test]
     fn a_declared_fallback_proceeds() {
         assert!(matches!(
-            judge_edit("Edit", "A.java", r#"{"x":"jawata-fallback: porting a fixture"}"#, false, true),
+            judge_edit("Write", "A.java", r#"{"x":"jawata-fallback: porting a fixture"}"#, false, true),
             EditVerdict::Allowed(_)
         ));
     }
