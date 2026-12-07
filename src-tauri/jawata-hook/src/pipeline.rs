@@ -576,6 +576,18 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
             return emit_permission(client, true, String::new());
         }
         if let Some(path) = edit_path_in(payload) {
+            // 28h z122, the second half: a `Write` over an existing .java file has its old half on disk. Read it,
+            // and every run of lines that differs is a text pair judged below like an Edit's. A file that cannot be
+            // read as text, or a call with no text, is not compared and keeps the declaration.
+            let exists = std::path::Path::new(&path).exists();
+            let mut on_disk = if exists { crate::editgate::OnDisk::Unread } else { crate::editgate::OnDisk::Nothing };
+            let mut against_disk: Vec<(String, String)> = Vec::new();
+            if exists && tool.eq_ignore_ascii_case("Write") && crate::editgate::is_java_source(&path) {
+                if let (Ok(disk), Some(content)) = (std::fs::read_to_string(&path), crate::editgate::written_content(payload)) {
+                    against_disk = crate::editgate::pairs_against(&disk, &content);
+                    on_disk = crate::editgate::OnDisk::Compared;
+                }
+            }
             // D1: an edit that PERFORMS a refactoring a tool performs is refused by name - inside
             // an authoring window too, because the window is how forty-seven of them got through.
             if crate::editgate::is_editing_tool(&tool) && crate::editgate::is_java_source(&path) {
@@ -586,6 +598,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                     .and_then(|content| crate::editshape::classify_new_file(&content));
                 let shapes = crate::editgate::edit_pairs(payload)
                     .into_iter()
+                    .chain(against_disk)
                     // An old text inside a comment of the file is prose, whatever its words look like (28h-bugfixes z200).
                     .filter(|(old, _)| !old_text_in_comment(&path, old))
                     .filter_map(|(old, new)| crate::editshape::classify(&old, &new))
@@ -608,8 +621,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                 (Some(home), Some(session)) => crate::editgate::window_is_open(&home, &session),
                 _ => false,
             };
-            let exists = std::path::Path::new(&path).exists();
-            match crate::editgate::judge_edit(&tool, &path, payload, window_open, exists) {
+            match crate::editgate::judge_edit(&tool, &path, payload, window_open, on_disk) {
                 crate::editgate::EditVerdict::Denied(reason) => {
                     return emit_permission(client, false, reason)
                 }

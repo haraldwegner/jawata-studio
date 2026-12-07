@@ -6175,15 +6175,18 @@ fn build_rule_block(client: &str, servers: &[ManagedDeployServer]) -> String {
             .to_string(),
         String::new(),
         // 28h z122: this paragraph said "Editing a `.java` file by hand is blocked — use the
-        // tool", which the hook stopped doing in 58e0dd7. It now says what the hook does.
+        // tool", which the hook stopped doing in 58e0dd7. It says what the hook does, the
+        // whole-file write included, which is compared with the file on disk since the row's
+        // second half.
         "New logic goes into a `.java` file with `Edit` and needs no declaration. An edit that \
          PERFORMS a refactoring a tool performs (an import, a visibility or parameter-list \
          change, a rename, a deleted private member, an extracted range) is refused BY NAME, \
          inside an authoring window too; if the tool FAILS on your case, declare the failure \
          once — `jawata-author: <tool>: <what it did>` — and that declaration covers that one \
-         edit. A `Write` over an existing `.java` file replaces its whole text, which cannot be \
-         checked for a refactoring done by hand, so it needs `jawata-author: <narrow reason>`; \
-         a `Write` of a new file needs none. The tools:"
+         edit. A `Write` over an existing `.java` file is compared with the file on disk and \
+         judged the same way, each run of changed lines like one edit; only where that file \
+         cannot be read as text does the write need `jawata-author: <narrow reason>`. A `Write` \
+         of a new file needs none. The tools:"
             .to_string(),
         "- Rename a symbol (updates ALL references) → `rename_symbol`".to_string(),
         "- Move a class / pull a member up or down → `move` / `hierarchy`".to_string(),
@@ -12867,9 +12870,15 @@ mod tests {
                 block.contains("refused BY NAME") && block.contains("jawata-author: <tool>: <what it did>"),
                 "{client}: the block does not say that an edit doing a tool's refactoring is refused by name, and how a failed tool is declared"
             );
+            // The second half of the row: such a Write is compared with the file on disk, and only where that cannot be
+            // done does it wait for the declaration.
             assert!(
-                block.contains("A `Write` over an existing `.java` file") && block.contains("`jawata-author: <narrow reason>`"),
-                "{client}: the block does not say that a whole-file Write over an existing .java file needs the declaration"
+                block.contains("A `Write` over an existing `.java` file is compared with the file on disk"),
+                "{client}: the block does not say that a whole-file Write over an existing .java file is compared with the file on disk"
+            );
+            assert!(
+                block.contains("cannot be read as text") && block.contains("`jawata-author: <narrow reason>`"),
+                "{client}: the block does not say which whole-file Write still needs the declaration"
             );
         }
     }

@@ -235,10 +235,12 @@ fn a_java_text_search_in_agys_shell_tool_is_refused_and_a_plain_command_passes()
     passes(&machine.says("run_command", serde_json::json!({ "CommandLine": "ls -la" })), "a plain command");
 }
 
-/// 28h-bugfixes z122 (his word 2026-12-07): an edit that performs a tool's refactoring is refused by the tool's name and a
-/// whole-file overwrite is refused; new logic written by hand passes with no declaration.
+/// 28h-bugfixes z122 (his word 2026-12-07): an edit that performs a tool's refactoring is refused by the tool's name, and
+/// new logic written by hand passes with no declaration. Since the second half of the row the same holds for a whole-file
+/// overwrite, which is compared with the file on disk: the refactoring is refused by name, the new logic passes, and only
+/// an overwrite of a file that could not be read as text is refused outright.
 #[test]
-fn a_refactoring_by_hand_and_an_overwrite_of_a_java_file_are_refused_and_new_logic_a_new_or_other_file_pass() {
+fn a_refactoring_by_hand_is_refused_by_name_as_an_edit_and_as_an_overwrite_and_new_logic_a_new_or_other_file_pass() {
     let machine = Machine::new("edit");
     let java = machine.path("project/Main.java");
     std::fs::write(&java, "class Main {\n    int total() { return 0; }\n}\n").unwrap();
@@ -247,7 +249,29 @@ fn a_refactoring_by_hand_and_an_overwrite_of_a_java_file_are_refused_and_new_log
         serde_json::json!({ "Path": java, "Target": "    int total() { return 0; }", "Replacement": "    public int total() { return 0; }" }),
     ));
     assert!(by_name.contains("change_method_signature"), "the refusal does not name the tool that does it: {by_name}");
-    refusal(&machine.says("write_file", serde_json::json!({ "Path": java, "Content": "class Main {}\n", "Overwrite": true })));
+    let overwritten_by_name = refusal(&machine.says(
+        "write_file",
+        serde_json::json!({ "Path": java, "Content": "class Main {\n    public int total() { return 0; }\n}\n", "Overwrite": true }),
+    ));
+    assert!(
+        overwritten_by_name.contains("change_method_signature"),
+        "the same visibility change done as an overwrite of the whole file is not refused by the tool's name: {overwritten_by_name}"
+    );
+    passes(
+        &machine.says(
+            "write_file",
+            serde_json::json!({
+                "Path": java,
+                "Content": "class Main {\n    int total() { return 0; }\n\n    int twice(int n) {\n        return n + n;\n    }\n}\n",
+                "Overwrite": true,
+            }),
+        ),
+        "new logic written as an overwrite of the whole file",
+    );
+    let legacy = machine.path("project/Legacy.java");
+    std::fs::write(&legacy, b"class Legacy {\n    // gr\xFC\xDFe\n}\n").unwrap();
+    let not_compared = refusal(&machine.says("write_file", serde_json::json!({ "Path": legacy, "Content": "class Legacy {}\n", "Overwrite": true })));
+    assert!(not_compared.contains("could not be read"), "an overwrite of a file that is no readable text does not say why it was refused: {not_compared}");
     passes(
         &machine.says(
             "edit_file",

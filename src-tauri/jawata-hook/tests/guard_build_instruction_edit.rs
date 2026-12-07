@@ -3,8 +3,10 @@
 //! A chief engineer's BUILD instruction orders new logic that no refactoring tool performs; the developer writes it with
 //! its own editor. The `.java` edit gate refused every such edit until `jawata-author:` was declared. His ruling: the
 //! gate keeps refusing BY NAME an edit that performs a tool's refactoring, and the blanket refusal of new logic is dropped,
-//! so an `Edit` of new logic needs no declaration. What still needs one is a `Write` over an existing file: it replaces the
-//! whole text, so nothing can tell new logic in it from a rename or a move done by hand. These tests pin all three.
+//! so an `Edit` of new logic needs no declaration. A `Write` over an existing file replaces the whole text; since the second
+//! half of the row it is compared with the file on disk and judged like an Edit, so the same new logic passes that way too.
+//! What still needs a declaration is a `Write` over a file the hook could not read as text: with nothing to compare, nothing
+//! can tell new logic in it from a rename or a move done by hand. These tests pin all four.
 
 #[path = "../src/testdir.rs"]
 mod testdir;
@@ -139,6 +141,16 @@ fn main_java(home: &std::path::Path) -> std::path::PathBuf {
     target
 }
 
+/// Main.java as an editor with a one-byte encoding left it (`gr\xFC\xDFe` is "grüße" in ISO-8859-1 and no valid UTF-8):
+/// the hook cannot read it as text, so it has nothing to compare a whole-file write with. Since the second half of z122
+/// that is the one whole-file write that still waits for a declaration, which is what the declaration tests below need:
+/// over a readable file the write passes without one, and a test of the declaration would pass whatever the declaration did.
+fn main_java_not_readable_as_text(home: &std::path::Path) -> std::path::PathBuf {
+    let target = home.join("Main.java");
+    std::fs::write(&target, b"class Main {\n    // gr\xFC\xDFe\n    int total() { return 0; }\n}\n").unwrap();
+    target
+}
+
 const REASON: &str = "jawata-author: new method logic ordered by the chief engineer BUILD instruction";
 
 /// (a) THE CLAIM: an Edit of new method logic with no declaration is let through.
@@ -170,14 +182,26 @@ fn an_edit_that_performs_a_tools_refactoring_is_refused_by_name_inside_a_window_
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// (c) A Write over an existing file with no declaration is denied; the refusal names the declaration, the shell tools it
-/// can be made with (the word `shell`, for a hire without Bash), and that an Edit needs none.
+/// (c) THE SECOND HALF OF THE RULING (his order 2026-12-07 on the row left open): the same new logic written as a Write
+/// of the whole file passes with no declaration as well. The file on disk is the old text; what differs is the added
+/// method, and an added method is nobody's refactoring.
 #[test]
-fn a_whole_file_write_over_an_existing_file_is_denied_and_names_the_declaration() {
+fn the_same_new_logic_as_a_whole_file_write_needs_no_declaration() {
     let home = scratch("c");
     let target = main_java(&home);
     let out = guard_says(&whole_file_write("s-c", &target), &home, &[]);
-    assert_eq!("deny", decision_of(&out), "a Write over an existing .java file passed with no declaration: {out}");
+    assert_ne!("deny", decision_of(&out), "THE CLAIM: new method logic written as a whole-file Write was refused with no declaration: {out}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// (c2) A Write over a file that could not be compared, with no declaration, is denied; the refusal names the declaration,
+/// the shell tools it can be made with (the word `shell`, for a hire without Bash), and that an Edit needs none.
+#[test]
+fn a_whole_file_write_over_a_file_that_cannot_be_compared_is_denied_and_names_the_declaration() {
+    let home = scratch("c2");
+    let target = main_java_not_readable_as_text(&home);
+    let out = guard_says(&whole_file_write("s-c2", &target), &home, &[]);
+    assert_eq!("deny", decision_of(&out), "a Write over a .java file that could not be compared passed with no declaration: {out}");
     assert!(out.contains("jawata-author:"), "the refusal names the declaration: {out}");
     assert!(out.contains("shell"), "the refusal names the jawata shell tool, for a hire without Bash: {out}");
     assert!(out.contains("Edit"), "the refusal says that an Edit of new logic needs no declaration: {out}");
@@ -188,7 +212,7 @@ fn a_whole_file_write_over_an_existing_file_is_denied_and_names_the_declaration(
 #[test]
 fn one_bash_declaration_lets_the_whole_file_write_through() {
     let home = scratch("d1");
-    let target = main_java(&home);
+    let target = main_java_not_readable_as_text(&home);
     let s = "s-d1";
     let declared = guard_says(&bash(s, &format!("echo '{REASON}'")), &home, &[]);
     assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
@@ -201,7 +225,7 @@ fn one_bash_declaration_lets_the_whole_file_write_through() {
 #[test]
 fn one_declaration_through_the_mcp_jawata_shell_lets_the_whole_file_write_through() {
     let home = scratch("d2");
-    let target = main_java(&home);
+    let target = main_java_not_readable_as_text(&home);
     let s = "s-d2";
     let declared = guard_says(&tool(s, "mcp__jawata__shell", &format!("echo '{REASON}'")), &home, &[]);
     assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
@@ -214,7 +238,7 @@ fn one_declaration_through_the_mcp_jawata_shell_lets_the_whole_file_write_throug
 #[test]
 fn one_declaration_through_the_mcp_colon_shell_lets_the_whole_file_write_through() {
     let home = scratch("d3");
-    let target = main_java(&home);
+    let target = main_java_not_readable_as_text(&home);
     let s = "s-d3";
     let declared = guard_says(&tool(s, "MCP:shell", &format!("echo '{REASON}'")), &home, &[]);
     assert_ne!("deny", decision_of(&declared), "declaring must not be denied: {declared}");
@@ -228,7 +252,7 @@ fn one_declaration_through_the_mcp_colon_shell_lets_the_whole_file_write_through
 #[test]
 fn a_hires_declaration_opens_only_that_hires_window() {
     let home = scratch("e");
-    let target = main_java(&home);
+    let target = main_java_not_readable_as_text(&home);
     let s = "s-e";
     let hire = [("JAWATA_HIRE_PLAN", "plan-test")];
 
@@ -239,7 +263,7 @@ fn a_hires_declaration_opens_only_that_hires_window() {
 
     // the hire key stays separate: a declaration without the variable does not cover the hire's write
     let other_home = scratch("e-other");
-    let other_target = main_java(&other_home);
+    let other_target = main_java_not_readable_as_text(&other_home);
     let plain = guard_says(&bash(s, &format!("echo '{REASON}'")), &other_home, &[]);
     assert_ne!("deny", decision_of(&plain), "{plain}");
     let not_covered = guard_says(&whole_file_write(s, &other_target), &other_home, &hire);

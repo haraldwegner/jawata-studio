@@ -34,11 +34,14 @@
 //!    covers one such edit.
 //! 2. An `Edit`/`MultiEdit` that performs none of them is **authoring** and
 //!    passes with no declaration.
-//! 3. A `Write` over an **existing** `.java` file is denied until a `Bash` or
+//! 3. A `Write` over an **existing** `.java` file is **compared with the file
+//!    on disk** (28h z122, the second half): every run of lines that differs is
+//!    a text pair, judged by rules 1 and 2 like an `Edit`'s ([`pairs_against`]).
+//!    Only a file that cannot be read as text is still denied until a `Bash` or
 //!    jawata shell command declares `jawata-author:`, which opens a short,
-//!    session-scoped window: the whole text is replaced and there is no pair to
-//!    judge, so new logic cannot be told from a refactoring done by hand. The
-//!    window is TTL-bounded so it cannot become a standing bypass.
+//!    session-scoped window; there is then no old half to judge, so new logic
+//!    cannot be told from a refactoring done by hand. The window is TTL-bounded
+//!    so it cannot become a standing bypass.
 //! 4. A declared `jawata-fallback:` proceeds — the declaration is the audit
 //!    trail, not a bypass.
 //! 5. A `Write` to a path that does **not exist** passes: a brand-new file has
@@ -157,9 +160,90 @@ pub fn window_is_open(home: &Path, session_id: &str) -> bool {
     now.saturating_sub(opened) < WINDOW_TTL_SECS
 }
 
+/// What stands on disk where an editing call writes, as far as the caller of [`judge_edit`] found out.
+///
+/// It was a bare "the path exists" until 28h z122's second half. A `Write` over an existing file was then refused
+/// until a reason was declared, because a whole text has no old half to judge. The file on disk IS the old half:
+/// compared with the text written, each run of lines that differs is a text pair like an `Edit`'s
+/// ([`pairs_against`]), and those are judged before this gate is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnDisk {
+    /// No file: the call creates one.
+    Nothing,
+    /// A file that was read and compared with the text a `Write` carries; every differing run of lines went through
+    /// the shape check and none was refused.
+    Compared,
+    /// A file that was not compared: it could not be read as text, or the call carries no text.
+    Unread,
+}
+
+/// The text pairs a whole-file `Write` amounts to: every run of lines that differs between the file on disk and the
+/// text written, as (the lines on disk, the lines written), in file order.
+///
+/// A run that only ADDS lines has an empty first half, which the shape check reads as authoring, the way it reads an
+/// `Edit` that inserts. Equal texts give no pair. The comparison is by whole lines, with the longest run of lines both
+/// texts share kept in place, so a change at the top and one at the bottom are two pairs and not one pair holding the
+/// untouched middle. Past [`COMPARE_CELLS`] cells the table is not built and the differing middle is ONE pair: coarser,
+/// never silent.
+pub fn pairs_against(on_disk: &str, written: &str) -> Vec<(String, String)> {
+    let old: Vec<&str> = on_disk.lines().collect();
+    let new: Vec<&str> = written.lines().collect();
+    let mut start = 0;
+    while start < old.len() && start < new.len() && old[start] == new[start] {
+        start += 1;
+    }
+    let (mut old_end, mut new_end) = (old.len(), new.len());
+    while old_end > start && new_end > start && old[old_end - 1] == new[new_end - 1] {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    let (old, new) = (&old[start..old_end], &new[start..new_end]);
+    if old.is_empty() && new.is_empty() {
+        return Vec::new();
+    }
+    if old.len().saturating_mul(new.len()) > COMPARE_CELLS {
+        return vec![(old.join("\n"), new.join("\n"))];
+    }
+    // shared[i][j]: how many lines the rest of both texts, from line i and from line j, can keep in common.
+    let mut shared = vec![vec![0u32; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            shared[i][j] = if old[i] == new[j] { shared[i + 1][j + 1] + 1 } else { shared[i + 1][j].max(shared[i][j + 1]) };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut gone, mut come): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            if !gone.is_empty() || !come.is_empty() {
+                pairs.push((gone.join("\n"), come.join("\n")));
+                gone.clear();
+                come.clear();
+            }
+            i += 1;
+            j += 1;
+        } else if j < new.len() && (i == old.len() || shared[i][j + 1] >= shared[i + 1][j]) {
+            come.push(new[j]);
+            j += 1;
+        } else {
+            gone.push(old[i]);
+            i += 1;
+        }
+    }
+    if !gone.is_empty() || !come.is_empty() {
+        pairs.push((gone.join("\n"), come.join("\n")));
+    }
+    pairs
+}
+
+/// The most cells the comparison table of [`pairs_against`] may have: differing lines on disk times differing lines
+/// written. Four million is two thousand changed lines against two thousand, far past a hand-written file.
+pub const COMPARE_CELLS: usize = 4_000_000;
+
 /// Rule on one editing-tool call.
 ///
-/// `path_exists` is injected rather than probed here so the decision is
+/// `on_disk` is injected rather than probed here so the decision is
 /// testable without touching the filesystem — the new-file allowance is the
 /// branch most likely to regress silently, and a test that cannot exercise it
 /// is how the previous generation shipped half a guard.
@@ -168,7 +252,7 @@ pub fn judge_edit(
     edit_path: &str,
     payload: &str,
     window_open: bool,
-    path_exists: bool,
+    on_disk: OnDisk,
 ) -> EditVerdict {
     if !is_editing_tool(tool_name) || !is_java_source(edit_path) {
         return EditVerdict::NotApplicable;
@@ -188,21 +272,25 @@ pub fn judge_edit(
     if !tool_name.eq_ignore_ascii_case("Write") {
         return EditVerdict::Allowed("new logic by hand, no refactoring a tool performs");
     }
-    // A brand-new file has nothing to refactor.
-    if !path_exists {
-        return EditVerdict::Allowed("new file — nothing to refactor");
+    match on_disk {
+        // A brand-new file has nothing to refactor.
+        OnDisk::Nothing => EditVerdict::Allowed("new file — nothing to refactor"),
+        // 28h z122, the second half: the file on disk was the old text, every run of lines that differs was judged like
+        // an Edit's pair before this was asked, and none performs a refactoring a tool performs. What is left is authoring.
+        OnDisk::Compared => EditVerdict::Allowed("new logic by hand: compared with the file on disk, no refactoring a tool performs"),
+        // Nothing to compare with, so new logic in it cannot be told from a rename or a move done by hand. It keeps the
+        // declaration.
+        OnDisk::Unread => EditVerdict::Denied(format!(
+            "USE Edit, OR A JAWATA REFACTOR TOOL — a Write over {edit_path} replaces a whole existing .java file, and \
+             that file could not be read as text to compare the two, so the write cannot be checked for a refactoring \
+             done by hand. Renaming, moving, extracting or changing a signature by hand misses references; \
+             rename_symbol / move / extract / change_method_signature do not. \
+             New logic goes in with Edit, which needs no declaration. To replace the whole file all the same, declare a \
+             window: run a Bash command, or a call of the jawata shell tool, containing 'jawata-author: <reason>', then \
+             write (session-scoped, logged). Or declare 'jawata-fallback: <why>' on this call; the declaration is the \
+             audit trail."
+        )),
     }
-    // A `Write` over an existing file carries the whole text and no pair to judge, so new logic in it cannot be told
-    // from a rename or a move done by hand. It keeps the declaration.
-    EditVerdict::Denied(format!(
-        "USE Edit, OR A JAWATA REFACTOR TOOL — a Write over {edit_path} replaces a whole existing .java file, so it \
-         cannot be checked for a refactoring done by hand. Renaming, moving, extracting or changing a signature by \
-         hand misses references; rename_symbol / move / extract / change_method_signature do not. \
-         New logic goes in with Edit, which needs no declaration. To replace the whole file all the same, declare a \
-         window: run a Bash command, or a call of the jawata shell tool, containing 'jawata-author: <reason>', then \
-         write (session-scoped, logged). Or declare 'jawata-fallback: <why>' on this call; the declaration is the \
-         audit trail."
-    ))
 }
 
 // ---- D1 / D2: the shape of the edit, and the exception that covers one ------------------------
@@ -345,16 +433,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_whole_file_write_over_an_existing_java_file_is_denied_and_told_where_to_go() {
-        match judge_edit("Write", "/p/src/Main.java", "{}", false, true) {
+    fn a_whole_file_write_over_a_file_that_could_not_be_compared_is_denied_and_told_where_to_go() {
+        match judge_edit("Write", "/p/src/Main.java", "{}", false, OnDisk::Unread) {
             EditVerdict::Denied(reason) => {
                 assert!(reason.contains("rename_symbol"), "names the tools: {reason}");
                 assert!(reason.contains("jawata-author:"), "names the authoring escape");
                 assert!(reason.contains("jawata-fallback:"), "names the fallback escape");
                 assert!(reason.contains("Edit, which needs no declaration"), "says where new logic goes: {reason}");
+                assert!(reason.contains("could not be read"), "says why this write was not compared: {reason}");
             }
-            other => panic!("a Write over an existing .java file must be denied, got {other:?}"),
+            other => panic!("a Write over an existing .java file that was not compared must be denied, got {other:?}"),
         }
+    }
+
+    /// 28h z122, the second half: a whole-file write that was compared with the file on disk, and in which no run of
+    /// changed lines performs a tool's refactoring, is authoring and needs no declaration.
+    #[test]
+    fn a_whole_file_write_that_was_compared_with_the_file_on_disk_needs_no_declaration() {
+        assert!(
+            matches!(judge_edit("Write", "A.java", "{}", false, OnDisk::Compared), EditVerdict::Allowed(_)),
+            "THE CLAIM: a compared whole-file write of new logic is refused until a reason is declared"
+        );
+    }
+
+    #[test]
+    fn the_same_text_gives_no_pair_and_one_changed_line_gives_one() {
+        let file = "class A {\n    int a;\n    int b;\n}\n";
+        assert_eq!(Vec::<(String, String)>::new(), pairs_against(file, file), "equal texts were given a pair");
+        assert_eq!(
+            vec![("    int b;".to_string(), "    long b;".to_string())],
+            pairs_against(file, "class A {\n    int a;\n    long b;\n}\n"),
+            "one changed line is one pair of that line alone"
+        );
+    }
+
+    #[test]
+    fn two_changes_far_apart_are_two_pairs_and_the_lines_between_them_are_in_neither() {
+        let on_disk = "class A {\n    private int a() { return 1; }\n\n    int keep() { return 0; }\n\n    void old() {}\n}\n";
+        let written = "class A {\n    public int a() { return 1; }\n\n    int keep() { return 0; }\n\n    void fresh() { keep(); }\n}\n";
+        assert_eq!(
+            vec![
+                ("    private int a() { return 1; }".to_string(), "    public int a() { return 1; }".to_string()),
+                ("    void old() {}".to_string(), "    void fresh() { keep(); }".to_string()),
+            ],
+            pairs_against(on_disk, written),
+            "THE CLAIM: a change at the top and one at the bottom are judged as one pair holding the untouched middle"
+        );
+    }
+
+    #[test]
+    fn added_lines_are_a_pair_with_nothing_on_the_disk_side_which_the_shape_check_reads_as_authoring() {
+        let on_disk = "class A {\n    int a() { return 1; }\n}\n";
+        let written = "class A {\n    int a() { return 1; }\n\n    int b() { return a() + 1; }\n}\n";
+        let pairs = pairs_against(on_disk, written);
+        assert_eq!(1, pairs.len(), "{pairs:?}");
+        assert_eq!("", pairs[0].0, "added lines have nothing on the disk side: {pairs:?}");
+        assert!(pairs[0].1.contains("int b()"), "{pairs:?}");
+        assert_eq!(None, crate::editshape::classify(&pairs[0].0, &pairs[0].1), "an added method was read as a tool's refactoring");
+    }
+
+    #[test]
+    fn past_the_table_limit_the_differing_middle_is_one_pair_and_nothing_is_dropped() {
+        let lines = |prefix: &str, count: usize| (0..count).map(|n| format!("    int {prefix}{n};")).collect::<Vec<_>>().join("\n");
+        let side = 2_001; // 2_001 * 2_001 lines is past COMPARE_CELLS
+        let on_disk = format!("class A {{\n{}\n}}\n", lines("old", side));
+        let written = format!("class A {{\n{}\n}}\n", lines("new", side));
+        let pairs = pairs_against(&on_disk, &written);
+        assert_eq!(1, pairs.len(), "past the limit the comparison answered {} pairs", pairs.len());
+        assert_eq!(side, pairs[0].0.lines().count(), "lines of the file on disk were dropped");
+        assert_eq!(side, pairs[0].1.lines().count(), "lines of the written text were dropped");
     }
 
     /// 28h-bugfixes z122 (his word 2026-12-07): the blanket refusal of a hand edit is dropped. An edit that carries its
@@ -363,7 +510,7 @@ mod tests {
     fn new_logic_by_edit_needs_no_declaration() {
         for tool in ["Edit", "MultiEdit", "edit"] {
             assert!(
-                matches!(judge_edit(tool, "A.java", "{}", false, true), EditVerdict::Allowed(_)),
+                matches!(judge_edit(tool, "A.java", "{}", false, OnDisk::Unread), EditVerdict::Allowed(_)),
                 "THE CLAIM: {tool} of new logic is refused until a reason is declared"
             );
         }
@@ -374,36 +521,36 @@ mod tests {
         for tool in ["Edit", "Write", "MultiEdit", "edit", "WRITE"] {
             assert_ne!(
                 EditVerdict::NotApplicable,
-                judge_edit(tool, "A.java", "{}", false, true),
+                judge_edit(tool, "A.java", "{}", false, OnDisk::Unread),
                 "{tool} must reach the gate"
             );
         }
         for tool in ["Write", "WRITE"] {
-            // `path_exists: true` so the new-file allowance cannot mask a gap.
+            // A file that stands there and was not compared, so neither the new-file allowance nor the comparison can mask a gap.
             assert!(
-                matches!(judge_edit(tool, "A.java", "{}", false, true), EditVerdict::Denied(_)),
-                "{tool} over an existing file must be denied"
+                matches!(judge_edit(tool, "A.java", "{}", false, OnDisk::Unread), EditVerdict::Denied(_)),
+                "{tool} over an existing file that was not compared must be denied"
             );
         }
     }
 
     #[test]
     fn non_java_and_non_editing_calls_are_not_our_business() {
-        assert_eq!(EditVerdict::NotApplicable, judge_edit("Edit", "notes.md", "{}", false, true));
-        assert_eq!(EditVerdict::NotApplicable, judge_edit("Read", "A.java", "{}", false, true));
+        assert_eq!(EditVerdict::NotApplicable, judge_edit("Edit", "notes.md", "{}", false, OnDisk::Unread));
+        assert_eq!(EditVerdict::NotApplicable, judge_edit("Read", "A.java", "{}", false, OnDisk::Unread));
         // A path that merely mentions java is not a Java source file.
-        assert_eq!(EditVerdict::NotApplicable, judge_edit("Edit", "/java/notes.txt", "{}", false, true));
+        assert_eq!(EditVerdict::NotApplicable, judge_edit("Edit", "/java/notes.txt", "{}", false, OnDisk::Unread));
     }
 
     #[test]
     fn a_brand_new_file_passes_because_there_is_nothing_to_refactor() {
         assert!(matches!(
-            judge_edit("Write", "New.java", "{}", false, false),
+            judge_edit("Write", "New.java", "{}", false, OnDisk::Nothing),
             EditVerdict::Allowed(_)
         ));
         // ...but WRITING over a file that exists replaces it whole, which is not a new file.
         assert!(matches!(
-            judge_edit("Write", "New.java", "{}", false, true),
+            judge_edit("Write", "New.java", "{}", false, OnDisk::Unread),
             EditVerdict::Denied(_)
         ));
     }
@@ -421,11 +568,11 @@ mod tests {
     #[test]
     fn a_declared_window_covers_the_whole_file_write_and_an_expired_one_does_not() {
         assert!(matches!(
-            judge_edit("Write", "A.java", "{}", true, true),
+            judge_edit("Write", "A.java", "{}", true, OnDisk::Unread),
             EditVerdict::Allowed(_)
         ));
         assert!(matches!(
-            judge_edit("Write", "A.java", "{}", false, true),
+            judge_edit("Write", "A.java", "{}", false, OnDisk::Unread),
             EditVerdict::Denied(_)
         ));
     }
@@ -433,7 +580,7 @@ mod tests {
     #[test]
     fn a_declared_fallback_proceeds() {
         assert!(matches!(
-            judge_edit("Write", "A.java", r#"{"x":"jawata-fallback: porting a fixture"}"#, false, true),
+            judge_edit("Write", "A.java", r#"{"x":"jawata-fallback: porting a fixture"}"#, false, OnDisk::Unread),
             EditVerdict::Allowed(_)
         ));
     }

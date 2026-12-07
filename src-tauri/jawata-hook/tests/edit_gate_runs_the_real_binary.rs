@@ -112,15 +112,21 @@ fn scratch(name: &str) -> TestDir {
     TestDir::new(&format!("jawata-editgate-e2e-{name}"))
 }
 
+/// A `.java` file as an editor with a one-byte encoding left it: `gr\xFC\xDFe` is "grüße" in ISO-8859-1 and no valid
+/// UTF-8, so the hook cannot read the file as text and has nothing to compare a whole-file write with.
+const NOT_READABLE_AS_TEXT: &[u8] = b"class Main {\n    // gr\xFC\xDFe\n}\n";
+
 /// 28h-bugfixes z122 (his word 2026-12-07): an `Edit` of new logic needs no declaration any more (pinned in
-/// `guard_build_instruction_edit.rs`); what the gate still holds until one is made is a `Write` over an existing file.
+/// `guard_build_instruction_edit.rs`), and since the second half of that row a `Write` over an existing file is compared
+/// with the file on disk. What the gate still holds until a declaration is made is a `Write` over a file it could not
+/// compare with.
 #[test]
-fn a_whole_file_write_over_an_existing_java_file_is_denied_by_the_real_binary() {
+fn a_whole_file_write_over_a_java_file_that_cannot_be_compared_is_denied_by_the_real_binary() {
     let home = scratch("deny");
     // The file must EXIST — otherwise the new-file allowance would let it
     // through and this test would pass for the wrong reason.
     let target = home.join("Main.java");
-    std::fs::write(&target, "class Main {}").unwrap();
+    std::fs::write(&target, NOT_READABLE_AS_TEXT).unwrap();
 
     let payload = serde_json::json!({
         "session_id": "s-deny",
@@ -137,10 +143,11 @@ fn a_whole_file_write_over_an_existing_java_file_is_denied_by_the_real_binary() 
         .as_str()
         .or_else(|| v["permission"].as_str())
         .unwrap_or("");
-    assert_eq!("deny", decision, "a Write over an existing .java file must be denied; got {out}");
+    assert_eq!("deny", decision, "a Write over an existing .java file that could not be compared must be denied; got {out}");
 
     let reason = out.to_lowercase();
     assert!(reason.contains("jawata-author"), "the deny must name the authoring escape: {out}");
+    assert!(reason.contains("could not be read"), "the deny must say why this write was not compared: {out}");
 
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -149,7 +156,9 @@ fn a_whole_file_write_over_an_existing_java_file_is_denied_by_the_real_binary() 
 fn a_declared_authoring_window_lets_the_next_whole_file_write_through() {
     let home = scratch("window");
     let target = home.join("Main.java");
-    std::fs::write(&target, "class Main {}").unwrap();
+    // A file the hook cannot compare a write with: the one whole-file write that still waits for a declaration, so the
+    // window has something to open. Over a readable file the write passes with no window at all.
+    std::fs::write(&target, NOT_READABLE_AS_TEXT).unwrap();
 
     // 1. Declare the window with a Bash command, exactly as a user would.
     let declare = serde_json::json!({
@@ -194,6 +203,35 @@ fn a_declared_authoring_window_lets_the_next_whole_file_write_through() {
         .or_else(|| v2["permission"].as_str())
         .unwrap_or("");
     assert_eq!("deny", d2, "another session must NOT inherit the window; got {out2}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// 28h z122, the second half (his order 2026-12-07 on the open row "a whole-file overwrite of an existing Java file still
+/// needs the reason stamp"): a `Write` over an existing `.java` file is compared with the file on disk, and every run of lines
+/// that differs is judged the way an `Edit`'s text pair is. New logic passes with no declaration; a refactoring done by hand
+/// is refused by the tool's name, through a whole-file write as through an edit.
+#[test]
+fn a_whole_file_write_is_compared_with_the_file_on_disk_and_judged_like_an_edit() {
+    let home = scratch("compared");
+    let target = home.join("Slot.java");
+    let on_disk = "class Slot {\n    private long exitTs() {\n        return 1;\n    }\n}\n";
+    std::fs::write(&target, on_disk).unwrap();
+
+    // 1. NEW LOGIC: the same file with a method added. No window, no declaration.
+    let with_a_method = "class Slot {\n    private long exitTs() {\n        return 1;\n    }\n\n    long doubled() {\n        return exitTs() * 2;\n    }\n}\n";
+    let added = guard_says(&write_of("s-compared", &target, with_a_method), &home);
+    assert_ne!("deny", decision_of(&added), "THE CLAIM: a whole-file write that only adds new logic is refused until a reason is declared: {added}");
+
+    // 2. A REFACTORING BY HAND: the same file with one method's visibility changed. Refused, naming the tool.
+    let visibility_changed = "class Slot {\n    public long exitTs() {\n        return 1;\n    }\n}\n";
+    let refused = guard_says(&write_of("s-compared", &target, visibility_changed), &home);
+    assert_eq!("deny", decision_of(&refused), "a visibility change done through a whole-file write went through: {refused}");
+    assert!(refused.contains("change_method_signature"), "the refusal does not name the tool that does it: {refused}");
+
+    // 3. THE SAME TEXT AGAIN changes nothing and is nobody's refactoring.
+    let unchanged = guard_says(&write_of("s-compared", &target, on_disk), &home);
+    assert_ne!("deny", decision_of(&unchanged), "writing the text the file already holds was refused: {unchanged}");
 
     let _ = std::fs::remove_dir_all(&home);
 }
