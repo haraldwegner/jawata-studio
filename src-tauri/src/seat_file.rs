@@ -89,7 +89,9 @@ impl GateClass {
 /// instrument is optional.
 ///
 /// His ruling, which this encodes: *"the auditor and the communicator read text and use none;
-/// the architect must use them; the production seats already do."*
+/// the architect must use them; the production seats already do."* Amended by him 2026-12-07 for the
+/// auditor, which audits built work against its spec and so reads the code: *"Sure an autitor can
+/// read java. How can it else compare sprecs/requirements vs implementation?"*
 ///
 /// It is REQUIRED and it is CROSS-CHECKED against `tools`, because a field nothing reads is
 /// one more frontmatter line — a defect this project spent a whole checkpoint on, where every

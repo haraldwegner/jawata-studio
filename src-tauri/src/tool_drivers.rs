@@ -388,7 +388,9 @@ mod tests {
     fn the_additions_are_driven_too_and_are_not_the_contract() {
         let universe = surface_verbs();
         let seats = embedded();
-        for (tool, seat) in [("find_tests", "test-writer.md"), ("get_at_position", "debugger.md")] {
+        // find_tests: the auditor is the first seat that both writes and carries it since his word of 2026-12-07 gave it the code tools
+        // (it finds the test that goes red without a fix); the test writer drives it too.
+        for (tool, seat) in [("find_tests", "spec-auditor.md"), ("get_at_position", "debugger.md")] {
             assert!(!THE_ELEVEN.contains(&tool), "{tool} is an addition, not one of the eleven");
             assert_eq!(strict_driver(&seats, tool, &universe).map(|(n, _)| n).as_deref(), Some(seat), "{tool}");
         }

@@ -1310,16 +1310,24 @@ mod tests {
         // them; the production seats already do."* The architect is named in that sentence, so
         // its membership is asserted by name — if it ever drifts to `text` this fails loudly
         // rather than reporting a tidy count.
+        //
+        // AMENDED BY HIM 2026-12-07 (28h-bugfixes, z108), for the auditor: *"Sure an autitor can read java. How can it else compare
+        // sprecs/requirements vs implementation?"* The spec-auditor audits built work against its spec, so it reads the codebase
+        // and is a code seat; it is asserted by name, like the architect, so a drift back to `text` fails here.
         text.sort();
         code.sort();
         assert_eq!(
             text,
-            vec!["btw", "consultant", "observer", "report", "review", "spec-auditor", "spec-editor"],
+            vec!["btw", "consultant", "observer", "report", "review", "spec-editor"],
             "the text seats are the ones whose input is an ARTIFACT (the observer's is the window it is shown; btw's is the question)"
         );
         assert!(
             code.contains(&"architect".to_string()),
             "his ruling names the architect as a seat that MUST use the tools; it is {code:?}"
+        );
+        assert!(
+            code.contains(&"spec-auditor".to_string()),
+            "his word of 2026-12-07 makes the auditor a seat that reads the code; it is {code:?}"
         );
         assert_eq!(text.len() + code.len(), EMBEDDED_SEATS.len(), "every seat classified");
     }

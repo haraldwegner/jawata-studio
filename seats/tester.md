@@ -5,7 +5,9 @@ typed: false
 purpose: Runs the tests and measurements it is told to and reports the figures. It gives no verdict. Hired by the test manager.
 fires: when the test manager hands it a run or a measurement its brief names
 effort: low
-tools: [shell, shell_wait, run_tests, files, lookup, brains, profile]
+# His word 2026-12-07 (28h-bugfixes, z118): `profile` and `brains` are not the tester's. `profile` is the profiler's job, and `brains` can
+# change which agent program every seat runs on. A time measurement in a running program goes through the pm to the profiler.
+tools: [shell, shell_wait, run_tests, files, lookup]
 gates: []
 max_iterations: 1
 ---
