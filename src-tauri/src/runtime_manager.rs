@@ -271,8 +271,8 @@ pub enum RuntimePhase {
     Running,
     Failed,
     /// 28h-bugfixes 2b_0 S4: stopped, and waiting its turn in a fleet start, which brings the workspaces up one at a time. Only
-    /// what the screens read carries it ([`RuntimeStatusRecord::read_with_the_queue`]); no snapshot is ever stored in it, and it
-    /// is not live, since nothing of the workspace runs yet.
+    /// what the screens read carries it ([`RuntimeStatusRecord::read_with_the_queue`]); the one place a status is stored
+    /// (`persist_snapshot`) stores it as stopped, so no snapshot ever holds it; and it is not live, since nothing of the workspace runs yet.
     Queued,
 }
 
@@ -1843,7 +1843,12 @@ impl RuntimeManager {
         Ok(Some(status))
     }
 
-    fn persist_snapshot(&self, status: RuntimeStatusRecord) -> Result<(), String> {
+    fn persist_snapshot(&self, mut status: RuntimeStatusRecord) -> Result<(), String> {
+        // 2b_0, the architect's C2b finding 6: `Queued` is a reading for the screens, never stored state; this is the one place a status is
+        // stored, so a queued one is stored as what it is underneath, stopped.
+        if status.phase == RuntimePhase::Queued {
+            status.phase = RuntimePhase::Stopped;
+        }
         let snapshots = {
             let mut snapshots = self
                 .snapshots
@@ -2064,6 +2069,16 @@ mod tests {
             detail: "d".into(),
             exit_code: Some(3),
         }
+    }
+
+    /// 2b_0, the architect's C2b finding 6: `Queued` is what a screen reads while a fleet start holds a workspace, never a stored phase.
+    /// Until now only a comment kept it out of the snapshots; the one place that stores a status now stores it as what it is, stopped.
+    #[test]
+    fn a_queued_status_is_never_stored_as_queued() {
+        let manager = RuntimeManager::new(fake_paths());
+        let _ = manager.persist_snapshot(record_in(RuntimePhase::Queued));
+        let stored = manager.snapshots.lock().unwrap().get("p-1").map(|s| s.phase.clone());
+        assert_eq!(Some(RuntimePhase::Stopped), stored, "a queued status was stored as it is: a later reader would take it for stored state");
     }
 
     #[test]
