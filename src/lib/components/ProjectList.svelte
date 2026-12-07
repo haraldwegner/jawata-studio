@@ -590,7 +590,7 @@
    * failed is a fault whatever else is true; all running is running; some
    * running is partial; nothing running is stopped — including while things
    * are on their way up, because nothing is ready yet either way. */
-  type Phase = "running" | "stopped" | "starting" | "failed" | "partial";
+  type Phase = "running" | "stopped" | "starting" | "failed" | "partial" | "queued";
   function deriveWorkspacePhase(phases: Phase[]): Phase {
     if (phases.length === 0) return "stopped";
     if (phases.some((p) => p === "failed")) return "failed";
@@ -982,7 +982,7 @@
                           title={`${status?.detail ?? "stopped"}${status?.pid ? `\nprocess id ${status.pid}` : ""}\nRight-click the project for rename, move and delete.`}
                         >
                           <span class={`status-lamp ${status?.phase ?? "stopped"}`}></span>
-                          {status?.phase ?? "stopped"}
+                          {status?.phase === "queued" ? "waiting to start" : (status?.phase ?? "stopped")}
                         </span>
                         {#if unreadableRow}
                           <!-- jawata-studio#37. BESIDE the phase, never instead of it —

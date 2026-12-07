@@ -2536,8 +2536,14 @@ impl ManagerService {
             (settings, installed_runtime, release_status)
         };
         let projects = self.config_store.list_projects();
-        let runtime_statuses =
-            self.collect_runtime_statuses(&projects, &settings, installed_runtime.as_ref());
+        // 2b_0 S4: the dashboard is what the screen reads, so a workspace waiting its turn in a fleet start reads so here; the
+        // other readers of `collect_runtime_statuses` decide with the stored phase and keep it.
+        let queued = self.queued_starts_now();
+        let runtime_statuses: HashMap<String, RuntimeStatusRecord> = self
+            .collect_runtime_statuses(&projects, &settings, installed_runtime.as_ref())
+            .into_iter()
+            .map(|(id, status)| (id, status.read_with_the_queue(&queued)))
+            .collect();
         let suggested_workspace_name = self.suggest_next_workspace_name();
         let services_inventory = self.get_services_inventory_with(installed_runtime.as_ref());
         let workspace_runtime_settings = self.workspace_runtime_settings();
@@ -3039,10 +3045,12 @@ impl ManagerService {
             .get_project(project_id)
             .ok_or_else(|| format!("Unknown project id: {project_id}"))?;
         let settings = self.config_store.get_settings();
-        match self.resolve_runtime_reference(&project) {
-            Ok(reference) => self.runtime_manager.get_runtime_status(&reference),
-            Err(detail) => Ok(self.unresolved_runtime_status(&project, &settings, detail)),
-        }
+        let status = match self.resolve_runtime_reference(&project) {
+            Ok(reference) => self.runtime_manager.get_runtime_status(&reference)?,
+            Err(detail) => self.unresolved_runtime_status(&project, &settings, detail),
+        };
+        // 2b_0 S4: this is the screen's per-project poll, so a workspace waiting its turn in a fleet start reads so.
+        Ok(status.read_with_the_queue(&self.queued_starts_now()))
     }
 
     fn collect_runtime_statuses(
@@ -14541,6 +14549,47 @@ judge was never told to give"
         fs::write(&stand_in, b"a forwarder").unwrap();
         TEST_FORWARDER_SOURCE.with(|s| *s.borrow_mut() = Some(stand_in));
         service
+    }
+
+    /// 28h-bugfixes 2b_0 S4 (28hb-106, beside 28hb-98): during a fleet start the Dashboard row of a
+    /// workspace that waits its turn reads "queued", which the row shows as "waiting to start", the
+    /// tray's word, and not "stopped". Both readings the screen takes say so: the per-project poll and
+    /// the dashboard. A workspace that is not in the queue still reads stopped, and once the queue is
+    /// empty the waiting one reads stopped again.
+    #[test]
+    fn a_workspace_waiting_its_turn_in_a_fleet_start_reads_waiting_on_its_dashboard_row() {
+        let dir = unique_tempdir("queued-row");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = RuntimeSource::LocalJar { jar_path: dir.join("jawata.jar").display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+        let add = |name: &str| {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: name.into(),
+                })
+                .expect("a project")
+        };
+        let orb = add("orb");
+        let patterns = add("patterns");
+
+        service.set_queued_starts(vec!["orb".to_string()]);
+        let polled = service.get_runtime_status(&orb.id).expect("a status");
+        let dashboard = service.load_dashboard().expect("a dashboard");
+        let not_queued = service.get_runtime_status(&patterns.id).expect("a status");
+        service.set_queued_starts(Vec::new());
+        let after = service.get_runtime_status(&orb.id).expect("a status");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(RuntimePhase::Queued, polled.phase, "the polled row of a waiting workspace: {polled:?}");
+        assert_eq!(crate::field_view::QUEUED_DETAIL, polled.detail);
+        let listed = &dashboard.runtime_statuses[&orb.id];
+        assert_eq!(RuntimePhase::Queued, listed.phase, "the dashboard's row of a waiting workspace: {listed:?}");
+        assert!(!listed.phase.is_live(), "a waiting workspace is not live: nothing of it runs yet");
+        assert_eq!(RuntimePhase::Stopped, not_queued.phase, "CONTROL: a workspace the fleet start does not hold reads stopped");
+        assert_eq!(RuntimePhase::Stopped, after.phase, "CONTROL: with the queue empty the row reads stopped again");
     }
 
     /// 28h-bugfixes D2: with no program for the one server, nothing is deployed and the run says why; no other shape is written.

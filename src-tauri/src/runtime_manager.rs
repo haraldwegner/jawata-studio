@@ -270,6 +270,10 @@ pub enum RuntimePhase {
     Starting,
     Running,
     Failed,
+    /// 28h-bugfixes 2b_0 S4: stopped, and waiting its turn in a fleet start, which brings the workspaces up one at a time. Only
+    /// what the screens read carries it ([`RuntimeStatusRecord::read_with_the_queue`]); no snapshot is ever stored in it, and it
+    /// is not live, since nothing of the workspace runs yet.
+    Queued,
 }
 
 impl RuntimePhase {
@@ -376,6 +380,17 @@ impl RuntimeStatusRecord {
             detail,
             exit_code: None,
         }
+    }
+
+    /// This status as a screen reads it while a fleet start holds `queued` (28h-bugfixes 2b_0 S4, 28hb-106): a stopped project
+    /// whose workspace waits its turn reads [`RuntimePhase::Queued`], in the words the tray uses for it. Any other phase speaks
+    /// for itself: one that runs, starts or failed is not waiting, whatever the queue says.
+    pub fn read_with_the_queue(mut self, queued: &[String]) -> Self {
+        if self.phase == RuntimePhase::Stopped && queued.iter().any(|waiting| waiting == &self.workspace_name) {
+            self.phase = RuntimePhase::Queued;
+            self.detail = crate::field_view::QUEUED_DETAIL.to_string();
+        }
+        self
     }
 }
 

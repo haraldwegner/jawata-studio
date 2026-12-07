@@ -1472,6 +1472,13 @@ button:disabled {
   box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.3);
 }
 
+/* 28h-bugfixes 2b_0 S4: stopped, and waiting its turn in a fleet start — the
+   stopped lamp with the starting ring, since it is on its way up. */
+.status-lamp.queued {
+  background: var(--muted);
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.3);
+}
+
 .status-lamp.running {
   background: var(--ok);
   box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.3);
@@ -1500,6 +1507,10 @@ button:disabled {
 .badge.starting {
   background: rgba(245, 158, 11, 0.22);
   color: var(--warn);
+}
+
+.badge.queued {
+  background: rgba(var(--line-rgb), 0.45);
 }
 
 .badge.running {

@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 /** Represents the current phase of a runtime instance. */
-export type RuntimePhase = "stopped" | "starting" | "running" | "failed";
+/** "queued": stopped, and waiting its turn in a fleet start (28h-bugfixes 2b_0 S4); the row shows it as "waiting to start". */
+export type RuntimePhase = "stopped" | "starting" | "running" | "failed" | "queued";
 /** Policy for handling application updates. */
 export type UpdatePolicy = "always" | "ask";
 /** Mode for merging MCP settings into client configurations. */

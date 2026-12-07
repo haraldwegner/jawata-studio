@@ -1358,7 +1358,8 @@ fn phase_glyph(phase: &RuntimePhase) -> &'static str {
     match phase {
         RuntimePhase::Running => "●",   // solid       — running
         RuntimePhase::Starting => "◐",  // half-filled — transitioning
-        RuntimePhase::Stopped => "○",   // hollow      — off
+        // hollow — off; a workspace waiting its turn in a fleet start is not running yet either
+        RuntimePhase::Stopped | RuntimePhase::Queued => "○",
         RuntimePhase::Failed => "✗",    // ballot X    — error
     }
 }
