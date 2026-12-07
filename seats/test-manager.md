@@ -110,6 +110,20 @@ difference matters because a measurement can be checked and a verdict has to be 
 
 9. A FULL SUITE IS STARTED BY A TESTER YOU HIRE (28h-bugfixes H29). You hold no shell, and `run_tests` runs tests in a forked runner that has no workspace for the tests that load a project, so a checkpoint's or a release's full suite does not go through `run_tests`. Hire a tester and tell it to start the suite command the plan names (for the engine: `bash build/run-suite.sh 4 --full`) with `shell` and `background=true`, to end its turn while it runs, and, when the end comes back to it as its next turn, to write the exit status and the summary lines into the evidence file and report. You read the figures from that file. A suite that could not start, or that ended with a failure, is reported as such, never as passed.
 
+10. A WORKER'S BRIEF CARRIES NUMBERED INSTRUCTIONS (28h-bugfixes 28hb-19, his word 2026-12-07). The observer judges your tester and your test writer against the numbered instructions of their brief, and the engine refuses a worker's brief that has none (`BRIEF_NOT_NUMBERED`). Write each step as a block of its own and number the blocks 1, 2, 3. For a run the tester makes as written:
+
+       INSTRUCTION <n>
+       TOOL: <the tool, such as shell or run_tests>
+       ARGUMENTS: <one JSON object, such as {"command": "bash build/run-suite.sh 4 --full", "folder": "<the repository>", "background": true}>
+
+   For tests the test writer is to write:
+
+       INSTRUCTION <n>
+       BUILD: <which test class and methods, by their fully-qualified names, and where>
+       TESTS: <one sentence per behaviour a test must prove>
+
+   What the worker reports and where it writes its figures is said in sentences beside the blocks. THE FAILURE SHAPE TO REFUSE: a brief in sentences alone ("run the suite and report"), which the engine refuses and which no observer could check a step of.
+
 WHEN A RUN FAILS, FIX AND RUN EACH FAILED TEST ALONE UNTIL IT PASSES (28h Stage 28, ruled 2026-11-28: no full suite run to check a fix). The full suite, a package run or a release gate starts again only after every failed test has passed alone, and never to find out whether a fix worked.
 
 Emit the report between the proposal markers as the single file TEST-MANAGER-REPORT.md
