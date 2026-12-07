@@ -14,6 +14,7 @@
   import ContextMenu from "./ContextMenu.svelte";
   import { deployStatusLines } from "../deployStatus";
   import { deployLabels } from "../deployLabels";
+  import { deriveWorkspacePhase, phaseWord, type Phase } from "../workspacePhase";
   import { rowUnreadableTitle, unreadableTitle } from "../unreadableTitle";
 
   interface ContextMenuItem {
@@ -586,18 +587,9 @@
    * Harald, dogfooding v4.2.3: "amber does not make sense for a mixed setup
    * either ... some are running" is a state of its own.
    *
-   * Same four answers as the tray, in the same order of precedence: anything
-   * failed is a fault whatever else is true; all running is running; some
-   * running is partial; nothing running is stopped — including while things
-   * are on their way up, because nothing is ready yet either way. */
-  type Phase = "running" | "stopped" | "starting" | "failed" | "partial" | "queued";
-  function deriveWorkspacePhase(phases: Phase[]): Phase {
-    if (phases.length === 0) return "stopped";
-    if (phases.some((p) => p === "failed")) return "failed";
-    if (phases.every((p) => p === "running")) return "running";
-    if (phases.some((p) => p === "running")) return "partial";
-    return "stopped";
-  }
+   * Same answers as the tray, in the same order of precedence; the rule itself
+   * lives in `../workspacePhase.ts` (with its tests), where a workspace waiting
+   * its turn in a fleet start reads "waiting to start" (2b_0 C2b finding 1). */
 
   $: phases = projects.map((project) => runtimeStatuses[project.id]?.phase ?? "stopped");
   $: aggregatePhase = deriveWorkspacePhase(phases as Phase[]);
@@ -606,6 +598,8 @@
       ? "all running"
       : aggregatePhase === "stopped"
         ? "all stopped"
+        : aggregatePhase === "queued"
+          ? "waiting to start"
         : aggregatePhase === "failed"
           ? "degraded"
           // The RUNNING count alone. It first read "33 of 230 running", and the 230
@@ -872,7 +866,7 @@
               {/if}
               <span class={`badge workspace-status ${workspace.phase}`}>
                 <span class={`status-lamp ${workspace.phase}`}></span>
-                {workspace.phase}
+                {phaseWord(workspace.phase)}
               </span>
               {#if workspace.unreadable}
                 <!-- jawata-studio#24. Beside the phase, never instead of it: the
@@ -982,7 +976,7 @@
                           title={`${status?.detail ?? "stopped"}${status?.pid ? `\nprocess id ${status.pid}` : ""}\nRight-click the project for rename, move and delete.`}
                         >
                           <span class={`status-lamp ${status?.phase ?? "stopped"}`}></span>
-                          {status?.phase === "queued" ? "waiting to start" : (status?.phase ?? "stopped")}
+                          {phaseWord(status?.phase)}
                         </span>
                         {#if unreadableRow}
                           <!-- jawata-studio#37. BESIDE the phase, never instead of it —
