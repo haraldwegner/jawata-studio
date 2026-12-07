@@ -1094,11 +1094,17 @@ pub fn canary_tooltip(
                 .map(|r| r.workspace.clone())
                 .collect();
             names.sort();
-            if names.is_empty() {
-                format!("jawata — {live} running")
-            } else {
-                format!("jawata — {live} running; still starting: {}", names.join(", "))
+            let mut words = format!("jawata — {live} running");
+            if !names.is_empty() {
+                words.push_str(&format!("; still starting: {}", names.join(", ")));
             }
+            // 28hb-98: what a fleet start has not reached yet is named too, or the words say
+            // "1 running" over a mark that says more is coming.
+            let waiting = waiting_to_start(results);
+            if !waiting.is_empty() {
+                words.push_str(&format!("; waiting to start: {}", waiting.join(", ")));
+            }
+            words
         }
 
         CanaryHealth::Loading => {
@@ -1116,6 +1122,14 @@ pub fn canary_tooltip(
                 })
                 .collect();
             names.sort();
+            // 28hb-98: the workspaces a fleet start has not reached yet, named after the ones
+            // that are importing.
+            let waiting = waiting_to_start(results);
+            let waiting = if waiting.is_empty() {
+                String::new()
+            } else {
+                format!("; waiting to start: {}", waiting.join(", "))
+            };
             if names.is_empty() {
                 // The SAME guard the Degraded branch below carries, and it was missing
                 // here: a verdict with nothing to name renders "still starting: " with
@@ -1123,9 +1137,9 @@ pub fn canary_tooltip(
                 // Reachable whenever the verdict is Loading and no result carries the
                 // `loading` flag — the two are decided in different places, so nothing
                 // makes them agree.
-                return "jawata — still starting".to_string();
+                return format!("jawata — still starting{waiting}");
             }
-            format!("jawata — still starting: {}", names.join(", "))
+            format!("jawata — still starting: {}{waiting}", names.join(", "))
         }
 
         CanaryHealth::Degraded => {
@@ -1200,13 +1214,96 @@ pub fn verdict_for(
     switched_off: usize,
     now_millis: u64,
 ) -> CanaryHealth {
-    let relevant: Vec<CanaryResult> = board
+    let mut relevant: Vec<CanaryResult> = board
         .iter()
         .filter(|result| probing.iter().any(|name| name == &result.workspace))
         .cloned()
         .collect();
+    // 28hb-98: AND NOBODY SUPPOSED TO RUN IS LEFT OUT. A workspace that was started a moment
+    // ago is being probed and has no reading yet, and a verdict over the readings alone
+    // answered for the others only: two healthy and a third just started read "all healthy"
+    // until the next round had asked the third. With some readings and not all, the one that
+    // has none is on its way up as far as anyone knows. With no reading at all the answer
+    // stays "not probed yet", which is what it is.
+    if !relevant.is_empty() {
+        for name in probing {
+            if !relevant.iter().any(|row| &row.workspace == name) {
+                relevant.push(on_its_way_up(name, "no reading yet", now_millis));
+            }
+        }
+    }
     let health = canary_health(&relevant, now_millis);
     fold_switched_off(health, relevant.len(), switched_off)
+}
+
+/// A row for a workspace that is supposed to run and cannot be asked yet, saying why in both details.
+fn on_its_way_up(workspace: &str, detail: &str, now_millis: u64) -> CanaryResult {
+    CanaryResult {
+        workspace: workspace.to_string(),
+        url: String::new(),
+        recall_ok: false,
+        recall_detail: detail.to_string(),
+        compiler_ok: false,
+        compiler_detail: detail.to_string(),
+        green: false,
+        starting: true,
+        loading: false,
+        loading_since_millis: None,
+        checked_at_millis: now_millis,
+        workspace_readable: true,
+        recall_millis: 0,
+    }
+}
+
+/// What a workspace that is waiting its turn in a fleet start reads as, in both details of its row.
+pub const QUEUED_DETAIL: &str = "waiting its turn to be started";
+
+/// The readings a verdict is taken over while a fleet start is still going (28hb-98).
+///
+/// Harald, 2026-12-07, watching three workspaces start one after another: *"the tray icon does
+/// not fit to the jawata status when starting: it was grey when the first workspace was starting
+/// and returned to blue and only then when the third was starting this greenish grey and after
+/// all really green"*. A fleet start brings the workspaces up ONE AT A TIME (REL44-12), so the
+/// ones still waiting their turn are stopped, and a stopped workspace was read as switched off by
+/// choice. One healthy and two waiting was therefore [`CanaryHealth::Reduced`], the ring on the
+/// company blue, which says "nothing more is coming" over a machine about to start two more.
+///
+/// A workspace in `queued` is ON ITS WAY UP whatever its last reading said: a reload leaves a
+/// green reading behind that is about a process which no longer exists. One with no reading gets
+/// a row, so the verdict is never taken over a set that leaves it out.
+pub fn with_queued_starting(
+    mut board: Vec<CanaryResult>,
+    queued: &[String],
+    now_millis: u64,
+) -> Vec<CanaryResult> {
+    for name in queued {
+        if !board.iter().any(|row| &row.workspace == name) {
+            board.push(on_its_way_up(name, QUEUED_DETAIL, now_millis));
+        }
+        for row in board.iter_mut().filter(|row| &row.workspace == name) {
+            row.green = false;
+            row.starting = true;
+            row.loading = false;
+            row.loading_since_millis = None;
+            row.recall_ok = false;
+            row.compiler_ok = false;
+            row.recall_detail = QUEUED_DETAIL.to_string();
+            row.compiler_detail = QUEUED_DETAIL.to_string();
+            row.checked_at_millis = now_millis;
+        }
+    }
+    board
+}
+
+/// The workspaces of a board that are waiting their turn to be started, sorted, as the words of a verdict name them.
+fn waiting_to_start(results: &[CanaryResult]) -> Vec<String> {
+    let mut names: Vec<String> = results
+        .iter()
+        .filter(|r| r.starting && r.recall_detail == QUEUED_DETAIL)
+        .map(|r| r.workspace.clone())
+        .collect();
+    names.sort();
+    names
 }
 
 pub fn fold_switched_off(health: CanaryHealth, probed: usize, switched_off: usize) -> CanaryHealth {
@@ -2455,6 +2552,84 @@ mod tests {
             checked_at_millis: 0,
             recall_millis: millis,
         }
+    }
+
+    /// 28hb-98, his report of 2026-12-07: *"it was grey when the first workspace was starting and
+    /// returned to blue and only then when the third was starting this greenish grey and after all
+    /// really green"*. The verdict over one fleet start of three workspaces, step by step, taken
+    /// as the service takes it: the board with the waiting workspaces read as on their way up,
+    /// over the workspaces that are supposed to run.
+    #[test]
+    fn over_a_fleet_start_the_verdict_never_says_this_is_how_it_stays() {
+        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|name| name.to_string()).collect() };
+        let starting = |workspace: &str| {
+            let mut row = reading(workspace, false, 0, false);
+            row.starting = true;
+            row
+        };
+        let green = |workspace: &str| reading(workspace, true, 10, false);
+        let verdict = |board: Vec<CanaryResult>, probing: &[&str], waiting: &[&str], switched_off: usize| {
+            verdict_for(&with_queued_starting(board, &names(waiting), 0), &names(probing), switched_off, 0)
+        };
+        let all = ["dev", "orb", "patterns"];
+
+        assert_eq!(
+            CanaryHealth::Loading,
+            verdict(vec![starting("dev")], &all, &["orb", "patterns"], 0),
+            "the first workspace is starting and two wait: nothing answers yet"
+        );
+        assert_eq!(
+            CanaryHealth::PartlyUp,
+            verdict(vec![green("dev")], &all, &["orb", "patterns"], 0),
+            "THE CLAIM: the first answers and two still wait their turn, which is where the tray went back to blue"
+        );
+        assert_eq!(
+            CanaryHealth::PartlyUp,
+            verdict(vec![green("dev"), starting("orb")], &all, &["patterns"], 0),
+            "the second is starting and the third waits"
+        );
+        assert_eq!(
+            CanaryHealth::PartlyUp,
+            verdict(vec![green("dev"), green("orb"), starting("patterns")], &all, &[], 0),
+            "the third is starting"
+        );
+        assert_eq!(
+            CanaryHealth::PartlyUp,
+            verdict(vec![green("dev"), green("orb")], &all, &[], 0),
+            "THE CLAIM: the third was started a moment ago and has no reading yet; it is not left out of the verdict"
+        );
+        assert_eq!(
+            CanaryHealth::Green,
+            verdict(vec![green("dev"), green("orb"), green("patterns")], &all, &[], 0),
+            "all three answer"
+        );
+        assert_eq!(
+            CanaryHealth::Unknown,
+            verdict(vec![], &all, &[], 0),
+            "CONTROL: with no reading at all the answer stays 'not probed yet'"
+        );
+        assert_eq!(
+            CanaryHealth::Reduced,
+            verdict(vec![green("dev")], &["dev"], &[], 2),
+            "CONTROL: one healthy and two off with NO fleet start going is the settled state, as before"
+        );
+        assert_eq!(
+            CanaryHealth::PartlyUp,
+            verdict(vec![green("dev"), green("orb")], &["dev", "orb"], &["orb"], 0),
+            "a reload leaves a green reading of a process that is gone: a waiting workspace is not healthy by it"
+        );
+
+        let one_up = with_queued_starting(vec![green("dev")], &names(&["patterns", "orb"]), 0);
+        assert_eq!(
+            "jawata — 1 running; waiting to start: orb, patterns",
+            canary_tooltip(CanaryHealth::PartlyUp, &one_up, &[], 0),
+            "the words name what is still to come"
+        );
+        let none_up = with_queued_starting(vec![starting("dev")], &names(&["orb"]), 0);
+        assert_eq!(
+            "jawata — still starting; waiting to start: orb",
+            canary_tooltip(CanaryHealth::Loading, &none_up, &[], 0)
+        );
     }
 
     /// studio#26, the whole point of the fast lane: a workspace that was green

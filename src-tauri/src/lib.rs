@@ -844,8 +844,9 @@ pub fn run() {
                         // Affordable because it asks nobody anything, and the tray applier
                         // already skips a repaint when the verdict has not moved.
                         let _ = woke_on_a_change;
-                        let (health, switched_off) = state.manager_service.verdict_now();
-                        let board = state.manager_service.canary_board();
+                        // 28hb-98: the words are made from the readings the verdict was taken
+                        // over, which hold the workspaces a fleet start has not reached yet.
+                        let (health, switched_off, board) = state.manager_service.verdict_now();
                         let tooltip = field_view::canary_tooltip(
                             health,
                             &board,
@@ -1181,7 +1182,7 @@ fn run_canary_round<R: Runtime>(app: &AppHandle<R>) -> field_view::CanaryHealth 
     let results = app
         .state::<AppState>()
         .manager_service
-        .canary_round_marked(&population.probe);
+        .canary_round_marked(&population);
     let probed = results.len();
     let health = app.state::<AppState>().manager_service.publish_canary(results);
     let health = field_view::fold_switched_off(health, probed, population.switched_off.len());

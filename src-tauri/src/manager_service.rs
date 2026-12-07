@@ -329,9 +329,15 @@ struct ProbeRuntime {
 /// A workspace counts as supposed-to-run if ANY of its projects is in a phase other than
 /// `Stopped` — projects sharing a workspace name are one resident, so one member wanting
 /// to be up means the resident should be up.
+///
+/// 28hb-98: a workspace a running fleet start has not reached yet is stopped, and it is NOT
+/// stopped by choice: it is `queued_starts`, about to be started. It is supposed to run, so it is
+/// in `probe`, and it is named in `queued` so that a verdict reads it as on its way up. Counted
+/// as switched off, it turned the tray to "this is how it stays" in the middle of a start.
 fn partition_by_intent(
     servers: Vec<ManagedDeployServer>,
     statuses: &HashMap<String, RuntimeStatusRecord>,
+    queued_starts: &[String],
 ) -> CanaryPopulation {
     let mut supposed: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for status in statuses.values() {
@@ -340,9 +346,19 @@ fn partition_by_intent(
         }
     }
 
-    let (probe, off): (Vec<ManagedDeployServer>, Vec<ManagedDeployServer>) = servers
-        .into_iter()
-        .partition(|server| supposed.contains(server.workspace_name.as_str()));
+    let mut queued: Vec<String> = Vec::new();
+    let (probe, off): (Vec<ManagedDeployServer>, Vec<ManagedDeployServer>) =
+        servers.into_iter().partition(|server| {
+            let name = server.workspace_name.as_str();
+            if supposed.contains(name) {
+                return true;
+            }
+            if queued_starts.iter().any(|waiting| waiting == name) {
+                queued.push(name.to_string());
+                return true;
+            }
+            false
+        });
 
     let mut switched_off: Vec<String> =
         off.into_iter().map(|server| server.workspace_name).collect();
@@ -350,9 +366,12 @@ fn partition_by_intent(
     // project insertion, which changes when a project is added elsewhere, and a tooltip
     // that reorders itself between rounds reads as movement.
     switched_off.sort();
+    queued.sort();
+    queued.dedup();
     CanaryPopulation {
         probe,
         switched_off,
+        queued,
     }
 }
 
@@ -366,6 +385,9 @@ fn partition_by_intent(
 pub(crate) struct CanaryPopulation {
     pub(crate) probe: Vec<ManagedDeployServer>,
     pub(crate) switched_off: Vec<String>,
+    /// 28hb-98: the workspaces of `probe` that are there only because a running fleet start is
+    /// about to start them; they have no process yet and read as on their way up.
+    pub(crate) queued: Vec<String>,
 }
 
 /// The keys that say how a client reaches a server. They are ours: none of them is carried over from the entry being replaced, so an
@@ -462,6 +484,11 @@ pub struct ManagerService {
     seats_redeploy_pending: Arc<Mutex<Option<String>>>,
     /// When a failed redeploy may be tried again: a retry every canary round would redeploy in a loop.
     seats_redeploy_retry_after: Arc<Mutex<Option<Instant>>>,
+    /// 28hb-98: the workspaces a running fleet start has not started yet. A fleet start brings them up one at a
+    /// time, so until its turn a workspace is stopped while it is about to run; the verdict reads this to tell
+    /// "waiting its turn" from "switched off". Set when the fleet start begins, one name taken out as each
+    /// workspace is started, emptied when the start ends however it ends.
+    queued_starts: Arc<Mutex<Vec<String>>>,
 }
 
 impl ManagerService {
@@ -515,9 +542,30 @@ impl ManagerService {
             engine_verbs_delay: None,
             seats_redeploy_pending,
             seats_redeploy_retry_after: Arc::new(Mutex::new(None)),
+            queued_starts: Arc::new(Mutex::new(Vec::new())),
         };
         service.write_forwarder_routes();
         service
+    }
+
+    /// 28hb-98: the workspaces a running fleet start has not started yet; empty when none is going.
+    pub(crate) fn queued_starts_now(&self) -> Vec<String> {
+        self.queued_starts.lock().map(|queue| queue.clone()).unwrap_or_default()
+    }
+
+    /// Replaces the queue of a fleet start and has the tray repaint: what is about to start changed.
+    fn set_queued_starts(&self, workspaces: Vec<String>) {
+        if let Ok(mut queue) = self.queued_starts.lock() {
+            *queue = workspaces;
+        }
+        crate::notify_runtime_changed();
+    }
+
+    /// Takes one workspace out of the queue: it is being started now, so its own phase speaks for it.
+    fn unqueue_start(&self, workspace: &str) {
+        if let Ok(mut queue) = self.queued_starts.lock() {
+            queue.retain(|waiting| waiting != workspace);
+        }
     }
 
     /// 28h D58 (a): where each workspace's engine listens, for the one server an agent session starts. Written on every workspace change
@@ -1041,6 +1089,33 @@ impl ManagerService {
                  (start them all at once) is read"
             );
         }
+        // 28hb-98: what this start is about to bring up is said BEFORE the first workspace is
+        // started, and each name is taken out as its workspace is started. Until its turn a
+        // workspace is stopped, and without this the tray read it as switched off by choice:
+        // one healthy and two waiting showed "this is how it stays" in the middle of a start.
+        // Only a workspace that is stopped now is queued; one that already runs is not waiting.
+        let mut to_start: Vec<String> = Vec::new();
+        for project in &projects {
+            let stopped = self
+                .resolve_runtime_reference(project)
+                .ok()
+                .and_then(|reference| self.runtime_manager.get_runtime_status(&reference).ok())
+                .map_or(true, |status| matches!(status.phase, RuntimePhase::Stopped));
+            if stopped && !to_start.contains(&project.workspace_name) {
+                to_start.push(project.workspace_name.clone());
+            }
+        }
+        // Emptied when this start ends, however it ends: a queue left behind would hold the
+        // tray at "waiting to start" for good.
+        struct QueueEmptiedAtTheEnd<'a>(&'a ManagerService);
+        impl Drop for QueueEmptiedAtTheEnd<'_> {
+            fn drop(&mut self) {
+                self.0.set_queued_starts(Vec::new());
+            }
+        }
+        self.set_queued_starts(to_start);
+        let _queue = QueueEmptiedAtTheEnd(self);
+
         let mut spawned_workspaces: HashSet<String> = HashSet::new();
         let mut previous: Option<ProjectRecord> = None;
         for project in projects {
@@ -1052,6 +1127,8 @@ impl ManagerService {
             }
             if first_of_its_workspace {
                 previous = Some(project.clone());
+                // Its turn has come: from here its own phase says what it is doing.
+                self.unqueue_start(&project.workspace_name);
             }
             match self.resolve_launch_request(&project) {
                 Ok(launch_request) => {
@@ -1772,7 +1849,7 @@ impl ManagerService {
             .ok()
             .flatten();
         let statuses = self.collect_runtime_statuses(&projects, &settings, installed.as_ref());
-        partition_by_intent(servers, &statuses)
+        partition_by_intent(servers, &statuses, &self.queued_starts_now())
     }
 
     /// D27: the tools the engine that is RUNNING offers: the first of at most three managed servers
@@ -2077,7 +2154,13 @@ impl ManagerService {
     /// The board is filtered to the residents actually being probed. A workspace just
     /// switched off still carries its last green reading, and counting that would answer
     /// "all healthy" over a set that no longer includes it.
-    pub(crate) fn verdict_now(&self) -> (crate::field_view::CanaryHealth, Vec<String>) {
+    ///
+    /// 28hb-98: the readings the verdict was taken over are handed back with it, so the words are
+    /// about the same rows: the board as last published does not hold the workspaces a fleet
+    /// start has not reached yet, and words made from it would say "1 running" and no more.
+    pub(crate) fn verdict_now(
+        &self,
+    ) -> (crate::field_view::CanaryHealth, Vec<String>, Vec<crate::field_view::CanaryResult>) {
         let population = self.canary_population();
         let probing: std::collections::HashSet<String> = population
             .probe
@@ -2092,13 +2175,20 @@ impl ManagerService {
                 result.starting = true;
             }
         }
+        // 28hb-98: a workspace a fleet start has not reached yet is on its way up, whatever the
+        // board last read of it.
+        let board = crate::field_view::with_queued_starting(
+            board,
+            &population.queued,
+            crate::field_view::now_millis(),
+        );
         let health = crate::field_view::verdict_for(
             &board,
             &probing,
             population.switched_off.len(),
             crate::field_view::now_millis(),
         );
-        (health, population.switched_off)
+        (health, population.switched_off, board)
     }
 
     pub(crate) fn refresh_workspace_readability(
@@ -2159,18 +2249,26 @@ impl ManagerService {
     /// Without the mark a resident whose process is up but not yet ready reads exactly
     /// like a broken one — it fails both questions — and the tray called it degraded for
     /// the whole of a five-to-ten-second start-up.
+    ///
+    /// 28hb-98: and with the workspaces a fleet start has not reached yet read as on their way
+    /// up. They have no process to ask, so the round's own answer for them is a refused
+    /// connection, which is what broken looks like too.
     pub(crate) fn canary_round_marked(
         &self,
-        servers: &[ManagedDeployServer],
+        population: &CanaryPopulation,
     ) -> Vec<crate::field_view::CanaryResult> {
         let coming_up = self.runtime_manager.workspaces_not_yet_ready();
-        let mut results = Self::canary_round_for(servers);
+        let mut results = Self::canary_round_for(&population.probe);
         for result in results.iter_mut() {
             if !result.green && coming_up.iter().any(|name| name == &result.workspace) {
                 result.starting = true;
             }
         }
-        results
+        crate::field_view::with_queued_starting(
+            results,
+            &population.queued,
+            crate::field_view::now_millis(),
+        )
     }
 
     /// Sprint 21a (item E): GC the historically scattered `.bak` files (dry-run first).
@@ -12549,7 +12647,7 @@ mod tests {
             ("p3", "dev", RuntimePhase::Running),
         ]);
 
-        let population = partition_by_intent(servers, &statuses);
+        let population = partition_by_intent(servers, &statuses, &[]);
 
         let probed: Vec<&str> = population
             .probe
@@ -12573,7 +12671,7 @@ mod tests {
         let servers = vec![url_server("orb", 1, "t", false)];
         let statuses = statuses_of(&[("p1", "orb", RuntimePhase::Failed)]);
 
-        let population = partition_by_intent(servers, &statuses);
+        let population = partition_by_intent(servers, &statuses, &[]);
 
         assert_eq!(1, population.probe.len(), "Failed is a fault, not a decision");
         assert!(population.switched_off.is_empty());
@@ -12583,7 +12681,7 @@ mod tests {
     fn starting_is_probed_too() {
         let servers = vec![url_server("orb", 1, "t", false)];
         let statuses = statuses_of(&[("p1", "orb", RuntimePhase::Starting)]);
-        assert_eq!(1, partition_by_intent(servers, &statuses).probe.len());
+        assert_eq!(1, partition_by_intent(servers, &statuses, &[]).probe.len());
     }
 
     #[test]
@@ -12598,7 +12696,7 @@ mod tests {
             ("p2", "orb", RuntimePhase::Running),
         ]);
 
-        let population = partition_by_intent(servers, &statuses);
+        let population = partition_by_intent(servers, &statuses, &[]);
 
         assert_eq!(1, population.probe.len());
         assert!(population.switched_off.is_empty());
@@ -12610,9 +12708,60 @@ mod tests {
         // unknown workspace has never been started in this session, so probing it would
         // manufacture exactly the fault this issue is about.
         let servers = vec![url_server("orb", 1, "t", false)];
-        let population = partition_by_intent(servers, &HashMap::new());
+        let population = partition_by_intent(servers, &HashMap::new(), &[]);
         assert!(population.probe.is_empty());
         assert_eq!(vec!["orb".to_string()], population.switched_off);
+    }
+
+    /// 28hb-98, his report of 2026-12-07: a fleet start brings the workspaces up one at a time, so
+    /// the ones it has not reached yet are stopped. They are about to run, which is not "switched
+    /// off": counted so, one healthy workspace and two waiting gave the tray's "this is how it
+    /// stays" in the middle of a start.
+    #[test]
+    fn a_workspace_waiting_its_turn_in_a_fleet_start_is_supposed_to_run_and_is_not_switched_off() {
+        let servers = || {
+            vec![
+                url_server("dev", 1, "t", false),
+                url_server("orb", 2, "t", false),
+                url_server("patterns", 3, "t", false),
+            ]
+        };
+        let statuses = statuses_of(&[
+            ("p1", "dev", RuntimePhase::Running),
+            ("p2", "orb", RuntimePhase::Stopped),
+            ("p3", "patterns", RuntimePhase::Stopped),
+        ]);
+        let waiting = vec!["patterns".to_string(), "orb".to_string()];
+
+        let during = partition_by_intent(servers(), &statuses, &waiting);
+        let settled = partition_by_intent(servers(), &statuses, &[]);
+
+        assert!(
+            during.switched_off.is_empty(),
+            "THE CLAIM: a workspace about to be started is named as switched off: {:?}",
+            during.switched_off
+        );
+        assert_eq!(vec!["orb".to_string(), "patterns".to_string()], during.queued, "named as waiting, sorted");
+        assert_eq!(3, during.probe.len(), "and part of what is supposed to run");
+        assert_eq!(
+            vec!["orb".to_string(), "patterns".to_string()],
+            settled.switched_off,
+            "CONTROL: with no fleet start going, the same two are off by choice"
+        );
+        assert!(settled.queued.is_empty());
+    }
+
+    /// 28hb-98: a workspace that already runs is not waiting, whatever the queue says: its own
+    /// phase speaks for it, and forcing it to "on its way up" would call a healthy one starting.
+    #[test]
+    fn a_running_workspace_named_in_the_queue_is_not_waiting() {
+        let servers = vec![url_server("dev", 1, "t", false)];
+        let statuses = statuses_of(&[("p1", "dev", RuntimePhase::Running)]);
+
+        let population = partition_by_intent(servers, &statuses, &["dev".to_string()]);
+
+        assert_eq!(1, population.probe.len());
+        assert!(population.queued.is_empty(), "a running workspace is read as waiting: {:?}", population.queued);
     }
 
     #[test]
@@ -12624,7 +12773,7 @@ mod tests {
             url_server("zeta", 1, "t", false),
             url_server("alpha", 2, "t", false),
         ];
-        let population = partition_by_intent(servers, &HashMap::new());
+        let population = partition_by_intent(servers, &HashMap::new(), &[]);
         assert_eq!(
             vec!["alpha".to_string(), "zeta".to_string()],
             population.switched_off
@@ -15053,6 +15202,52 @@ judge was never told to give"
             waited_for,
             order[..2].to_vec(),
             "one wait per workspace boundary, for the workspace started just before"
+        );
+    }
+
+    /// 28hb-98's wiring: while a fleet start waits before the next workspace, the workspaces it
+    /// has not started yet are queued, each leaves the queue when its turn comes, and the queue is
+    /// empty once the start has ended, also when the start ended in an error.
+    #[test]
+    fn the_fleet_start_says_which_workspaces_still_wait_their_turn() {
+        let dir = unique_tempdir("fleet-queue");
+        let service = service_over(&dir);
+        // A jar that does NOT exist, as in the test above: the loop walks every workspace and starts nothing.
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+            jar_path: display_path(&dir.join("absent.jar")),
+        };
+        service.config_store.write_settings(settings).unwrap();
+        for (name, workspace) in [("alpha", "first-ws"), ("gamma", "second-ws"), ("delta", "third-ws")] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: workspace.into(),
+                })
+                .expect("a project");
+        }
+        let mut order: Vec<String> = Vec::new();
+        for project in service.config_store.list_projects() {
+            if !order.contains(&project.workspace_name) {
+                order.push(project.workspace_name);
+            }
+        }
+        assert!(service.queued_starts_now().is_empty(), "the control: nothing is queued before a start");
+
+        let mut queued_at_each_wait: Vec<Vec<String>> = Vec::new();
+        let result = service.start_all_runtimes_waiting(&mut |_before| queued_at_each_wait.push(service.queued_starts_now()));
+
+        assert!(result.is_err(), "the control: no launch could succeed without a jar");
+        assert_eq!(
+            vec![order[1..].to_vec(), order[2..].to_vec()],
+            queued_at_each_wait,
+            "THE CLAIM: at each wait the workspaces not started yet are queued, and the one started just before is not"
+        );
+        assert!(
+            service.queued_starts_now().is_empty(),
+            "a queue left behind after the start ended: {:?}",
+            service.queued_starts_now()
         );
     }
 
