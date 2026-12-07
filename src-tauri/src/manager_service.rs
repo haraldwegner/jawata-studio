@@ -6174,12 +6174,16 @@ fn build_rule_block(client: &str, servers: &[ManagedDeployServer]) -> String {
          NOT to use jawata; you are never stuck — the justified declaration always proceeds."
             .to_string(),
         String::new(),
-        "Editing a `.java` file by hand is blocked — use the tool. An edit that PERFORMS a \
-         refactoring a tool performs (an import, a visibility or parameter-list change, a \
-         rename, a deleted private member, an extracted range) is refused BY NAME, even \
-         inside an authoring window; if the tool FAILS on your case, declare the failure \
+        // 28h z122: this paragraph said "Editing a `.java` file by hand is blocked — use the
+        // tool", which the hook stopped doing in 58e0dd7. It now says what the hook does.
+        "New logic goes into a `.java` file with `Edit` and needs no declaration. An edit that \
+         PERFORMS a refactoring a tool performs (an import, a visibility or parameter-list \
+         change, a rename, a deleted private member, an extracted range) is refused BY NAME, \
+         inside an authoring window too; if the tool FAILS on your case, declare the failure \
          once — `jawata-author: <tool>: <what it did>` — and that declaration covers that one \
-         edit:"
+         edit. A `Write` over an existing `.java` file replaces its whole text, which cannot be \
+         checked for a refactoring done by hand, so it needs `jawata-author: <narrow reason>`; \
+         a `Write` of a new file needs none. The tools:"
             .to_string(),
         "- Rename a symbol (updates ALL references) → `rename_symbol`".to_string(),
         "- Move a class / pull a member up or down → `move` / `hierarchy`".to_string(),
@@ -12839,6 +12843,35 @@ mod tests {
             block.contains("refactoring(action=plan)"),
             "structural change → the plan lifecycle"
         );
+    }
+
+    #[test]
+    fn rule_block_says_what_the_edit_gate_does_since_z122() {
+        // 28h z122 (the hook, 58e0dd7): the edit gate lets a hand Edit of new logic through with
+        // no declaration, keeps refusing BY NAME an edit that performs a tool's refactoring, and
+        // asks the declaration only of a whole-file Write over an existing .java file. The block
+        // every agent reads went on saying that editing a .java file by hand is blocked, which the
+        // hook no longer does: an agent that believed the text declared a reason for every edit,
+        // and one that met the hook learned that the text is wrong.
+        for client in known_deploy_client_ids() {
+            let block = build_rule_block(client, &[url_server("jawata-ws-a", 8800, "tok", false)]);
+            assert!(
+                !block.contains("by hand is blocked"),
+                "{client}: the block still says every hand edit of a .java file is blocked"
+            );
+            assert!(
+                block.contains("New logic goes into a `.java` file with `Edit` and needs no declaration"),
+                "{client}: the block does not say that new logic by Edit needs no declaration"
+            );
+            assert!(
+                block.contains("refused BY NAME") && block.contains("jawata-author: <tool>: <what it did>"),
+                "{client}: the block does not say that an edit doing a tool's refactoring is refused by name, and how a failed tool is declared"
+            );
+            assert!(
+                block.contains("A `Write` over an existing `.java` file") && block.contains("`jawata-author: <narrow reason>`"),
+                "{client}: the block does not say that a whole-file Write over an existing .java file needs the declaration"
+            );
+        }
     }
 
     #[test]
