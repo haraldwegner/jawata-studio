@@ -349,7 +349,26 @@ fn qualification_only(old: &[String], new: &[String]) -> bool {
 fn visibility_shape(ot: &[String], nt: &[String]) -> Option<Shape> {
     const V: [&str; 3] = ["public", "protected", "private"];
     let strip = |t: &[String]| -> Vec<String> { t.iter().filter(|x| !V.contains(&x.as_str())).cloned().collect() };
-    (ot != nt && strip(ot) == strip(nt)).then_some(VISIBILITY)
+    if ot == nt || strip(ot) != strip(nt) {
+        return None;
+    }
+    // change_method_signature changes a METHOD's or a CONSTRUCTOR's visibility only. A type's or a field's
+    // visibility is not its job, so a hand edit of one names no tool.
+    let first_difference = ot.iter().zip(nt).position(|(a, b)| a != b).unwrap_or(ot.len());
+    declares_a_method_or_constructor(ot, first_difference).then_some(VISIBILITY)
+}
+
+/// Whether the declaration that the tokens from `from` begin is a method or a constructor: a `(` comes before any
+/// token that ends or begins a type, a field's initialiser or a body (`class`, `interface`, `enum`, `record`, `=`, `;`, `{`).
+fn declares_a_method_or_constructor(tokens: &[String], from: usize) -> bool {
+    for t in tokens.iter().skip(from) {
+        match t.as_str() {
+            "(" => return true,
+            "class" | "interface" | "enum" | "record" | "=" | ";" | "{" | "}" => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn rename_shape(ot: &[String], nt: &[String]) -> Option<Shape> {
@@ -895,6 +914,31 @@ mod tests {
             tool("private int f() { return 1; }", "public int f() { return 2; }"),
             None
         );
+    }
+
+    #[test]
+    fn a_visibility_change_on_a_type_names_no_tool() {
+        // change_method_signature changes a method's or a constructor's visibility only (28h-bugfixes 2b_r T2).
+        assert_eq!(tool("protected record ToTheRecord", "public record ToTheRecord"), None);
+        assert_eq!(tool("protected record ToTheRecord(int a) {}", "public record ToTheRecord(int a) {}"), None);
+        assert_eq!(tool("    private class Inner {", "    public class Inner {"), None);
+        assert_eq!(tool("    private interface Port {", "    public interface Port {"), None);
+        assert_eq!(tool("    private enum Mode {", "    public enum Mode {"), None);
+        assert_eq!(tool("    protected static final class Box {", "    public static final class Box {"), None);
+    }
+
+    #[test]
+    fn a_visibility_change_on_a_field_names_no_tool() {
+        assert_eq!(tool("    private int count;", "    public int count;"), None);
+    }
+
+    #[test]
+    fn a_visibility_change_on_a_method_or_a_constructor_still_names_change_method_signature() {
+        assert_eq!(
+            tool("    private long exitDecisionTs() {", "    public long exitDecisionTs() {"),
+            Some("change_method_signature")
+        );
+        assert_eq!(tool("    private Slot() {", "    public Slot() {"), Some("change_method_signature"));
     }
 
     #[test]

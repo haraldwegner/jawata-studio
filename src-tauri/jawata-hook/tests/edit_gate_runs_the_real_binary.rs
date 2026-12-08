@@ -300,6 +300,22 @@ fn a_tool_shaped_edit_is_refused_by_name_and_one_declared_failure_covers_one_edi
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// 28h-bugfixes 2b_r T2: a visibility change on a TYPE is not change_method_signature's job (it changes a method's
+/// or a constructor's visibility only), so a hand edit of it passes and names no tool.
+#[test]
+fn a_hand_edit_of_a_types_visibility_is_not_refused_and_names_no_tool() {
+    let home = scratch("type-visibility");
+    let target = home.join("Slot.java");
+    std::fs::write(&target, "class Slot {\n    protected record ToTheRecord(int a) {}\n}").unwrap();
+    let out = guard_says(
+        &edit("s-type-vis", &target, "    protected record ToTheRecord(int a) {}", "    public record ToTheRecord(int a) {}"),
+        &home,
+    );
+    assert_ne!("deny", decision_of(&out), "a type's visibility by hand must pass: {out}");
+    assert!(!out.contains("change_method_signature"), "no tool is named for a type: {out}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_brand_new_java_file_is_not_a_hand_edit() {
     let home = scratch("newfile");

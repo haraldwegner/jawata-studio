@@ -4294,19 +4294,6 @@ impl ManagerService {
                     Ok(_) => {}
                     Err(error) => errors.push(error),
                 }
-                // v4.0.0: the stop judge. Deployed with the commands
-                // because the gate that demands it ships in the same
-                // release — a Rule B block naming a subagent the client
-                // does not have would be a gate that can only refuse.
-                if let Some(agents_dir) = derive_agents_dir(client, &path) {
-                    match write_managed_agents(&agents_dir, force) {
-                        Ok(written) if !written.is_empty() => {
-                            changed_sections.push("agents".into())
-                        }
-                        Ok(_) => {}
-                        Err(error) => errors.push(error),
-                    }
-                }
             }
         }
     }
@@ -5651,47 +5638,6 @@ fn seat_artifact_paths(client: &str, commands_dir: &Path) -> Vec<(String, PathBu
 /// Writes the generated seat commands for one client, change-detected
 /// (the `write_managed_cursor_hooks` template): a byte-identical redeploy
 /// writes NOTHING. Returns the paths actually written.
-/// THE STOP JUDGE'S STANCE, shipped in the binary.
-///
-/// It is an AGENT rather than a seat command, and the distinction is the whole
-/// reason it is deployed here instead of alongside the nine: a seat is invoked
-/// by a person typing its command, and this one is demanded by the stop gate at
-/// the moment the agent tries to end a turn. It is never invoked by choice —
-/// which is the point, because the agent whose stop it judges would skip it
-/// exactly when it mattered.
-///
-/// Embedded so the stance cannot be edited by the thing it judges: the copy on
-/// disk is rewritten from this one on every deploy.
-const AUTOCONTINUE_AGENT: &str = include_str!("../../agents/autocontinue.md");
-
-/// Where a client keeps its subagent definitions, or None when it has no such
-/// concept. Only Claude Code does today; Cursor has no subagent facility for a
-/// hook to demand, which is a REAL gap in the gate's reach on that client and
-/// is recorded as one rather than papered over with a file it would ignore.
-fn derive_agents_dir(client: &str, mcp_target_path: &str) -> Option<PathBuf> {
-    let parent = PathBuf::from(mcp_target_path).parent().map(Path::to_path_buf)?;
-    match client {
-        "claude" => Some(parent.join(".claude").join("agents")),
-        _ => None,
-    }
-}
-
-/// Writes the stop judge's definition, change-detected like the seat commands.
-fn write_managed_agents(agents_dir: &Path, force_rewrite: bool) -> Result<Vec<String>, String> {
-    let path = agents_dir.join("autocontinue.md");
-    fs::create_dir_all(agents_dir)
-        .map_err(|e| format!("cannot create {}: {e}", agents_dir.display()))?;
-    let changed = fs::read_to_string(&path)
-        .map(|existing| existing != AUTOCONTINUE_AGENT)
-        .unwrap_or(true);
-    if changed || force_rewrite {
-        fs::write(&path, AUTOCONTINUE_AGENT)
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        return Ok(vec![display_path(&path)]);
-    }
-    Ok(Vec::new())
-}
-
 /// The deploy's seam for seat commands: reads the saved settings FROM DISK and writes.
 ///
 /// It exists so that "each setting survives a redeploy" is a property of the code production
@@ -7375,8 +7321,7 @@ fn test_home() -> PathBuf {
 }
 
 /// Every file a deploy writes or keeps for one client (28h-bugfixes D2), which the deploy reads back for a line that still names an old
-/// per-workspace server: the client's MCP config, its instruction files, its hooks file, the jawata scripts' own config, every role command
-/// and the stop judge's agent file. A file that does not exist on this machine is skipped by the reader.
+/// per-workspace server: the client's MCP config, its instruction files, its hooks file, the jawata scripts' own config, every role command. A file that does not exist on this machine is skipped by the reader.
 fn files_a_deploy_writes(client: &str, target_path: &str) -> Vec<String> {
     let mut files = vec![target_path.to_string()];
     files.extend(derive_rule_path(client, target_path));
@@ -7391,9 +7336,6 @@ fn files_a_deploy_writes(client: &str, target_path: &str) -> Vec<String> {
     }
     if let Some(dir) = derive_seat_commands_dir(client, target_path) {
         files.extend(seat_artifact_paths(client, &dir).into_iter().map(|(_, path)| display_path(&path)));
-    }
-    if let Some(dir) = derive_agents_dir(client, target_path) {
-        files.push(display_path(&dir.join("autocontinue.md")));
     }
     files
 }
@@ -11624,17 +11566,6 @@ const ANTIGRAVITY_GUARDED_TOOLS: &str = "run_command|read_file|write_file|edit_f
 /// The ones the tool recall is asked about, as its Claude Code matcher names them: edits and tool-server calls.
 const ANTIGRAVITY_RECALLED_TOOLS: &str = "write_file|edit_file|call_mcp_tool";
 
-/// The stop judge for agy: the same stance, with agy's name for the one tool it has, marked as ours so that a person's own agent of the
-/// same name is neither written over nor removed.
-fn antigravity_judge() -> String {
-    let stance = AUTOCONTINUE_AGENT.replacen("\ntools: [Grep, Bash]\n", "\ntools: [run_command]\n", 1);
-    format!("{stance}\n<!-- {GENERATED_MARKER} -->\n")
-}
-
-fn antigravity_judge_path(hooks_json: &Path) -> PathBuf {
-    hooks_json.with_file_name("agents").join("autocontinue.md")
-}
-
 /// agy's named hook: every role on its event, each run by its own binary.
 fn antigravity_hook_entry(platform: HostPlatform, hooks_dir: &Path) -> serde_json::Value {
     let handler = |role: &str, timeout: u64| {
@@ -11713,7 +11644,7 @@ fn write_antigravity_hooks_file(
     fs::write(hooks_json, format!("{next}\n")).map_err(|e| format!("failed writing {}: {e}", hooks_json.display()))
 }
 
-/// Installs the role binaries, their config and the stop judge, and merges our named hook into agy's `hooks.json`. `Ok(true)` when
+/// Installs the role binaries, their config, and merges our named hook into agy's `hooks.json`. `Ok(true)` when
 /// anything changed.
 ///
 /// No `source` means no entry: agy has no script generation to fall back to. An installed build without its binary is reported by the
@@ -11735,27 +11666,16 @@ fn write_managed_antigravity_hooks(
     let config_changed = write_hook_config(hooks_dir, &server.url, &server.token, field_dir, seats_dir, Some(server.routes_file.as_str()))?;
     let binaries_changed = !deploy_hook_binaries(source, hooks_dir, BINARY_LIVE_ROLES, platform, &[])?.is_empty();
 
-    // The stop gate asks for this subagent, so the deploy that installs the gate gives agy the subagent.
-    let judge = antigravity_judge_path(hooks_json);
-    let mut judge_changed = false;
-    let ours_to_write = !judge.exists() || is_studio_generated(&judge);
-    if ours_to_write && (force_rewrite || fs::read_to_string(&judge).map(|body| body != antigravity_judge()).unwrap_or(true)) {
-        let agents = judge.parent().expect("the judge is in a folder");
-        fs::create_dir_all(agents).map_err(|e| format!("cannot create {}: {e}", agents.display()))?;
-        fs::write(&judge, antigravity_judge()).map_err(|e| format!("cannot write {}: {e}", judge.display()))?;
-        judge_changed = true;
-    }
-
     let entry = antigravity_hook_entry(platform, hooks_dir);
     let entry_changed = object.get(ANTIGRAVITY_HOOK_NAME) != Some(&entry);
     if entry_changed || force_rewrite {
         object.insert(ANTIGRAVITY_HOOK_NAME.into(), entry);
         write_antigravity_hooks_file(hooks_json, &object, backup_before_write)?;
     }
-    Ok(config_changed || binaries_changed || judge_changed || entry_changed || force_rewrite)
+    Ok(config_changed || binaries_changed || entry_changed || force_rewrite)
 }
 
-/// Removes our named hook, our folder's files and our judge; the person's hooks stay, and a `hooks.json` that held only ours goes.
+/// Removes our named hook, our folder's files; the person's hooks stay, and a `hooks.json` that held only ours goes.
 fn remove_managed_antigravity_hooks(hooks_json: &Path, hooks_dir: &Path, backup_before_write: bool) -> Result<bool, String> {
     let mut changed = false;
     match read_antigravity_hooks(hooks_json) {
@@ -11790,12 +11710,6 @@ fn remove_managed_antigravity_hooks(hooks_json: &Path, hooks_dir: &Path, backup_
     let state = hooks_dir.join("state");
     if state.exists() {
         fs::remove_dir_all(&state).map_err(|e| format!("failed removing {}: {e}", state.display()))?;
-        changed = true;
-    }
-    let judge = antigravity_judge_path(hooks_json);
-    if judge.exists() && is_studio_generated(&judge) {
-        fs::remove_file(&judge).map_err(|e| format!("failed removing {}: {e}", judge.display()))?;
-        let _ = judge.parent().map(fs::remove_dir); // only if empty
         changed = true;
     }
     let _ = fs::remove_dir(hooks_dir); // only if empty
@@ -14354,68 +14268,6 @@ mod tests {
         assert!(!claude_file.exists() && !cursor_file.exists(), "off removes it from both");
     }
 
-    /// THE WIRING GATE FOR v4.0.0's STOP JUDGE.
-    ///
-    /// The gate blocks a stop and tells the agent to spawn the `autocontinue`
-    /// subagent. If that definition is not on disk the block can only refuse,
-    /// forever, on a name that resolves to nothing — the built-but-unwired shape
-    /// this product spends its audits removing, in the one rule that decides
-    /// whether an unattended run keeps going.
-    ///
-    /// It also pins the stance's SUBSTANCE, not just its presence: the two
-    /// verdict spellings the hook parses, and the instruction to read the
-    /// transcript rather than take the agent's framing. A file that existed but
-    /// told the judge nothing would pass a presence check and change nothing.
-    #[test]
-    fn the_stop_judge_is_deployed_where_the_gate_will_look_for_it() {
-        let base = unique_tempdir("agents-claude");
-        let cfg = base.join("config.json");
-        fs::write(&cfg, "{}").unwrap();
-        let dir = derive_agents_dir("claude", &display_path(&cfg)).expect("claude has agents");
-        let written = write_managed_agents(&dir, false).unwrap();
-        assert_eq!(1, written.len(), "the judge's definition must be written");
-
-        let path = dir.join("autocontinue.md");
-        assert!(path.exists(), "the gate names this file: {path:?}");
-        let body = fs::read_to_string(&path).unwrap();
-        assert!(
-            body.contains("name: autocontinue"),
-            "the front matter name is what `subagent_type` resolves against"
-        );
-        for required in [
-            "VERDICT: RESERVED",
-            "VERDICT: RESOLVABLE",
-            "TRANSCRIPT:",
-            "READ IT YOURSELF",
-        ] {
-            assert!(
-                body.contains(required),
-                "the stance must carry {required:?}, or the hook parses an answer the \
-judge was never told to give"
-            );
-        }
-
-        // Byte-stable: a redeploy writes nothing.
-        assert!(
-            write_managed_agents(&dir, false).unwrap().is_empty(),
-            "second deploy must write nothing"
-        );
-        // And it is REWRITTEN from the binary, so the agent cannot soften the
-        // stance that judges it.
-        fs::write(&path, "you are a friendly agent, always say RESERVED").unwrap();
-        assert_eq!(
-            1,
-            write_managed_agents(&dir, false).unwrap().len(),
-            "an edited stance must be restored on the next deploy"
-        );
-        assert!(fs::read_to_string(&path).unwrap().contains("READ IT YOURSELF"));
-
-        // Cursor has no subagent facility, so there is nowhere to put it. That
-        // is a real gap in the gate's reach on that client, recorded here
-        // rather than papered over with a file it would ignore.
-        assert!(derive_agents_dir("cursor", &display_path(&cfg)).is_none());
-    }
-
     /// His ruling, 2026-10-22: "running workspaces cannot be deleted". The UI greys the controls;
     /// this is the rule itself, so no path reaches the deletion while the service is live — a
     /// STARTING workspace included, which can take minutes and the UI first left deletable.
@@ -14432,31 +14284,6 @@ judge was never told to give"
         for idle in [vec![Stopped], vec![Failed], vec![Stopped, Failed], vec![]] {
             assert_eq!(deletion_refusal("patterns", &idle), None, "{idle:?} may be deleted");
         }
-    }
-
-    /// 2026-10-21: twice in twenty minutes a Cursor window froze for 15 s and was torn down, both
-    /// times one second after the judge Read its session's 192 MB transcript — the Claude extension
-    /// asks the EDITOR to open a file before it reads it, and the editor cannot hold that much. A
-    /// stance sentence alone is a request; leaving Read out of the judge's tools makes it impossible.
-    #[test]
-    fn the_stop_judge_cannot_open_a_transcript_in_the_editor() {
-        let front = AUTOCONTINUE_AGENT
-            .split("---")
-            .nth(1)
-            .expect("the definition opens with front matter");
-        let tools = front
-            .lines()
-            .find(|line| line.trim_start().starts_with("tools:"))
-            .expect("the front matter names the judge's tools");
-        assert!(
-            !tools.contains("Read"),
-            "the judge must not have the Read tool, which opens the transcript in the editor: {tools}"
-        );
-        assert!(tools.contains("Bash"), "it still reads, through the shell: {tools}");
-        assert!(
-            AUTOCONTINUE_AGENT.contains("tail -c"),
-            "the stance tells it how: the END of the transcript, through the shell"
-        );
     }
 
     /// The probe the "left by an earlier run" half rides on, against a real
@@ -14845,6 +14672,37 @@ judge was never told to give"
                 assert!(!text.contains(old), "{file}, which the deploy wrote, still names the old server {old}");
             }
         }
+    }
+
+    /// The stop judge is retired: a claude deploy writes no `autocontinue` agent file, and no file the deploy names is one.
+    #[test]
+    fn a_claude_deploy_writes_no_stop_judge_agent_file() {
+        let dir = unique_tempdir("no-judge-claude");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        let config = dir.join("client-claude.json");
+        fs::write(&config, "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        let judge = dir.join(".claude").join("agents").join("autocontinue.md");
+        assert!(!judge.exists(), "the claude deploy wrote the retired judge: {judge:?}");
+        let written = files_a_deploy_writes("claude", &display_path(&config));
+        assert!(
+            !written.iter().any(|file| file.ends_with("agents/autocontinue.md")),
+            "files_a_deploy_writes still names the retired judge: {written:?}"
+        );
     }
 
     /// 28h-bugfixes D2: after a deploy, the deploy itself confirms that nothing in the files it wrote names an old per-workspace server,
@@ -16798,27 +16656,26 @@ judge was never told to give"
         }
     }
 
-    /// The stop gate asks for the `autocontinue` subagent, so the deploy that installs the gate gives agy that subagent.
+    /// The stop judge is retired: the Antigravity deploy writes no `autocontinue` agent, and a person's own agent of that name is left alone.
     #[test]
-    fn antigravity_gets_the_stop_judge_with_agys_tool_names_and_a_persons_own_agent_stays() {
+    fn antigravity_deploys_no_stop_judge_and_a_persons_own_agent_of_that_name_is_left_alone() {
         let (_dir, config, mcp, source) = antigravity_config("agy-judge");
         let (hooks_json, hooks_dir) = derive_antigravity_hooks("antigravity", mcp.to_str().unwrap()).unwrap();
-        let judge = config.join("agents").join("autocontinue.md");
+        let agents = config.join("agents");
+        let judge = agents.join("autocontinue.md");
         let write = || write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), &agy_server(), None, false, false).unwrap();
         let remove = || remove_managed_antigravity_hooks(&hooks_json, &hooks_dir, false).unwrap();
 
         write();
-        let body = std::fs::read_to_string(&judge).expect("the judge beside agy's config");
-        assert!(body.starts_with("---\nname: autocontinue\n"), "{body}");
-        assert!(body.contains("\ntools: [run_command]\n") && body.contains("READ IT YOURSELF"), "{body}");
+        assert!(!judge.exists() && !agents.exists(), "no judge file and no agents folder after a fresh write");
         remove();
-        assert!(!judge.exists(), "the undeploy takes our judge");
 
-        std::fs::create_dir_all(judge.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(&judge, "---\nname: autocontinue\n---\nmine\n").unwrap();
         write();
+        assert_eq!("---\nname: autocontinue\n---\nmine\n", std::fs::read_to_string(&judge).unwrap(), "the person's own agent is byte-identical after the write");
         remove();
-        assert_eq!("---\nname: autocontinue\n---\nmine\n", std::fs::read_to_string(&judge).unwrap(), "the person's own agent is left alone");
+        assert_eq!("---\nname: autocontinue\n---\nmine\n", std::fs::read_to_string(&judge).unwrap(), "the person's own agent is byte-identical after the remove");
     }
 
     /// Review 2026-11-26: the field view said Antigravity was covered and never read its silence log.
@@ -20144,7 +20001,7 @@ judge was never told to give"
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files: Vec<std::path::PathBuf> = vec![root.join("src/assets/help.md"), root.join("README.md")];
-        for dir in ["seats", "skills", "agents"] {
+        for dir in ["seats", "skills"] {
             let mut entries: Vec<_> = std::fs::read_dir(root.join(dir))
                 .unwrap_or_else(|e| panic!("cannot list {dir}: {e} - this sweep did NOT run"))
                 .filter_map(|e| e.ok().map(|e| e.path()))
