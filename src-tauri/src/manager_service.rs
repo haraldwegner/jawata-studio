@@ -20242,6 +20242,24 @@ mod tests {
         }
     }
 
+    /// 28hb-170 W1: the developer and the senior developer name the build-beside-other-hires rule, so a build started by another hire never meets a half-written file.
+    #[test]
+    fn the_developer_and_senior_developer_name_the_build_beside_other_hires_rule() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let heading = "### Building beside other hires";
+        let s1 = "Every edit leaves the code compiling: write the stub before the test that calls it, so that a build started by another hire never meets your half-written file.";
+        let s2 = r#"A build that fails on a file outside your claims is another hire's moment: wait a minute, build again, at most three times, then tell your lead which file."#;
+        for file in ["seats/developer.md", "seats/senior-developer.md"] {
+            let body = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            for needed in [heading, s1, s2] {
+                assert!(
+                    body.contains(needed),
+                    "{file} is missing '{needed}': the developer and the senior developer must name the build-beside-other-hires rule"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_test_manager_and_tester_join_suites_with_and_and_never_a_semicolon() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
