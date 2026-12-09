@@ -1911,6 +1911,23 @@ mod tests {
         }
     }
 
+    /// 28hb-192: a hired developer writes only into a folder whose name ends in `-evidence`; the engine
+    /// refuses any other folder with OUTSIDE_EVIDENCE_FOLDER. The pm and the chief engineer each say so once.
+    const EVIDENCE_FOLDER_SENTENCE: &str = "A developer writes only into a folder whose name ends in -evidence; name the evidence file's folder so.";
+
+    #[test]
+    fn a_developer_writes_only_into_an_evidence_folder_and_both_leads_say_so() {
+        let mut problems: Vec<String> = Vec::new();
+        for seat in ["pm", "chief-engineer"] {
+            let text = collapsed_seat(seat);
+            let count = text.matches(EVIDENCE_FOLDER_SENTENCE).count();
+            if count != 1 {
+                problems.push(format!("{seat}.md carries the evidence-folder sentence {count} times, expected exactly once"));
+            }
+        }
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
     /// 28h S24 (D55), M15: a lead that hires is told that `hire` answers at once with the hire's name and
     /// that the result arrives later as a new turn. The three sentences below sit, word for word, in every
     /// seat that leads (main, the pm and the chief engineer), where the brain that has to stop waiting reads them.

@@ -159,6 +159,7 @@ enforcement — not your intention. Your hire record is read for it: zero code-c
 10. A FIGURE IS READ FROM THE FILE, NEVER FROM A REPORT LINE (28h-bugfixes H19, his word 2026-12-05). An instruction that asks a worker for figures (test counts, survivors, timings) names the evidence file the worker writes them into, and you accept the figures only from that file, read with `files`. A final message with no figure, or one that says "figures stand", leaves the task open.
 
 A step that searches an evidence file names its pattern, and the worker's brief carries the same pattern and the heading it must write, with the same number of # signs.
+A developer writes only into a folder whose name ends in -evidence; name the evidence file's folder so.
 
 The guard set of a change is derived, not picked: ask find_references for the changed type's published surface (tool list, golden file) and the impacted selection for the change, and run every test class they name, each alone.
 

@@ -53,6 +53,8 @@ mod resident;
 mod runner;
 mod seat_configs;
 mod seat_file;
+#[cfg(test)]
+mod seat_tool_lists;
 mod runtime_manager;
 mod seat_settings;
 mod startup_problem;
