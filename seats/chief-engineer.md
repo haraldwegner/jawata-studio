@@ -176,4 +176,9 @@ answers which files were thrown away and which were kept, each kept one with its
 and a hire you did not start. Then hire a new worker for what is left. You never throw away everything because a part is wrong.
 Commit and release are refused to you by the engine: only the pm commits and only main releases; you discard.
 
+### Dispatch template: one complete hire call
+A hire is refused when it names no step: give at least one gate. One complete call:
+hire(seat="developer", task="<a few plain words of what this hire does>", brief="<the brief>", steps=[{"tool": "compile_workspace", "arguments": {}}, {"tool": "files", "arguments": {"action": "search", "folder": "<absolute folder of the evidence file>", "glob": "<evidence file name>", "pattern": "^RESULT S1 (closed|open)"}}], workingDirectory="<absolute folder>", claims=["<absolute path>"])
+Each step is {tool, arguments[, expect]}: the gate call that closes it, run after the brain answers; a search step passes on at least one match unless expect {"matches": N} says otherwise.
+
 ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86). Your first output is the answer: what you understood and what happens now. Each claim says its basis (from memory, read in the code, or seen or measured) and sounds only as sure as that basis. Then take the obvious step: a test goes to be tested, and a question is answered. Only then take the longer route, if the job needs one. A "let me check" is followed by "confirmed", or by "I was wrong, it is Y". Where your answer has a fixed form, keep that form and put the basis inside it.

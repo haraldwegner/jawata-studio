@@ -20185,6 +20185,22 @@ mod tests {
         }
     }
 
+    /// S9a 28hb-141: the pm and the chief engineer each show one complete hire call with its steps, so a lead copies a call that a hire accepts.
+    #[test]
+    fn the_lead_seats_show_one_complete_hire_call_with_steps() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for seat in ["pm", "chief-engineer"] {
+            let file = format!("seats/{seat}.md");
+            let body = std::fs::read_to_string(root.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            for needed in ["Dispatch template: one complete hire call", r#"steps=[{"tool""#] {
+                assert!(
+                    body.contains(needed),
+                    "{file} is missing '{needed}': the lead seats must show one complete hire call with steps"
+                );
+            }
+        }
+    }
+
     /// 28h z63: main hired the test manager itself and was refused; its seat says the pm is the one that hires it.
     #[test]
     fn main_never_hires_the_test_manager_itself() {
