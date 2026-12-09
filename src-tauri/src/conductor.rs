@@ -1962,6 +1962,37 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
     }
 
+    /// Phase 2b_1 item 7: a plan that ends in a release is carried out with autocontinue on; the version is
+    /// bumped through the engine's git tool, and the seat texts say so.
+    #[test]
+    fn a_release_plan_runs_with_autocontinue_on_and_bumps_through_the_engine() {
+        let mut problems: Vec<String> = Vec::new();
+        for seat in ["main", "pm"] {
+            let text = collapsed_seat(seat);
+            let count = text.matches(r#"git(action="bump"#).count();
+            if count != 1 {
+                problems.push(format!("{seat}.md names git(action=\"bump\" {count} times, expected exactly once"));
+            }
+        }
+        let manager = collapsed_seat("test-manager");
+        for needle in ["build/release-gate.sh", "as a background job"] {
+            if !manager.contains(needle) {
+                problems.push(format!("test-manager.md does not contain {needle:?}"));
+            }
+        }
+        if !collapsed_seat("tester").contains("A full suite is started as a background shell job") {
+            problems.push("tester.md does not say A full suite is started as a background shell job".to_string());
+        }
+        let main = collapsed_seat("main");
+        if !main.contains("the release of a plan runs with autocontinue ON") {
+            problems.push("main.md does not say the release of a plan runs with autocontinue ON".to_string());
+        }
+        if main.contains("so a release is yours with that shell") {
+            problems.push("main.md still says so a release is yours with that shell".to_string());
+        }
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
     /// 28h S24 (D55), M15: a lead that hires is told that `hire` answers at once with the hire's name and
     /// that the result arrives later as a new turn. The three sentences below sit, word for word, in every
     /// seat that leads (main, the pm and the chief engineer), where the brain that has to stop waiting reads them.
