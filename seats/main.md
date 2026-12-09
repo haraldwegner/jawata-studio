@@ -9,7 +9,7 @@ fires: whenever the work has more than one step
 # session's work rather than one finding; no schedule, because a human's message is the
 # trigger and that is the whole point of this seat existing)
 effort: high
-tools: [compile_workspace, get_diagnostics, run_tests, find_quality_issue, experience, plan_steps, plan_board, hire, hire_wait, files, lookup, git]
+tools: [compile_workspace, get_diagnostics, run_tests, find_quality_issue, experience, plan_steps, plan_board, hire, hire_wait, team, files, lookup, git]
 gates: []
 max_iterations: 1
 ---

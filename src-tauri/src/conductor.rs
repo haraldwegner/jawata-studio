@@ -1945,6 +1945,23 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
     }
 
+    /// Phase 2b_1 item 6: ask and widen moved from `hire` to `team`, so no seat text may tell a lead to call
+    /// `hire` with either action.
+    #[test]
+    fn no_seat_text_tells_a_lead_to_ask_or_widen_through_hire() {
+        let retired = [r#"hire(action="ask""#, r#"hire(action="widen""#, "hire(action=ask", "hire(action=widen"];
+        let mut problems: Vec<String> = Vec::new();
+        for (file, body) in EMBEDDED_SEATS {
+            let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+            for needle in retired {
+                if text.contains(needle) {
+                    problems.push(format!("{file} tells a lead to call {needle}"));
+                }
+            }
+        }
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
     /// 28h S24 (D55), M15: a lead that hires is told that `hire` answers at once with the hire's name and
     /// that the result arrives later as a new turn. The three sentences below sit, word for word, in every
     /// seat that leads (main, the pm and the chief engineer), where the brain that has to stop waiting reads them.

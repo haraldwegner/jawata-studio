@@ -53,6 +53,7 @@
     {"name": "search_symbols", "changesCode": false},
     {"name": "shell", "changesCode": true},
     {"name": "shell_wait", "changesCode": false},
+    {"name": "team", "changesCode": false},
     {"name": "validate_syntax", "changesCode": false}
   ],
   "retired": [

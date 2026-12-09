@@ -83,7 +83,7 @@ impl Handles {
 pub fn class_of(tool: &str, arguments: &Value) -> Option<Class> {
     let class = match tool {
         "experience" | "brains" => Class::Any,
-        "health_check" | "plan_steps" | "field" => Class::All,
+        "health_check" | "plan_steps" | "field" | "team" => Class::All,
         "project" if arguments.get("action").and_then(Value::as_str) == Some("list") => Class::All,
         "analyze" | "apply_cleanup" | "apply_null_annotations" | "change_method_signature" | "compile_workspace" | "data" | "debug"
         | "delete_anonymous_implementation" | "dependency" | "extract" | "files" | "find_duplicate_code" | "find_field_writes"

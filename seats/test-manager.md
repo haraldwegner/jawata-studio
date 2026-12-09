@@ -10,7 +10,7 @@ fires: at a gate, in place of running everything
 # reasons about a verdict instead of reading one is the defect this file refuses. Small tier
 # on that ground, raised only if a measured table says the driving itself needs more.)
 effort: low
-tools: [compile_workspace, get_diagnostics, search_symbols, find_references, get_call_hierarchy, inspect, find_tests, find_duplicate_code, find_quality_issue, experience, hire, hire_wait, files, lookup, git]
+tools: [compile_workspace, get_diagnostics, search_symbols, find_references, get_call_hierarchy, inspect, find_tests, find_duplicate_code, find_quality_issue, experience, hire, hire_wait, team, files, lookup, git]
 gates: []
 max_iterations: 1
 ---

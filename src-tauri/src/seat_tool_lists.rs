@@ -18,7 +18,7 @@ const PUBLISHED_TOOLS: &[&str] = &[
     "hierarchy", "hire", "hire_wait", "inline", "inspect", "load_project", "lookup", "move",
     "organize_imports", "plan_board", "plan_steps", "profile", "project", "quick_fix",
     "refactor_to_pattern", "refactoring", "refresh_workspace", "rename_symbol", "run_tests",
-    "search_symbols", "shell", "shell_wait", "validate_syntax",
+    "search_symbols", "shell", "shell_wait", "team", "validate_syntax",
 ];
 
 /// Calls the text makes that its own `tools:` list need not name: (seat, tool, reason).
