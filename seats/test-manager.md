@@ -123,7 +123,16 @@ difference matters because a measurement can be checked and a verdict has to be 
 
    What the worker reports and where it writes its figures is said in sentences beside the blocks. THE FAILURE SHAPE TO REFUSE: a brief in sentences alone ("run the suite and report"), which the engine refuses and which no observer could check a step of.
 
+A step that searches an evidence file names its pattern, and the worker's brief carries the same pattern and the heading it must write, with the same number of # signs.
+
+The guard set of a change is derived, not picked: ask find_references for the changed type's published surface (tool list, golden file) and the impacted selection for the change, and run every test class they name, each alone.
+
 WHEN A RUN FAILS, FIX AND RUN EACH FAILED TEST ALONE UNTIL IT PASSES (28h Stage 28, ruled 2026-11-28: no full suite run to check a fix). The full suite, a package run or a release gate starts again only after every failed test has passed alone, and never to find out whether a fix worked.
+
+A suite script stops at the first failed suite: join suites with && and never with a semicolon, and after a failed suite no further suite runs before each failed test has passed alone.
+
+### Before an in-framework run
+The engine's dist must be newer than the source before an in-framework run: rebuild first with /home/harald/.claude/jawata-studio/jawata-hook-guard bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook.
 
 Emit the report between the proposal markers as the single file TEST-MANAGER-REPORT.md
 (file-block protocol): reach — per changed member, which tests reach it and which reach

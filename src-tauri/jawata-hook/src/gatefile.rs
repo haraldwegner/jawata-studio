@@ -311,6 +311,24 @@ pub fn suite_script_run_by(segment: &str, base: &Path) -> Option<String> {
     (declared(&script, base) == Some(GateKind::Suite)).then_some(script)
 }
 
+/// The script of the second suite run on one command line when a semicolon joins it to the run before.
+///
+/// A semicolon lets the second suite run after the first one failed, where `&&` would stop the chain.
+/// Judged on the command line only: the body of a script is never read, so a semicolon inside a script
+/// file stays invisible to this rule.
+pub fn semicolon_joined_suite_run(command: &str, start: &Path) -> Option<String> {
+    let mut suite_runs = 0;
+    for seg in segments(command, start) {
+        if let Some(script) = suite_script_run_by(&seg.text, &seg.dir) {
+            suite_runs += 1;
+            if suite_runs >= 2 && seg.semicolon_before {
+                return Some(script);
+            }
+        }
+    }
+    None
+}
+
 /// The directory a segment begins in, given the one before it: `cd X` moves it.
 pub fn dir_after(segment: &str, base: &Path) -> PathBuf {
     let words = command_words(segment);
@@ -338,6 +356,8 @@ pub struct Segment {
     pub dir: PathBuf,
     /// Whether it is the inside of a bracket call.
     pub bracketed: bool,
+    /// Whether a semicolon stood directly before it on the line (so a failure before it does not stop it).
+    pub semicolon_before: bool,
 }
 
 /// Split a command line into the commands it runs — ONE splitter for every rule.
@@ -358,11 +378,11 @@ pub fn segments(command: &str, start: &Path) -> Vec<Segment> {
 }
 
 fn collect(command: &str, base: &mut PathBuf, out: &mut Vec<Segment>, depth: usize) {
-    for piece in split_commands(command) {
+    for (piece, semi) in split_marked(command) {
         let here = base.clone();
         *base = dir_after(&piece, base);
         if let Some((dir, inner)) = bracket_inner(&piece) {
-            out.push(Segment { text: inner, dir, bracketed: true });
+            out.push(Segment { text: inner, dir, bracketed: true, semicolon_before: semi });
             continue;
         }
         // `bash -c "a; b"` / `eval "a; b"`: the quoted string is itself a command line.
@@ -383,15 +403,17 @@ fn collect(command: &str, base: &mut PathBuf, out: &mut Vec<Segment>, depth: usi
                 continue;
             }
         }
-        out.push(Segment { text: piece, dir: here, bracketed: false });
+        out.push(Segment { text: piece, dir: here, bracketed: false, semicolon_before: semi });
     }
 }
 
 /// The commands of a line, split at separators OUTSIDE quotes. Comments and heredoc
 /// bodies are not commands and are dropped.
-fn split_commands(command: &str) -> Vec<String> {
+/// The commands of a line, each with whether a semicolon stood directly before it on the line.
+fn split_marked(command: &str) -> Vec<(String, bool)> {
     let chars: Vec<char> = command.chars().collect();
-    let mut pieces = Vec::new();
+    let mut pieces: Vec<(String, bool)> = Vec::new();
+    let mut sep_before = false;
     let mut cur = String::new();
     let (mut single, mut double) = (false, false);
     let mut heredoc: Option<String> = None;
@@ -436,7 +458,8 @@ fn split_commands(command: &str) -> Vec<String> {
             }
             if c == '\n' {
                 if let Some(delim) = heredoc.take() {
-                    pieces.push(std::mem::take(&mut cur));
+                    pieces.push((std::mem::take(&mut cur), sep_before));
+                    sep_before = false;
                     i += 1;
                     while i < chars.len() {
                         let mut j = i;
@@ -453,7 +476,8 @@ fn split_commands(command: &str) -> Vec<String> {
                 }
             }
             if matches!(c, '\n' | ';' | '&' | '|' | '(' | ')' | '`') {
-                pieces.push(std::mem::take(&mut cur));
+                pieces.push((std::mem::take(&mut cur), sep_before));
+                sep_before = c == ';';
                 i += 1;
                 continue;
             }
@@ -478,8 +502,12 @@ fn split_commands(command: &str) -> Vec<String> {
         }
         i += 1;
     }
-    pieces.push(cur);
-    pieces.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+    pieces.push((cur, sep_before));
+    pieces
+        .into_iter()
+        .map(|(p, s)| (p.trim().to_string(), s))
+        .filter(|(p, _)| !p.is_empty())
+        .collect()
 }
 
 #[cfg(test)]

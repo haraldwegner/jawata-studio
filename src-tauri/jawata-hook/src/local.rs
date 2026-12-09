@@ -1077,6 +1077,21 @@ mod tests {
     }
 
     #[test]
+    fn the_refusal_of_a_bare_mvn_build_offers_the_bracket_call_that_wraps_that_build() {
+        let Some(Verdict::Deny { reason }) = unbracketed_gate("mvn -f build/pom.xml clean package -DskipTests") else {
+            panic!("expected a denial");
+        };
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let at = reason.find(&exe).unwrap_or_else(|| panic!("the offered call must name the hook binary: {reason}"));
+        assert!(reason[at..].contains(" bracket --cd "), "the hook binary must be followed by bracket --cd: {reason}");
+        assert!(reason.contains("--out "), "the offered call must keep the output: {reason}");
+        assert!(
+            reason.contains("-- mvn -f build/pom.xml clean package -DskipTests"),
+            "the offered call must wrap the whole build: {reason}"
+        );
+    }
+
+    #[test]
     fn a_version_probe_is_exempt() {
         assert!(unbracketed_gate("mvn --version").is_none());
     }

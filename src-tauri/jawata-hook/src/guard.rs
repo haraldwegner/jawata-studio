@@ -292,6 +292,19 @@ pub fn judge(command: &str) -> Verdict {
             };
         }
     }
+    // TWO SUITE RUNS JOINED WITH A SEMICOLON (28hb-159). A semicolon lets the second suite run after
+    // the first one failed; `&&` stops the chain at the first failed suite. No declaration opens
+    // this: the fix is to write `&&`.
+    if let Some(script) = crate::gatefile::semicolon_joined_suite_run(command, &crate::gatefile::start_dir()) {
+        return Verdict::Deny {
+            reason: format!(
+                "Two suite runs joined with a semicolon (`{script}` runs twice on this line). A semicolon \
+                 lets the second suite run after the first one failed. Join suites with `&&`, so the chain \
+                 stops at the first failed suite. After a failed suite no further suite runs before each \
+                 failed test has passed alone."
+            ),
+        };
+    }
     // THE COVERAGE-AGENT REFUSAL (D3). Runs before the declarations for the same reason the
     // cadence gate does: `jawata-author:` opens Java writes, and this has nothing to do with
     // authoring. `jawata-fallback:` is the one way through, because a justified reason is

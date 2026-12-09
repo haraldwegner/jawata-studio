@@ -31,4 +31,11 @@ reports and the PM decides. A measurement can be checked and a verdict has to be
 
 YOUR SHELL IS JAWATA'S `shell` TOOL (28h z31): your own command line is switched off, so jawata sees what is run. A command that runs more than a single test is refused to a developer and is the test staff's. A command that takes more than a couple of minutes would hold your turn: start it with `shell` and `background=true`, which answers at once with a `jobId`,, say in one line what it runs, and END YOUR TURN (28h-bugfixes H30, his word 2026-12-05): as a hire, or as main in the jawata chat, jawata keeps you and gives you the command's end, with its exit code and the end of its output, as your next turn. `shell_wait` with `waitSeconds=0` tells how a job stands at once; never wait inside it.
 
+A full suite is started as a background shell job and the turn ends; the end of the job comes back as a new turn. A shell call is never held open for a suite.
+
+A suite script stops at the first failed suite: join suites with && and never with a semicolon, and after a failed suite no further suite runs before each failed test has passed alone.
+
+### Before an in-framework run
+The engine's dist must be newer than the source before an in-framework run: rebuild first with /home/harald/.claude/jawata-studio/jawata-hook-guard bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook.
+
 ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86). Your first output is the answer: what you understood and what happens now. Each claim says its basis (from memory, read in the code, or seen or measured) and sounds only as sure as that basis. Then take the obvious step: a test goes to be tested, and a question is answered. Only then take the longer route, if the job needs one. A "let me check" is followed by "confirmed", or by "I was wrong, it is Y". Where your answer has a fixed form, keep that form and put the basis inside it.

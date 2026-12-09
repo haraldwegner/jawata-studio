@@ -20201,6 +20201,77 @@ mod tests {
         }
     }
 
+    /// T2 28hb-150: the lead seats and the test manager tie the evidence-search pattern to the brief, so a step that searches an evidence file names the same pattern and heading.
+    #[test]
+    fn the_pm_chief_engineer_and_test_manager_tie_the_gate_pattern_to_the_brief() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sentence = "A step that searches an evidence file names its pattern, and the worker's brief carries the same pattern and the heading it must write, with the same number of # signs.";
+        for seat in ["pm", "chief-engineer", "test-manager"] {
+            let file = format!("seats/{seat}.md");
+            let body = std::fs::read_to_string(root.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert!(
+                body.contains(sentence),
+                "{file} is missing '{sentence}': a step that searches an evidence file must name the pattern and the heading in the brief"
+            );
+        }
+    }
+
+    /// T3 28hb-152: the tester seat starts a full suite as a background shell job and ends its turn, so a shell call is never held open for a suite.
+    #[test]
+    fn the_tester_seat_starts_a_full_suite_as_a_background_job_and_ends_the_turn() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sentence = "A full suite is started as a background shell job and the turn ends; the end of the job comes back as a new turn. A shell call is never held open for a suite.";
+        let file = "seats/tester.md";
+        let body = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(
+            body.contains(sentence),
+            "{file} is missing '{sentence}': the tester seat must say a full suite runs as a background shell job and the turn ends"
+        );
+    }
+
+    #[test]
+    fn the_chief_engineer_and_test_manager_derive_the_guard_set_of_a_change() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sentence = "The guard set of a change is derived, not picked: ask find_references for the changed type's published surface (tool list, golden file) and the impacted selection for the change, and run every test class they name, each alone.";
+        for file in ["seats/chief-engineer.md", "seats/test-manager.md"] {
+            let body = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert!(
+                body.contains(sentence),
+                "{file} is missing '{sentence}': the chief engineer and the test manager must derive the guard set of a change"
+            );
+        }
+    }
+
+    #[test]
+    fn the_test_manager_and_tester_join_suites_with_and_and_never_a_semicolon() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sentence = "A suite script stops at the first failed suite: join suites with && and never with a semicolon, and after a failed suite no further suite runs before each failed test has passed alone.";
+        for file in ["seats/test-manager.md", "seats/tester.md"] {
+            let body = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert!(
+                body.contains(sentence),
+                "{file} is missing '{sentence}': the test manager and the tester must join suites with && and never a semicolon"
+            );
+        }
+    }
+
+    /// T1 28hb-149: the test staff's seats name the dist rebuild before an in-framework run, so a run never tests a stale dist.
+    #[test]
+    fn the_test_staff_seats_name_the_dist_rebuild_before_an_in_framework_run() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sentence = r#"The engine's dist must be newer than the source before an in-framework run: rebuild first with /home/harald/.claude/jawata-studio/jawata-hook-guard bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook."#;
+        for seat in ["test-manager", "tester"] {
+            let file = format!("seats/{seat}.md");
+            let body = std::fs::read_to_string(root.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            for needed in ["### Before an in-framework run", sentence] {
+                assert!(
+                    body.contains(needed),
+                    "{file} is missing '{needed}': the test staff must rebuild the engine's dist before an in-framework run"
+                );
+            }
+        }
+    }
+
     /// 28h z63: main hired the test manager itself and was refused; its seat says the pm is the one that hires it.
     #[test]
     fn main_never_hires_the_test_manager_itself() {
