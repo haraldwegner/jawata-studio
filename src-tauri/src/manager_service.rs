@@ -20260,6 +20260,22 @@ mod tests {
         }
     }
 
+    /// 28hb-163 S2: the developer and the senior developer name the dist rebuild before an in-framework run, so a single-class run never tests a stale dist.
+    #[test]
+    fn the_developer_and_senior_developer_name_the_dist_rebuild_before_an_in_framework_run() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sentence = r#"The engine's dist must be newer than the source before an in-framework run: rebuild first with /home/harald/.claude/jawata-studio/jawata-hook-guard bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook."#;
+        for file in ["seats/developer.md", "seats/senior-developer.md"] {
+            let body = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            for needed in ["### Before an in-framework run", sentence] {
+                assert!(
+                    body.contains(needed),
+                    "{file} is missing '{needed}': the developer and the senior developer must rebuild the engine's dist before an in-framework run"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_test_manager_and_tester_join_suites_with_and_and_never_a_semicolon() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

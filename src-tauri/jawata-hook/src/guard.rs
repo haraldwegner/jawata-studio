@@ -292,10 +292,10 @@ pub fn judge(command: &str) -> Verdict {
             };
         }
     }
-    // TWO SUITE RUNS JOINED WITH A SEMICOLON (28hb-159). A semicolon lets the second suite run after
-    // the first one failed; `&&` stops the chain at the first failed suite. No declaration opens
-    // this: the fix is to write `&&`.
-    if let Some(script) = crate::gatefile::semicolon_joined_suite_run(command, &crate::gatefile::start_dir()) {
+    // A LATER SUITE RUN ONLY AFTER `&&` (28hb-159). A later suite run is allowed only when `&&` stands
+    // directly before it: `;`, a newline, `||`, `|` and a single `&` each let it run after a failed
+    // suite. No declaration opens this: the fix is to write `&&`.
+    if let Some(script) = crate::gatefile::suite_run_not_after_and_and(command, &crate::gatefile::start_dir()) {
         return Verdict::Deny {
             reason: format!(
                 "Two suite runs joined with a semicolon (`{script}` runs twice on this line). A semicolon \

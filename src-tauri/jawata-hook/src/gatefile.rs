@@ -311,17 +311,17 @@ pub fn suite_script_run_by(segment: &str, base: &Path) -> Option<String> {
     (declared(&script, base) == Some(GateKind::Suite)).then_some(script)
 }
 
-/// The script of the second suite run on one command line when a semicolon joins it to the run before.
+/// The script of the first suite run that is the second or later one on a command line and is not joined to the run before by `&&`.
 ///
-/// A semicolon lets the second suite run after the first one failed, where `&&` would stop the chain.
-/// Judged on the command line only: the body of a script is never read, so a semicolon inside a script
-/// file stays invisible to this rule.
-pub fn semicolon_joined_suite_run(command: &str, start: &Path) -> Option<String> {
+/// A later suite run is allowed only after `&&`, because `&&` stops the chain at the first failure; every other
+/// separator (`;`, a newline, `||`, `|`, a single `&`) lets it run after a failed one. Judged on the command line
+/// only: the body of a script is never read, so a separator inside a script file stays invisible to this rule.
+pub fn suite_run_not_after_and_and(command: &str, start: &Path) -> Option<String> {
     let mut suite_runs = 0;
     for seg in segments(command, start) {
         if let Some(script) = suite_script_run_by(&seg.text, &seg.dir) {
             suite_runs += 1;
-            if suite_runs >= 2 && seg.semicolon_before {
+            if suite_runs >= 2 && !seg.and_and_before {
                 return Some(script);
             }
         }
@@ -356,8 +356,8 @@ pub struct Segment {
     pub dir: PathBuf,
     /// Whether it is the inside of a bracket call.
     pub bracketed: bool,
-    /// Whether a semicolon stood directly before it on the line (so a failure before it does not stop it).
-    pub semicolon_before: bool,
+    /// Whether `&&` stood directly before it on the line, so a failure before it stops it.
+    pub and_and_before: bool,
 }
 
 /// Split a command line into the commands it runs — ONE splitter for every rule.
@@ -373,16 +373,19 @@ pub struct Segment {
 pub fn segments(command: &str, start: &Path) -> Vec<Segment> {
     let mut out = Vec::new();
     let mut base = start.to_path_buf();
-    collect(command, &mut base, &mut out, 0);
+    collect(command, &mut base, &mut out, 0, false);
     out
 }
 
-fn collect(command: &str, base: &mut PathBuf, out: &mut Vec<Segment>, depth: usize) {
-    for (piece, semi) in split_marked(command) {
+/// `inherit` is the marker of the piece that carries this string (`bash -c` / `eval`), and it
+/// is given to the string's first piece; the later pieces keep their own markers.
+fn collect(command: &str, base: &mut PathBuf, out: &mut Vec<Segment>, depth: usize, inherit: bool) {
+    for (index, (piece, and_and)) in split_marked(command).into_iter().enumerate() {
+        let and_and = if index == 0 { inherit } else { and_and };
         let here = base.clone();
         *base = dir_after(&piece, base);
         if let Some((dir, inner)) = bracket_inner(&piece) {
-            out.push(Segment { text: inner, dir, bracketed: true, semicolon_before: semi });
+            out.push(Segment { text: inner, dir, bracketed: true, and_and_before: and_and });
             continue;
         }
         // `bash -c "a; b"` / `eval "a; b"`: the quoted string is itself a command line.
@@ -399,21 +402,22 @@ fn collect(command: &str, base: &mut PathBuf, out: &mut Vec<Segment>, depth: usi
             };
             if let Some(inner) = carried {
                 let mut inner_base = here.clone();
-                collect(&inner, &mut inner_base, out, depth + 1);
+                collect(&inner, &mut inner_base, out, depth + 1, and_and);
                 continue;
             }
         }
-        out.push(Segment { text: piece, dir: here, bracketed: false, semicolon_before: semi });
+        out.push(Segment { text: piece, dir: here, bracketed: false, and_and_before: and_and });
     }
 }
 
 /// The commands of a line, split at separators OUTSIDE quotes. Comments and heredoc
 /// bodies are not commands and are dropped.
-/// The commands of a line, each with whether a semicolon stood directly before it on the line.
+/// The commands of a line, each with whether `&&` stood directly before it on the line. A separator
+/// that arrives while no command text has been read since the last `&&` keeps the marker.
 fn split_marked(command: &str) -> Vec<(String, bool)> {
     let chars: Vec<char> = command.chars().collect();
     let mut pieces: Vec<(String, bool)> = Vec::new();
-    let mut sep_before = false;
+    let mut and_before = false;
     let mut cur = String::new();
     let (mut single, mut double) = (false, false);
     let mut heredoc: Option<String> = None;
@@ -458,8 +462,8 @@ fn split_marked(command: &str) -> Vec<(String, bool)> {
             }
             if c == '\n' {
                 if let Some(delim) = heredoc.take() {
-                    pieces.push((std::mem::take(&mut cur), sep_before));
-                    sep_before = false;
+                    pieces.push((std::mem::take(&mut cur), and_before));
+                    and_before = false;
                     i += 1;
                     while i < chars.len() {
                         let mut j = i;
@@ -476,9 +480,14 @@ fn split_marked(command: &str) -> Vec<(String, bool)> {
                 }
             }
             if matches!(c, '\n' | ';' | '&' | '|' | '(' | ')' | '`') {
-                pieces.push((std::mem::take(&mut cur), sep_before));
-                sep_before = c == ';';
-                i += 1;
+                // `&&` is one separator of two characters; any other separator is one character.
+                let and_and = c == '&' && chars.get(i + 1) == Some(&'&');
+                let no_text = cur.trim().is_empty();
+                pieces.push((std::mem::take(&mut cur), and_before));
+                if !no_text {
+                    and_before = and_and;
+                }
+                i += if and_and { 2 } else { 1 };
                 continue;
             }
         }
@@ -502,7 +511,7 @@ fn split_marked(command: &str) -> Vec<(String, bool)> {
         }
         i += 1;
     }
-    pieces.push((cur, sep_before));
+    pieces.push((cur, and_before));
     pieces
         .into_iter()
         .map(|(p, s)| (p.trim().to_string(), s))
