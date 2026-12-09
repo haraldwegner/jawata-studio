@@ -1928,6 +1928,23 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
     }
 
+    /// Phase 2b_1 item 4 (c): a lead reads the tool shapes of a seat it hires before it writes a call into that
+    /// seat's instruction. The sentence is the same in pm, chief-engineer and test-manager.
+    const TOOL_SHAPES_SENTENCE_OPENING: &str = "read that seat's tool shapes with `lookup(kind=\"seat_tools\"";
+
+    #[test]
+    fn a_lead_reads_its_hires_tool_shapes_before_it_writes_a_call() {
+        let mut problems: Vec<String> = Vec::new();
+        for seat in ["pm", "chief-engineer", "test-manager"] {
+            let text = collapsed_seat(seat);
+            let count = text.matches(TOOL_SHAPES_SENTENCE_OPENING).count();
+            if count != 1 {
+                problems.push(format!("{seat}.md carries the tool-shapes sentence {count} times, expected exactly once"));
+            }
+        }
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
     /// 28h S24 (D55), M15: a lead that hires is told that `hire` answers at once with the hire's name and
     /// that the result arrives later as a new turn. The three sentences below sit, word for word, in every
     /// seat that leads (main, the pm and the chief engineer), where the brain that has to stop waiting reads them.

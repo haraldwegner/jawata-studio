@@ -121,7 +121,7 @@ difference matters because a measurement can be checked and a verdict has to be 
        BUILD: <which test class and methods, by their fully-qualified names, and where>
        TESTS: <one sentence per behaviour a test must prove>
 
-   What the worker reports and where it writes its figures is said in sentences beside the blocks. THE FAILURE SHAPE TO REFUSE: a brief in sentences alone ("run the suite and report"), which the engine refuses and which no observer could check a step of.
+   What the worker reports and where it writes its figures is said in sentences beside the blocks. THE FAILURE SHAPE TO REFUSE: a brief in sentences alone ("run the suite and report"), which the engine refuses and which no observer could check a step of. Before you write a tool call into an instruction for a seat you hire, read that seat's tool shapes with `lookup(kind="seat_tools", seat="<its name>")` and write only the tool names, action names and parameter names the answer shows.
 
 A step that searches an evidence file names its pattern, and the worker's brief carries the same pattern and the heading it must write, with the same number of # signs.
 

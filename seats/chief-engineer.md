@@ -59,6 +59,7 @@ enforcement — not your intention. Your hire record is read for it: zero code-c
    The worker makes that call once, with those arguments, and the PM's score counts it as
    having run as written only if it did exactly that. So an argument you left implicit
    ("rename it to something clear") is a rework you caused.
+   Before you write a tool call into an instruction for a seat you hire, read that seat's tool shapes with `lookup(kind="seat_tools", seat="<its name>")` and write only the tool names, action names and parameter names the answer shows.
 
    A FILE NO ENGINE TOOL CAN CHANGE (TypeScript, Rust, build files, scripts — the engine
    changes only Java today) is changed with the worker's own edit tool, and only by an
