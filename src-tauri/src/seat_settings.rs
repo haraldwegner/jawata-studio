@@ -1146,12 +1146,12 @@ mod tests {
         let row = &value["seats"][0];
         for key in [
             "name", "command", "pipeline", "purpose", "fires", "brain", "model", "runsInAgent",
-            "enabled", "customised", "deployable",
+            "enabled", "customised", "deployable", "about", "tools",
         ] {
             assert!(row.get(key).is_some(), "the view reads `{key}` and the row does not carry it");
         }
         // And what the view must NOT be handed, because no person decides anything with it.
-        for gone in ["tools", "gates", "schedule", "clients"] {
+        for gone in ["gates", "schedule", "clients"] {
             assert!(row.get(gone).is_none(), "the row still carries `{gone}`, which no one acts on");
         }
     }
