@@ -20083,26 +20083,27 @@ mod tests {
 
     /// S10-11 and S10-10, found by the fresh audit of Stage 10 (round 2): the spec says the mutation report
     /// exists before any review, and nothing made a hirer declare the step, so the PM's seat text now does; and
-    /// the test manager's rule asked for an abort signal the engine does not produce, so it now says what the
-    /// instrument shows. A pin on the text, because the text is the enforcement for a hired seat.
+    /// 28hb-225 (his words, 2026-12-10: "Mutation test should not become noise or spam"): a surviving mutant is a
+    /// hint for the chief engineer, never a gate step of any hire and never a count reported above the chief
+    /// engineer. This replaces the pin of the old rule, which made the mutation call a gate step of every code
+    /// hire. A pin on the text, because the text is the enforcement for a hired seat.
     #[test]
-    fn the_pm_declares_the_mutation_step_and_the_test_manager_names_the_signal_the_engine_produces() {
+    fn the_seat_texts_make_a_survivor_a_hint_for_the_chief_engineer_and_never_a_gate_step_or_a_count() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let pm = std::fs::read_to_string(root.join("seats/pm.md")).expect("seats/pm.md");
-        let tm = std::fs::read_to_string(root.join("seats/test-manager.md")).expect("seats/test-manager.md");
+        let pm = std::fs::read_to_string(root.join("seats/pm.md")).expect("seats/pm.md").to_lowercase();
+        let tm = std::fs::read_to_string(root.join("seats/test-manager.md")).expect("seats/test-manager.md").to_lowercase();
+        let ce = std::fs::read_to_string(root.join("seats/chief-engineer.md")).expect("seats/chief-engineer.md").to_lowercase();
+        for (name, text) in [("pm", &pm), ("test-manager", &tm)] {
+            assert!(!text.contains("coverage_mutation"), "{name}.md still names the mutation call");
+            assert!(!text.contains("never write a survivor count"), "{name}.md still carries the survivor-count rule");
+        }
+        for (name, text) in [("pm", &pm), ("test-manager", &tm), ("chief-engineer", &ce)] {
+            assert!(text.contains("a hint for the chief engineer"), "{name}.md must call a survivor a hint for the chief engineer");
+            assert!(text.contains("never a gate step"), "{name}.md must say a survivor is never a gate step");
+        }
         assert!(
-            pm.contains("ON ANY CODE CHANGE THE BRIEF DECLARES") && pm.contains("action=coverage_mutation"),
-            "the PM seat must tell the PM to declare the mutation step on every code change"
-        );
-        // S10-10: the engine now classifies the shape (the mutation answer's `abortConversions` rows), so rule 3
-        // names that field and no longer tells the seat to infer an abort from survivors beside aborted tests.
-        assert!(
-            tm.contains("summary.abortConverted") && tm.contains("`abortConversions` rows"),
-            "the test manager's rule 3 must name the field the engine reports an abort conversion in"
-        );
-        assert!(
-            !tm.contains("ENGINE DOES NOT CLASSIFY THIS SHAPE"),
-            "rule 3 still says the engine lacks a signal it now produces"
+            !tm.contains("engine does not classify this shape"),
+            "the test manager's text still says the engine lacks the signal"
         );
     }
 

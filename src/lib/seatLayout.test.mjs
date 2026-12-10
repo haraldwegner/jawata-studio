@@ -2,7 +2,7 @@
 // the groups and their roles come, and what the one warning line under a role says.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText } from "./seatLayout.ts";
+import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "./seatLayout.ts";
 
 const seat = (name, command = null, pipeline = false) => ({ name, command, pipeline });
 const SEATS = [
@@ -11,6 +11,15 @@ const SEATS = [
   seat("chief-engineer", "/chief-engineer"), seat("tester"), seat("test-manager", "/test-manager"), seat("senior-developer"),
   seat("spec-auditor", null, true), seat("debugger", "/debug"),
 ];
+
+test("toolEntries marks a category entry, leaves a plain entry plain, keeps the order, and returns nothing for an empty list", () => {
+  assert.deepEqual(toolEntries(["@editors", "Edit", "rename_symbol"]), [
+    { name: "@editors", category: true },
+    { name: "Edit", category: false },
+    { name: "rename_symbol", category: false },
+  ]);
+  assert.deepEqual(toolEntries([]), []);
+});
 
 test("the groups come in the decided order, specialists before workers, each with its roles in order", () => {
   assert.deepEqual(

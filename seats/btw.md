@@ -1,5 +1,6 @@
 ---
 name: btw
+about: A side chat beside the work.
 kind: text
 typed: false
 accepts_uncontained_writes: true

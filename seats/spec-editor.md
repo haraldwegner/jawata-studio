@@ -1,5 +1,6 @@
 ---
 name: spec-editor
+about: Writes the clean sprint spec.
 kind: text
 typed: false
 purpose: Writes the clean sprint spec from your raw notes, in plain language, for you to sign off.

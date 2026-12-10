@@ -1,5 +1,6 @@
 ---
 name: observer
+about: Watches workers and flags missed instructions.
 kind: text
 command: observer
 typed: false

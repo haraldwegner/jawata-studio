@@ -218,6 +218,10 @@ pub struct SeatDefinition {
     /// seat the way the command picker does; the studio's command table is held equal to it by a test.
     #[serde(default)]
     pub command: Option<String>,
+    /// The short explanation a person reads of this seat, one line. It decides nothing: the
+    /// engine ignores it, and this parser reads it only so the key is not refused as unknown.
+    #[serde(default)]
+    pub about: String,
     /// The executable a `brain: script` seat runs (S16-6) — the engine's escape hatch for a CLI
     /// with no dialect of its own. Read here under the engine's own two rules, so one file never
     /// gets two answers: a script brain must name one, and no other brain may carry one (the
@@ -333,6 +337,7 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
     let mut model = None;
     let mut brain = None;
     let mut command = None;
+    let mut about = String::new();
     let mut script: Option<String> = None;
     let mut effort = None;
     let mut kind = None;
@@ -380,6 +385,7 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
             "model" => model = Some(value.to_string()),
             "brain" => brain = Some(value.to_string()),
             "command" => command = Some(value.to_string()),
+            "about" => about = value.to_string(),
             "script" => script = Some(value.to_string()).filter(|s| !s.is_empty()),
             "effort" => effort = Some(value.to_string()),
             "kind" => kind = Some(SeatKind::parse(value)?),
@@ -518,13 +524,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
              an empty 'tools' would send it to a text search instead"
         ));
     }
-    if kind == SeatKind::Text && !tools.is_empty() {
-        return Err(format!(
-            "seat '{name}' declares 'kind: text' but names tools {tools:?} — a seat that reads \
-             an artifact has no compiler fact to fetch, and an allowlist nothing needs is how \
-             an allowlist stops meaning anything"
-        ));
-    }
     let stance_trimmed = stance.trim();
     if stance_trimmed.is_empty() {
         return Err("seat definition needs a stance body below the frontmatter".into());
@@ -551,6 +550,7 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
         model,
         brain,
         command,
+        about,
         script,
         kind,
         effort,
@@ -741,9 +741,11 @@ mod tests {
     /// THE PAIRING IS WHAT MAKES THE FIELD LOAD-BEARING. A `kind` nothing cross-checks would be
     /// one more frontmatter line — this repository spent a whole checkpoint on a field whose
     /// every gate asserted it was WRITTEN and none that anything READ it. Here the parser
-    /// refuses the two states that cannot be true, so the field decides whether a seat loads.
+    /// refuses the one state that cannot be true, so the field decides whether a seat loads.
+    /// A text seat MAY name tools (28h-bugfixes 2b_2, row 28hb-202); only a code seat without
+    /// tools is refused.
     #[test]
-    fn a_code_seat_must_name_tools_and_a_text_seat_must_not() {
+    fn a_code_seat_must_name_tools_and_a_text_seat_may_name_them() {
         let with = |kind: &str, tools: &str| {
             format!(
                 "---\nname: s\nmodel: m\nkind: {kind}\ntools: {tools}\ngates: []\n\
@@ -766,10 +768,12 @@ mod tests {
             "the refusal must name both halves so the author knows which to change; got: {err}"
         );
 
-        // And a text seat holding tools is the other contradiction: it claims an instrument it
-        // has no question for, which is how an allowlist stops meaning anything.
-        let err = parse_seat_definition(&with("text", "[search_symbols]")).unwrap_err();
-        assert!(err.contains("kind: text"), "got: {err}");
+        // A text seat may name tools (28h-bugfixes 2b_2, row 28hb-202): it loads with its list,
+        // and the list is read as given.
+        let text_tools = parse_seat_definition(&with("text", "[search_symbols]"))
+            .expect("a text seat that names tools");
+        assert_eq!(text_tools.kind, SeatKind::Text);
+        assert_eq!(text_tools.tools, vec!["search_symbols".to_string()]);
     }
 
     /// AND THE FIELD IS REQUIRED, because a default would answer the question for the author.
@@ -782,6 +786,17 @@ mod tests {
                        ttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n";
         let err = parse_seat_definition(no_kind).unwrap_err();
         assert!(err.contains("kind"), "got: {err}");
+    }
+
+    /// S1a: `about` is the one line a person reads of a seat, and the parser must load it.
+    #[test]
+    fn a_seat_with_an_about_line_loads_and_one_without_has_an_empty_about() {
+        let text = "---\nname: s\nmodel: m\nkind: code\ntools: [search_symbols]\nabout: A dev writes code.\ngates: []\n\
+                    ttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n";
+        let seat = parse_seat_definition(text).expect("a seat with an about line loads");
+        assert_eq!(seat.about, "A dev writes code.");
+        let without = parse_seat_definition(SEAT_FIXTURE).expect("a seat with no about line loads");
+        assert_eq!(without.about, "", "an absent about is empty");
     }
 
     /// S10-8: `changes_code` is the key the engine's hire reads to decide whether a seat is hired
@@ -860,6 +875,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tools_list_keeps_program_own_names_and_categories_as_written() {
+        let text = "---\nname: g\nkind: code\ntools: [rename_symbol, Edit, Read, Bash, @editors, @readers]\ngates: []\n---\nbody\n";
+        let seat = parse_seat_definition(text).expect("a seat whose list names categories loads");
+        assert_eq!(
+            seat.tools,
+            vec!["rename_symbol", "Edit", "Read", "Bash", "@editors", "@readers"]
+        );
+    }
+
+    #[test]
     fn a_seat_without_a_model_loads_and_means_the_brains_own_default() {
         let no_model = "---\nname: s\nkind: text\ntools: []\ngates: []\n---\nbody\n";
         let seat = parse_seat_definition(no_model).expect("a missing model is not an error");
@@ -900,6 +925,25 @@ mod tests {
             assert_eq!(seat.model, "", "{file} names model '{}'", seat.model);
             assert!(seat.brain.is_none(), "{file} still names a brain in the seat file");
         }
+    }
+
+    /// S1a: every shipped seat carries a one-line `about` of one to eight words ending in a full stop.
+    #[test]
+    fn every_shipped_seat_has_an_about_line_of_one_to_eight_words() {
+        let mut failures = Vec::new();
+        for (file, body) in crate::conductor::EMBEDDED_SEATS.iter() {
+            let seat = parse_seat_definition(body).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let words = seat.about.split_whitespace().count();
+            if seat.about.is_empty() || !(1..=8).contains(&words) || !seat.about.ends_with('.') {
+                failures.push(format!("{file}: about '{}' ({words} words)", seat.about));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} shipped seat(s) have no valid about line:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 
     #[test]

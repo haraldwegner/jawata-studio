@@ -398,7 +398,7 @@ pub fn reset_to_shipped(seats_dir: &Path, seat_name: &str) -> Result<(), String>
 ///
 /// ONLY WHAT A PERSON DECIDES WITH. Harald, 2026-10-12, on the 4.4.0 view: *"What could be
 /// interesting from human perspective in tools and gates? This is not at users discretion at
-/// all."* — so a seat's tool list, its gate classes and its schedule are not carried. They stay
+/// all."* — so a seat's gate classes and its schedule are not carried; its tool list is carried since 2026-12-10 (his words: *"I need the complete list what he needs that he can do his job"*). They stay
 /// in the seat file, where the runner reads them; the view is for switching a seat on or off,
 /// knowing what it does and how to call it, and (once jawata drives the brains) choosing its
 /// brain.
@@ -412,6 +412,11 @@ pub struct SeatRow {
     /// True for the seats that run inside `/sprint` rather than on a command of their own.
     pub pipeline: bool,
     pub purpose: String,
+    /// The short explanation a person reads of the seat, one line. Taken from the seat's file and, when the file has none, from the
+    /// shipped seat of that name, as `purpose` is.
+    pub about: String,
+    /// The seat file's own `tools:` list exactly as written. A category entry such as `@editors` is kept as written; the engine expands it.
+    pub tools: Vec<String>,
     pub fires: String,
     /// The agent program a HIRE of this seat starts — the engine's stored choice. Empty means nothing
     /// is stored. A seat file is not a choice, and a blank is not Claude.
@@ -583,6 +588,8 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
             // A user-edited seat keeps its old file and may carry neither key. Fall back to the
             // SHIPPED seat's value rather than render a blank row.
             purpose: or_shipped(&seat.purpose, &seat.name, |s| &s.purpose),
+            about: or_shipped(&seat.about, &seat.name, |s| &s.about),
+            tools: seat.tools.clone(),
             fires: or_shipped(&seat.fires, &seat.name, |s| &s.fires),
             // A seat file is not a choice, and a blank line is not Claude. The page fills this from the engine's store.
             brain: seat.brain.clone().unwrap_or_default(),
@@ -1202,6 +1209,24 @@ mod tests {
         let row = seats_view(&dir)
             .seats.into_iter().find(|s| s.name == "debugger").unwrap();
         assert!(!row.purpose.is_empty() && !row.fires.is_empty(), "{row:?}");
+    }
+
+    /// S3: the seats row carries the seat file's `about` line and its `tools` list as written.
+    #[test]
+    fn the_seat_row_carries_the_about_line_and_the_tools_as_written() {
+        let dir = tempdir("row-about-tools").child("seats");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("probe.md"),
+            "---\nname: probe\nmodel: m\nkind: code\ntools: [rename_symbol, Edit, @editors]\nabout: A dev writes code.\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n",
+        )
+        .unwrap();
+
+        let view = seats_view(&dir);
+        let row = serde_json::to_value(view.seats.iter().find(|s| s.name == "probe").expect("the probe row")).unwrap();
+        assert_eq!(row["about"], "A dev writes code.", "{row}");
+        assert_eq!(row["tools"], serde_json::json!(["rename_symbol", "Edit", "@editors"]), "{row}");
+        assert!(row.get("changesCode").is_some(), "{row}");
     }
 
     #[test]

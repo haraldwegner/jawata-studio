@@ -1,5 +1,6 @@
 ---
 name: test-writer
+about: Writes tests for untested code.
 kind: code
 command: cover
 purpose: Writes tests that pin down what untested code does today. Hired by the test manager.

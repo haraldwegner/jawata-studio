@@ -82,6 +82,11 @@ export function seatWarnings(
   return warnings;
 }
 
+/** A tool of a seat's list as written: `category` is true for a category entry (it starts with `@`), which the engine expands. */
+export function toolEntries(tools: string[]): { name: string; category: boolean }[] {
+  return tools.map((name) => ({ name, category: name.startsWith("@") }));
+}
+
 /** The mouseover of a role's name: how it is reached. */
 export function nameHint(seat: Placed): string {
   if (seat.name === "btw") return "The side discussion in the panel on the right. You open it there.";

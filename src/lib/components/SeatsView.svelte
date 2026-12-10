@@ -20,7 +20,7 @@
   import { createEventDispatcher, onMount } from "svelte";
   import { adapterNotice } from "../adapterNotice";
   import { canConnect, selectedValue } from "../seatBrainChoice";
-  import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText } from "../seatLayout";
+  import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "../seatLayout";
   import { brainCheckError } from "../seatErrors";
   import { loginFailures, type LoginFailure } from "../loginFailures";
   import {
@@ -432,10 +432,26 @@
                   <span class="project-error" title="This seat's brain is not connected, so a hire or a chat on it will not start. Open the seat and press Connect.">not connected</span>
                 {/if}
               </span>
-              <span class="seat-text muted">{seat.purpose}</span>
+              <span class="seat-text muted">{seat.about || seat.purpose}</span>
             </summary>
 
             <div class="seat-body">
+                <p class="seat-purpose">{seat.purpose}</p>
+                <dl class="seat-facts">
+                  <dt>Tools</dt>
+                  <dd>
+                    {#if seat.tools.length === 0}
+                      <span class="muted">none</span>
+                    {:else}
+                      {#each toolEntries(seat.tools) as tool}
+                        <span
+                          class="seat-tool"
+                          class:seat-tool-category={tool.category}
+                          title={tool.category ? "A category: a named list of tools, expanded by the engine" : undefined}>{tool.name}</span>
+                      {/each}
+                    {/if}
+                  </dd>
+                </dl>
                 <div class="seat-controls">
                   {#if brains.length === 0}
                     <span class="seat-model muted">
@@ -601,6 +617,25 @@
     margin: 0.5rem 0.9rem 0.7rem 21.45rem;
     display: grid;
     gap: 0.4rem;
+  }
+  .seat-facts {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.2rem 0.8rem;
+    margin: 0;
+  }
+  .seat-facts dd {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+  .seat-tool {
+    font-family: monospace;
+    font-size: 0.9em;
+  }
+  .seat-tool-category {
+    color: var(--accent-soft);
   }
   .seat-controls {
     display: flex;

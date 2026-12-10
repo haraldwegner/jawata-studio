@@ -1,5 +1,6 @@
 ---
 name: rottenmeier
+about: Proposes rules from where you got angry.
 kind: code
 command: rottenmeier
 purpose: Reads where you got angry or interrupted, names what the agent did wrong, and proposes a rule against it. You accept or reject each rule.

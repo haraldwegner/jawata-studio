@@ -1,5 +1,6 @@
 ---
 name: debugger
+about: Finds the cause of one bug.
 kind: code
 command: debug
 purpose: Finds the cause of one bug by measuring in the running program, instead of adding log lines, then checks the fix.

@@ -1,5 +1,6 @@
 ---
 name: cataloguer
+about: Writes down what each class is for.
 kind: code
 command: catalogue
 purpose: Writes down what each class and method is for, so later questions are answered from that instead of reading the code again.

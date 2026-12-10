@@ -3,8 +3,12 @@
 //! Since engine 4.6.36 a hired session sees and may call only the tools its role LISTS. A tool the
 //! role text calls but the list omits is neither seen nor callable, so this test reads every shipped
 //! seat and checks the two halves against each other.
+//!
+//! Entries of a list that start with `@` and the program's own tool names (Read, Glob, Grep, Edit,
+//! Write, MultiEdit, NotebookEdit, Bash, WebSearch, WebFetch) are not published tools, and this check
+//! does not read them.
 
-use crate::seat_file::{parse_seat_definition, SeatKind};
+use crate::seat_file::parse_seat_definition;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The published tool names, from the engine's own published-tool-names.txt.
@@ -26,14 +30,6 @@ const EXEMPT_CALLS: &[(&str, &str, &str)] = &[
     ("architect", "refactoring", "the text names the plan kind a developer will run; the seat deliberately does not declare it"),
     ("chief-engineer", "refactoring", "in the menu the worker can run, not a call of this seat"),
     ("pm", "run_tests", "the text names the test manager's run and a gate step the pm declares, not a call of the pm"),
-    ("test-manager", "run_tests", "the text names the gate step a hirer declares; rule 3 says the test manager does not run it"),
-];
-
-/// Text seats (kind text) whose texts call a tool while the parser forbids any tool on a text seat
-/// (seat_file.rs, the text-seat-names-tools refusal). The question of how to resolve this is open.
-const TEXT_SEATS_WHOSE_LIST_THE_PARSER_REFUSES: &[(&str, &str)] = &[
-    ("report", "field"),
-    ("review", "experience"),
 ];
 
 /// The text of a seat: the part of the file after the closing `---` of its front matter.
@@ -80,29 +76,12 @@ fn every_seat_lists_the_tools_its_text_calls() {
             .map(|(_, tool, _)| *tool)
             .collect();
 
-        match seat.kind {
-            SeatKind::Code => {
-                for tool in &called {
-                    if !exempt.contains(tool) && !seat.tools.iter().any(|t| t == tool) {
-                        failures.push(format!(
-                            "seat '{}' text calls {tool} but its tools: list does not name it",
-                            seat.name
-                        ));
-                    }
-                }
-            }
-            SeatKind::Text => {
-                let expected: BTreeSet<&str> = TEXT_SEATS_WHOSE_LIST_THE_PARSER_REFUSES
-                    .iter()
-                    .filter(|(s, _)| *s == seat.name)
-                    .map(|(_, tool)| *tool)
-                    .collect();
-                if called != expected {
-                    failures.push(format!(
-                        "text seat '{}' calls {:?} but TEXT_SEATS_WHOSE_LIST_THE_PARSER_REFUSES lists {:?}",
-                        seat.name, called, expected
-                    ));
-                }
+        for tool in &called {
+            if !exempt.contains(tool) && !seat.tools.iter().any(|t| t == tool) {
+                failures.push(format!(
+                    "seat '{}' text calls {tool} but its tools: list does not name it",
+                    seat.name
+                ));
             }
         }
         calls_by_seat.insert(seat.name.clone(), called);
@@ -121,6 +100,70 @@ fn every_seat_lists_the_tools_its_text_calls() {
     assert!(
         failures.is_empty(),
         "seat tool lists disagree with seat texts:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
+#[test]
+fn the_migrated_lists_hold_their_categories() {
+    const PROGRAM_OWN: &[&str] = &[
+        "Read", "Glob", "Grep", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "WebSearch",
+        "WebFetch",
+    ];
+    let mut lists: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (file, body) in crate::conductor::EMBEDDED_SEATS.iter() {
+        let seat = parse_seat_definition(body).unwrap_or_else(|e| panic!("{file}: {e}"));
+        lists.insert(seat.name.clone(), seat.tools.clone());
+    }
+    let list_of = |seat: &str| -> Vec<String> { lists.get(seat).cloned().unwrap_or_default() };
+    let mut failures: Vec<String> = Vec::new();
+
+    for seat in ["developer", "senior-developer"] {
+        let l = list_of(seat);
+        if !l.iter().any(|t| t == "@editors") {
+            failures.push(format!("{seat} list lacks @editors"));
+        }
+        if l.iter().any(|t| t == "@readers") {
+            failures.push(format!("{seat} list holds @readers"));
+        }
+    }
+
+    let ux = list_of("ux");
+    if !ux.iter().any(|t| t == "@readers") {
+        failures.push("ux list lacks @readers".to_string());
+    }
+    if ux.iter().any(|t| t == "@editors") {
+        failures.push("ux list holds @editors".to_string());
+    }
+
+    if !list_of("review").iter().any(|t| t == "experience") {
+        failures.push("review list lacks experience".to_string());
+    }
+    if !list_of("report").iter().any(|t| t == "field") {
+        failures.push("report list lacks field".to_string());
+    }
+
+    for (seat, l) in &lists {
+        if ["developer", "senior-developer", "ux"].contains(&seat.as_str()) {
+            continue;
+        }
+        for t in l {
+            if t.starts_with('@') || PROGRAM_OWN.contains(&t.as_str()) {
+                failures.push(format!("seat '{seat}' list holds '{t}', which is not a published tool"));
+            }
+        }
+    }
+
+    if list_of("cataloguer") != ["inspect", "search_symbols", "analyze", "experience", "get_call_hierarchy"] {
+        failures.push("cataloguer list is not [inspect, search_symbols, analyze, experience, get_call_hierarchy]".to_string());
+    }
+    if list_of("rottenmeier") != ["experience"] {
+        failures.push("rottenmeier list is not [experience]".to_string());
+    }
+
+    assert!(
+        failures.is_empty(),
+        "migrated seat lists are not as the categories say:\n  {}",
         failures.join("\n  ")
     );
 }

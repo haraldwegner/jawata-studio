@@ -1,5 +1,6 @@
 ---
 name: profiler
+about: Measures where a Java program spends time.
 kind: code
 command: profile
 purpose: Measures where a running Java program spends its time, method by method, instead of timers added to the code.

@@ -1,5 +1,6 @@
 ---
 name: consultant
+about: Gives a second opinion on a draft.
 kind: text
 command: consult
 purpose: Gives a second opinion on a draft, spec or design you name, from another company's agent than your working roles. Approves it or rejects it, says why, and changes nothing.

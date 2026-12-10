@@ -1,5 +1,6 @@
 ---
 name: report
+about: Drafts bug reports from recorded failures.
 kind: text
 command: report
 purpose: Turns failures jawata recorded on this machine into a bug report for you to post on GitHub. It only drafts; you decide.
@@ -8,7 +9,7 @@ fires: when a failure shape has recurred and nobody has filed it
 # sanitizer's judgement and the review text must be right the first time; invoked
 # by hand, so the cost is per-use and rare)
 effort: medium
-tools: []
+tools: [field]
 gates: []
 max_iterations: 1
 ---

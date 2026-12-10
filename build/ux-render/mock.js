@@ -128,7 +128,7 @@ const seats = Object.values(roleFiles).map((text) => {
   const name = front.name;
   const command = front.command ? `/${front.command}` : null;
   return {
-    name, command, pipeline: name.startsWith("spec-"), purpose: front.purpose ?? "", fires: front.fires ?? "",
+    name, command, pipeline: name.startsWith("spec-"), purpose: front.purpose ?? "", about: front.about ?? "", tools: (front.tools ?? "").replace(/^\[|\]$/g, "").split(",").map((tool) => tool.trim()).filter((tool) => tool !== ""), fires: front.fires ?? "",
     brain: onCursor.includes(name) ? "cursor" : "claude-code", model: onCursor.includes(name) ? "grok-4.7" : "sonnet",
     // 28h-bugfixes D3: main compacts at 256k; btw at 512k on Cursor, which takes no size, so its warning renders
     limit: name === "main" || name === "developer" ? "256k" : "512k",

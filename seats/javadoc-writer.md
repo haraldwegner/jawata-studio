@@ -1,5 +1,6 @@
 ---
 name: javadoc-writer
+about: Documents public Java code that has none.
 kind: code
 command: javadocs
 purpose: Writes documentation for public Java code that has none, from what the compiler confirms. Where the meaning is unclear it leaves a marked gap for you.

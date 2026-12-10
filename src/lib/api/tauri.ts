@@ -901,6 +901,10 @@ export interface SeatRow {
   /** True for the seats that run inside `/sprint` rather than on a command of their own. */
   pipeline: boolean;
   purpose: string;
+  /** The short explanation a person reads of the seat, one line; falls back to `purpose` when the seat file has none. */
+  about: string;
+  /** The seat file's own tool list as written; a category entry starts with `@` and the engine expands it. */
+  tools: string[];
   fires: string;
   /** The agent program a hire of this seat starts (`claude-code`, `codex`, `cursor`, `copilot`). */
   brain: string;

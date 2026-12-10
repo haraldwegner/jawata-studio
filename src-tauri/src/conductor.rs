@@ -377,7 +377,7 @@ fn instrument_discipline(seat: &SeatDefinition) -> String {
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
-        crate::seat_file::SeatKind::Text => "## Instrument discipline (binding)\n\n\
+        crate::seat_file::SeatKind::Text if seat.tools.is_empty() => "## Instrument discipline (binding)\n\n\
              This seat's input is an ARTIFACT — a document, a diff, a report.\n\
              There is no compiler fact to fetch — that is why `tools` is empty — and your\n\
              judgement IS the product. The discipline runs the other way round: every claim is\n\
@@ -391,6 +391,29 @@ fn instrument_discipline(seat: &SeatDefinition) -> String {
              gave, and if it refuses or is unreachable SAY SO and stop. An absence inferred\n\
              from a failed lookup is not an absence, whichever kind of instrument failed.\n"
             .to_string(),
+        crate::seat_file::SeatKind::Text => {
+            let tools = seat
+                .tools
+                .iter()
+                .map(|t| format!("- `{t}`"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "## Instrument discipline (binding)\n\n\
+                 This seat's input is an ARTIFACT — a document, a diff, a report.\n\
+                 There is no compiler fact to fetch and your judgement IS the product. The discipline runs the other way round: every claim is\n\
+                 the text in front of you, quoted rather than paraphrased, and a claim you cannot\n\
+                 ground in it does not go in the output. Where the artifact asserts something about\n\
+                 CODE, you may say the claim is unverified; you may not verify it and you may not\n\
+                 assume it.\n\n\
+                 An empty `tools` does NOT mean this seat drives nothing. Where the stance below\n\
+                 names a verb — a store call, a field read, a command — THAT is this seat's\n\
+                 instrument, and the same rule binds it: drive it, read the answer it actually\n\
+                 gave, and if it refuses or is unreachable SAY SO and stop. An absence inferred\n\
+                 from a failed lookup is not an absence, whichever kind of instrument failed.\n\n\
+                 This seat names these tools; drive them by name:\n\n{tools}\n",
+            )
+        }
     }
 }
 
@@ -1277,6 +1300,44 @@ mod tests {
         }
     }
 
+    /// A text seat that names tools is not told its tools are empty; one that names none still is.
+    #[test]
+    fn a_text_seat_that_names_tools_is_not_told_its_tools_are_empty() {
+        let with = |tools: &str| {
+            format!(
+                "---\nname: report\nmodel: m\nkind: text\ntools: {tools}\ngates: []\n\
+                 ttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n"
+            )
+        };
+        let empty_clause = "that is why `tools` is empty";
+
+        // (a) A text seat that names `experience` is rendered with its tool named, and without
+        // the clause that says its tools are empty.
+        let named = crate::seat_file::parse_seat_definition(&with("[experience]"))
+            .expect("a text seat that names a tool loads");
+        let rendered = super::render_claude_skill(&named).expect("the seat renders");
+        assert!(
+            !rendered.contains(empty_clause),
+            "a text seat that names tools is still told its tools are empty"
+        );
+        assert!(
+            rendered.contains("`experience`"),
+            "the rendered text does not name the seat's tool `experience` in backticks"
+        );
+
+        // (b) A text seat that names no tools keeps the old clause and the three phrases.
+        let bare = crate::seat_file::parse_seat_definition(&with("[]"))
+            .expect("a text seat with no tools loads");
+        let rendered = super::render_claude_skill(&bare).expect("the seat renders");
+        assert!(rendered.contains(empty_clause), "a text seat with no tools lost the old clause");
+        assert!(rendered.contains("no compiler fact to fetch"), "the no-compiler-fact sentence is gone");
+        assert!(rendered.contains("judgement IS the product"), "the judgement sentence is gone");
+        assert!(
+            rendered.contains("does NOT mean this seat drives nothing"),
+            "the does-not-mean sentence is gone"
+        );
+    }
+
     /// D12's MEASURE, over the SHIPPED seats rather than a fixture: *"each seat file carries the
     /// task kind and the tools field."*
     ///
@@ -1293,9 +1354,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{file} does not parse: {e}"));
             match seat.kind {
                 crate::seat_file::SeatKind::Text => {
-                    // The parser already refuses tools here; asserted anyway, because this is
-                    // the claim a reader of the seat files is relying on.
-                    assert!(seat.tools.is_empty(), "{file} is text and names tools");
+                    // A text seat may name tools (28h-bugfixes 2b_2, row 28hb-202); seat_tool_lists reads the list against the text.
                     text.push(seat.name);
                 }
                 crate::seat_file::SeatKind::Code => {

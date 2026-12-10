@@ -1,5 +1,6 @@
 ---
 name: review
+about: Keeps your knowledge store tidy.
 kind: text
 command: review
 purpose: Keeps your knowledge store tidy: fixes what it can by itself and shows you only what it cannot.
@@ -9,7 +10,7 @@ fires: on request
 # entry actually applies to, made with nobody reading it first; a weekly cadence with a
 # per-run repair bound keeps the cost small whether or not a human is watching)
 effort: medium
-tools: []
+tools: [experience]
 gates: []
 schedule: "0 5 * * 1"
 max_iterations: 1
