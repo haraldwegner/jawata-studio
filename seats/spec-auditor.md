@@ -1,7 +1,6 @@
 ---
 name: spec-auditor
 about: Audits specs and built work against requirements.
-kind: code
 typed: false
 purpose: Checks the spec against your raw notes, and built work against its spec, and refuses what dropped or softened a requirement, before you see it.
 fires: inside /sprint, after the editor, looping until sign-off; and at a checkpoint, as the independent audit of what was built

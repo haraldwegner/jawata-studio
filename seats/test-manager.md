@@ -1,7 +1,6 @@
 ---
 name: test-manager
 about: Decides which tests a change needs.
-kind: code
 command: test-manager
 purpose: The test lead. Decides which tests a change really needs and whether a full suite is due, has a tester run them, and gets missing tests written. Hired by the PM; hires the test writer and the tester. Whether a result passes is the PM's call.
 fires: at a gate, in place of running everything

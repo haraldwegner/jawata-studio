@@ -1,6 +1,5 @@
 ---
 name: review
-kind: text
 purpose: A fixture seat that stands in for a text seat in the deploy golden. It names no tool.
 fires: never; a test reads it
 effort: medium

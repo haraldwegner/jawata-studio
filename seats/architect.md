@@ -1,7 +1,6 @@
 ---
 name: architect
 about: Checks and advises on code design.
-kind: code
 command: refactor
 purpose: Checks the design of your code and of each change, and suggests restructuring that keeps the behaviour the same. It only advises: nothing changes without your yes.
 fires: the sprint's DESIGN step, and every checkpoint as a watch-diff

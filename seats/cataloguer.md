@@ -1,7 +1,6 @@
 ---
 name: cataloguer
 about: Writes down what each class is for.
-kind: code
 command: catalogue
 purpose: Writes down what each class and method is for, so later questions are answered from that instead of reading the code again.
 fires: on a package nobody has described; resumes where it stopped
@@ -14,7 +13,6 @@ tools: [inspect, search_symbols, analyze, experience, get_call_hierarchy]
 # switch runs in plan mode, which refuses every `experience` call (measured 2026-10-19: "Cannot call
 # mcp__jawata__experience while in plan mode"). It still changes no code and is offered none of the
 # CLI's own file tools.
-writes_store: true
 gates: []
 max_iterations: 1
 ---

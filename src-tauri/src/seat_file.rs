@@ -84,44 +84,6 @@ impl GateClass {
     }
 }
 
-/// A seat = one narrow agent definition: WHO runs (model/effort), WHEN
-/// WHAT A SEAT'S INPUT IS, which decides whether reaching for a compiler-accurate
-/// instrument is optional.
-///
-/// His ruling, which this encodes: *"the auditor and the communicator read text and use none;
-/// the architect must use them; the production seats already do."* Amended by him 2026-12-07 for the
-/// auditor, which audits built work against its spec and so reads the code: *"Sure an autitor can
-/// read java. How can it else compare sprecs/requirements vs implementation?"*
-///
-/// It is REQUIRED and it is CROSS-CHECKED against `tools`, because a field nothing reads is
-/// one more frontmatter line — a defect this project spent a whole checkpoint on, where every
-/// gate asserted a new field was WRITTEN and none that anything READ it. Here the pairing
-/// decides whether a seat loads at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SeatKind {
-    /// Reads an ARTIFACT — a document, a diff, a report. Its judgement is about prose, there is
-    /// no compiler fact to fetch, and an empty `tools` is correct rather than lazy.
-    Text,
-    /// Reads the CODEBASE. A compiler-accurate answer exists for every question it asks, so an
-    /// empty `tools` is a contradiction: the seat would reach for a text search, which is the
-    /// one thing this product exists to replace.
-    Code,
-}
-
-impl SeatKind {
-    fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "text" => Ok(Self::Text),
-            "code" => Ok(Self::Code),
-            other => Err(format!(
-                "kind '{other}': a seat is 'text' (reads an artifact, no tools) or \
-                 'code' (reads the codebase, must name tools)"
-            )),
-        }
-    }
-}
-
 /// A seat's own gate for its scheduled runs, read from `schedule_gate: <tool> [<json object>]`.
 ///
 /// THE PAIRING with the engine's `ScheduledHires.Gate`: the same value is read by the same grammar
@@ -229,8 +191,6 @@ pub struct SeatDefinition {
     /// what runs).
     #[serde(default)]
     pub script: Option<String>,
-    /// WHAT this seat reads — see [`SeatKind`]. Required; cross-checked against `tools`.
-    pub kind: SeatKind,
     pub effort: Option<String>,
     /// Cron-like five-field schedule (`m h dom mon dow`). Parsed and matched
     /// by `scheduler_tick` (library-level, test-proven); NOT yet fired by the
@@ -294,29 +254,24 @@ pub struct SeatDefinition {
     /// had just written for Cursor was one studio could no longer load.
     #[serde(default)]
     pub accepts_uncontained_writes: bool,
-    /// The seat's own word that its job is to CHANGE CODE, through the engine's tools (S10-8: the
-    /// worker). The engine's hire reads the same key: absent means the hire runs read-only, so a
-    /// seat that must write and does not say so has its first code-changing call refused.
-    #[serde(default)]
-    pub changes_code: bool,
-    /// The seat's own word that it must READ the project's files (S10-12: the UX seat opens the
-    /// component it is asked about). The engine's hire reads the same key and then offers the
-    /// brain Read, Glob and Grep and no other built-in tool; absent means none. Reading is not the
-    /// cut, writing is, so this is not a grant of writes.
-    #[serde(default)]
-    pub reads_files: bool,
-    /// The seat's own word that its job is to read and write the knowledge store through its tool
-    /// (S24: the rottenmeier seat). The engine's hire reads the same key and hires the seat outside
-    /// plan mode, which refuses every `experience` call; the seat still changes no code and is
-    /// offered none of the CLI's own file tools. Absent means plan mode.
-    #[serde(default)]
-    pub writes_store: bool,
     /// The activity labels this seat carries beyond its own name (Sprint 28g D45): a rule anchored
     /// to one of them, such as `release`, binds this seat's brief. The engine's hire reads the same
     /// key; a rule's label is matched EXACTLY, so the labels a seat asks for are written in its file
     /// and nowhere else.
     #[serde(default)]
     pub activities: Vec<String>,
+}
+
+impl SeatDefinition {
+    /// The seat may change files exactly when its tools list holds an own editor (`Edit`, `Write`,
+    /// `MultiEdit`, `NotebookEdit`, or the `@editors` category that expands to them). The old keys
+    /// `kind`, `changes_code`, `reads_files` and `writes_store` are refused with the sentence
+    /// `key <name> is gone: the tools list decides`; the tools list decides.
+    pub fn edits_files(&self) -> bool {
+        self.tools
+            .iter()
+            .any(|t| matches!(t.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "@editors"))
+    }
 }
 
 /// A seat nobody switched off is on.
@@ -340,7 +295,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
     let mut about = String::new();
     let mut script: Option<String> = None;
     let mut effort = None;
-    let mut kind = None;
     let mut schedule = None;
     let mut schedule_gate: Option<ScheduleGate> = None;
     let mut parent: Option<String> = None;
@@ -351,9 +305,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
     let mut gate_exempt = false;
     let mut enabled = true;
     let mut accepts_uncontained_writes = false;
-    let mut changes_code = false;
-    let mut reads_files = false;
-    let mut writes_store = false;
     let mut activities: Vec<String> = Vec::new();
     let mut answer_gates: Vec<String> = Vec::new();
     let mut ceilings = Ceilings::default();
@@ -388,7 +339,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
             "about" => about = value.to_string(),
             "script" => script = Some(value.to_string()).filter(|s| !s.is_empty()),
             "effort" => effort = Some(value.to_string()),
-            "kind" => kind = Some(SeatKind::parse(value)?),
             "schedule" => schedule = Some(value.trim_matches('"').to_string()),
             "schedule_gate" => schedule_gate = Some(ScheduleGate::parse(value)?),
             // The engine reads these three keys with its own rules and refuses the whole tree on a
@@ -430,27 +380,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
                             "accepts_uncontained_writes '{other}': expected true or false"
                         ))
                     }
-                }
-            }
-            "changes_code" => {
-                changes_code = match value {
-                    "true" => true,
-                    "false" => false,
-                    other => return Err(format!("changes_code '{other}': expected true or false")),
-                }
-            }
-            "reads_files" => {
-                reads_files = match value {
-                    "true" => true,
-                    "false" => false,
-                    other => return Err(format!("reads_files '{other}': expected true or false")),
-                }
-            }
-            "writes_store" => {
-                writes_store = match value {
-                    "true" => true,
-                    "false" => false,
-                    other => return Err(format!("writes_store '{other}': expected true or false")),
                 }
             }
             "activities" => activities = parse_inline_list(value)?,
@@ -501,6 +430,7 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
                     .parse()
                     .map_err(|e| format!("cost_budget_usd '{value}': {e}"))?
             }
+            "kind" | "changes_code" | "reads_files" | "writes_store" => return Err(format!("key {key} is gone: the tools list decides")),
             other => return Err(format!("unknown frontmatter key '{other}'")),
         }
     }
@@ -509,21 +439,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
     }
     let name = name.ok_or("seat definition needs 'name:'")?;
     let model = model.unwrap_or_default();
-    // REQUIRED rather than defaulted: a default would answer for the author which kind of work
-    // this seat does, which is the one thing the field is for.
-    let kind = kind.ok_or(
-        "seat definition needs 'kind:' — 'text' (reads an artifact, no tools) or 'code' \
-         (reads the codebase, must name tools)",
-    )?;
-    // THE PAIRING, and it is why the field is not decoration. Each refusal names BOTH halves,
-    // so the author knows which one they meant to change.
-    if kind == SeatKind::Code && tools.is_empty() {
-        return Err(format!(
-            "seat '{name}' declares 'kind: code' but names no tools — a seat that reads the \
-             codebase has a compiler-accurate answer available for every question it asks, so \
-             an empty 'tools' would send it to a text search instead"
-        ));
-    }
     let stance_trimmed = stance.trim();
     if stance_trimmed.is_empty() {
         return Err("seat definition needs a stance body below the frontmatter".into());
@@ -552,7 +467,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
         command,
         about,
         script,
-        kind,
         effort,
         schedule,
         schedule_gate,
@@ -564,9 +478,6 @@ pub fn parse_seat_definition(text: &str) -> Result<SeatDefinition, String> {
         gate_exempt,
         enabled,
         accepts_uncontained_writes,
-        changes_code,
-        reads_files,
-        writes_store,
         activities,
         answer_gates,
         ceilings,
@@ -683,7 +594,6 @@ pub fn load_seat_definitions(
 pub(crate) const SEAT_FIXTURE: &str = r#"---
 name: echo-seat
 model: claude-sonnet-5
-kind: code
 effort: low
 schedule: "*/30 * * * *"
 tools: [search_symbols, find_references]
@@ -725,73 +635,33 @@ mod tests {
         assert_eq!(other.tools.len(), 2, "a role with no own text keeps the release's");
     }
 
-    /// D12: EVERY SEAT STATES ITS TASK KIND, AND THE KIND HAS TEETH.
-    ///
-    /// His ruling: *"the auditor and the communicator read text and use none; the architect must
-    /// use them; the production seats already do."* So the kind is not a label — it is a claim
-    /// about what the seat's input IS, and the tools field has to agree with it:
-    ///
-    ///   `kind: text` — the seat reads an ARTIFACT (a document, a diff, a report). Its judgement
-    ///   is about prose, there is no compiler fact to fetch, and an empty `tools` is correct.
-    ///
-    ///   `kind: code` — the seat reads the CODEBASE. A compiler-accurate answer exists for every
-    ///   question it asks, so reaching for one is not optional and an empty `tools` is a
-    ///   contradiction rather than a default.
-    ///
-    /// THE PAIRING IS WHAT MAKES THE FIELD LOAD-BEARING. A `kind` nothing cross-checks would be
-    /// one more frontmatter line — this repository spent a whole checkpoint on a field whose
-    /// every gate asserted it was WRITTEN and none that anything READ it. Here the parser
-    /// refuses the one state that cannot be true, so the field decides whether a seat loads.
-    /// A text seat MAY name tools (28h-bugfixes 2b_2, row 28hb-202); only a code seat without
-    /// tools is refused.
+    /// A seat loads whether its tools list is empty or names tools; nothing about it depends on a kind.
     #[test]
-    fn a_code_seat_must_name_tools_and_a_text_seat_may_name_them() {
-        let with = |kind: &str, tools: &str| {
+    fn a_seat_loads_with_any_tools_list_empty_or_not() {
+        let with = |tools: &str| {
             format!(
-                "---\nname: s\nmodel: m\nkind: {kind}\ntools: {tools}\ngates: []\n\
+                "---\nname: s\nmodel: m\ntools: {tools}\ngates: []\n\
                  ttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n"
             )
         };
-
-        // The two legitimate shapes load.
-        let text = parse_seat_definition(&with("text", "[]")).expect("a text seat with no tools");
-        assert_eq!(text.kind, SeatKind::Text);
-        assert!(text.tools.is_empty());
-        let code = parse_seat_definition(&with("code", "[search_symbols]")).expect("a code seat");
-        assert_eq!(code.kind, SeatKind::Code);
-
-        // A code seat with no tools is the defect the pairing exists to catch: it would reach
-        // for grep, which is what the whole product refuses.
-        let err = parse_seat_definition(&with("code", "[]")).unwrap_err();
-        assert!(
-            err.contains("kind: code") && err.contains("tools"),
-            "the refusal must name both halves so the author knows which to change; got: {err}"
-        );
-
-        // A text seat may name tools (28h-bugfixes 2b_2, row 28hb-202): it loads with its list,
-        // and the list is read as given.
-        let text_tools = parse_seat_definition(&with("text", "[search_symbols]"))
-            .expect("a text seat that names tools");
-        assert_eq!(text_tools.kind, SeatKind::Text);
-        assert_eq!(text_tools.tools, vec!["search_symbols".to_string()]);
+        let empty = parse_seat_definition(&with("[]")).expect("an empty tools list loads");
+        assert!(empty.tools.is_empty());
+        let named = parse_seat_definition(&with("[search_symbols]")).expect("a named tools list loads");
+        assert_eq!(named.tools, vec!["search_symbols".to_string()]);
     }
 
-    /// AND THE FIELD IS REQUIRED, because a default would answer the question for the author.
+    /// A seat with no kind line loads: the kind is gone, and the tools list decides.
     #[test]
-    fn a_seat_without_a_kind_does_not_load() {
-        // NO `kind:` LINE — that is the whole fixture. A sweep that added the field to every
-        // frontmatter in this file put one here too, and this test caught it, which is the
-        // cheapest possible demonstration that the requirement is live.
+    fn a_seat_without_a_kind_loads() {
         let no_kind = "---\nname: s\nmodel: m\ntools: []\ngates: []\n\
                        ttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n";
-        let err = parse_seat_definition(no_kind).unwrap_err();
-        assert!(err.contains("kind"), "got: {err}");
+        assert!(parse_seat_definition(no_kind).is_ok());
     }
 
     /// S1a: `about` is the one line a person reads of a seat, and the parser must load it.
     #[test]
     fn a_seat_with_an_about_line_loads_and_one_without_has_an_empty_about() {
-        let text = "---\nname: s\nmodel: m\nkind: code\ntools: [search_symbols]\nabout: A dev writes code.\ngates: []\n\
+        let text = "---\nname: s\nmodel: m\ntools: [search_symbols]\nabout: A dev writes code.\ngates: []\n\
                     ttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n";
         let seat = parse_seat_definition(text).expect("a seat with an about line loads");
         assert_eq!(seat.about, "A dev writes code.");
@@ -799,84 +669,55 @@ mod tests {
         assert_eq!(without.about, "", "an absent about is empty");
     }
 
-    /// S10-8: `changes_code` is the key the engine's hire reads to decide whether a seat is hired
-    /// read-only. This parser must load a seat carrying it (it refused the key as unknown, so the
-    /// worker did not load at all) and read it as strictly as the engine does.
+    /// The four keys the tools list replaced are refused by name, and a seat without them loads.
     #[test]
-    fn a_seat_that_changes_code_loads_and_a_misspelled_grant_of_writes_is_refused() {
-        let with = |value: &str| {
-            format!("---\nname: w\nkind: code\ntools: [rename_symbol]\ngates: []\nchanges_code: {value}\n---\nbody\n")
-        };
-        assert!(parse_seat_definition(&with("true")).expect("loads").changes_code);
-        assert!(!parse_seat_definition(&with("false")).expect("loads").changes_code);
-        let absent = "---\nname: w\nkind: code\ntools: [rename_symbol]\ngates: []\n---\nbody\n";
-        assert!(!parse_seat_definition(absent).expect("loads").changes_code, "absent is read-only");
-        let err = parse_seat_definition(&with("yes")).unwrap_err();
-        assert!(err.contains("changes_code") && err.contains("true or false"), "got: {err}");
+    fn a_seat_file_that_carries_a_gone_key_is_refused_with_the_sentence() {
+        let gone = [
+            ("kind", "kind: code"),
+            ("changes_code", "changes_code: true"),
+            ("reads_files", "reads_files: true"),
+            ("writes_store", "writes_store: true"),
+        ];
+        for (name, line) in gone {
+            let text = format!(
+                "---\nname: s\nmodel: m\n{line}\ntools: [experience]\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n"
+            );
+            let err = parse_seat_definition(&text).unwrap_err();
+            assert_eq!(err, format!("key {name} is gone: the tools list decides"), "{name}");
+        }
+        let clean = "---\nname: s\nmodel: m\ntools: [experience]\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n";
+        let seat = parse_seat_definition(clean).expect("a seat with none of the four keys loads");
+        assert_eq!(seat.tools, vec!["experience".to_string()]);
     }
 
-    /// S10-12: `reads_files` is the key the engine's hire reads to offer a seat's brain the
-    /// read-only built-ins. Studio must load a seat carrying it and read it as strictly.
+    /// Every shipped seat and both engine-floor fixtures load without a gone key.
     #[test]
-    fn a_seat_that_reads_files_loads_and_a_misspelled_grant_is_refused() {
-        let with = |value: &str| {
-            format!("---\nname: u\nkind: code\ntools: [experience]\ngates: []\nreads_files: {value}\n---\nbody\n")
-        };
-        assert!(parse_seat_definition(&with("true")).expect("loads").reads_files);
-        assert!(!parse_seat_definition(&with("false")).expect("loads").reads_files);
-        let absent = "---\nname: u\nkind: code\ntools: [experience]\ngates: []\n---\nbody\n";
-        assert!(!parse_seat_definition(absent).expect("loads").reads_files, "absent offers none");
-        let err = parse_seat_definition(&with("yes")).unwrap_err();
-        assert!(err.contains("reads_files") && err.contains("true or false"), "got: {err}");
-    }
-
-    /// The seat file the engine hires is the one that says it reads: a seat that needs to open a
-    /// component and does not say so is hired with no reader and reports a census of 0 (measured).
-    #[test]
-    fn the_ux_seat_file_declares_that_it_reads_files_and_no_other_shipped_seat_does_by_accident() {
-        let ux = parse_seat_definition(include_str!("../../seats/ux.md")).expect("the ux seat loads");
-        assert!(ux.reads_files, "ux.md must say reads_files: true");
-        assert!(!ux.changes_code, "and reading is not writing: it still does not change code");
-        let pm = parse_seat_definition(include_str!("../../seats/pm.md")).expect("the pm seat loads");
-        assert!(!pm.reads_files, "a seat nobody ruled on is offered no built-in tool");
-    }
-
-    /// S24 R4: `writes_store` is the key the engine's hire reads to hire a seat outside plan mode,
-    /// which refuses every `experience` call. Studio must load a seat carrying it, read it as
-    /// strictly, and the shipped rottenmeier seat must say it — measured 2026-10-19, a hire without
-    /// it could read none of his turns and wrote no rule.
-    #[test]
-    fn a_seat_that_writes_the_store_loads_and_the_shipped_rottenmeier_says_so() {
-        let with = |value: &str| {
-            format!("---\nname: g\nkind: code\ntools: [experience]\ngates: []\nwrites_store: {value}\n---\nbody\n")
-        };
-        assert!(parse_seat_definition(&with("true")).expect("loads").writes_store);
-        assert!(!parse_seat_definition(&with("false")).expect("loads").writes_store);
-        let absent = "---\nname: g\nkind: code\ntools: [experience]\ngates: []\n---\nbody\n";
-        assert!(!parse_seat_definition(absent).expect("loads").writes_store, "absent is plan mode");
-        let err = parse_seat_definition(&with("yes")).unwrap_err();
-        assert!(err.contains("writes_store") && err.contains("true or false"), "got: {err}");
-
-        let governess = parse_seat_definition(include_str!("../../seats/rottenmeier.md"))
-            .expect("the rottenmeier seat loads");
-        assert!(governess.writes_store, "rottenmeier.md must say writes_store: true");
-        assert!(!governess.changes_code, "and writing the store is not changing code");
-        let cataloguer = parse_seat_definition(include_str!("../../seats/cataloguer.md"))
-            .expect("the cataloguer seat loads");
+    fn every_shipped_seat_and_fixture_loads_without_a_gone_key() {
+        let mut failures: Vec<String> = Vec::new();
+        for (file, body) in crate::conductor::EMBEDDED_SEATS.iter() {
+            if let Err(e) = parse_seat_definition(body) {
+                failures.push(format!("{file}: {e}"));
+            }
+        }
+        for (file, body) in [
+            ("architect.md", include_str!("../test-fixtures/engine-floor-seats/architect.md")),
+            ("review.md", include_str!("../test-fixtures/engine-floor-seats/review.md")),
+        ] {
+            if let Err(e) = parse_seat_definition(body) {
+                failures.push(format!("{file}: {e}"));
+            }
+        }
         assert!(
-            cataloguer.writes_store,
-            "the cataloguer's product is jobs written through `experience`; hired in plan mode its \
-             one call was refused with 'Cannot call mcp__jawata__experience while in plan mode' \
-             (measured 2026-10-19)"
+            failures.is_empty(),
+            "{} seat file(s) fail to load:\n{}",
+            failures.len(),
+            failures.join("\n")
         );
-        assert!(!cataloguer.changes_code, "and it still changes no code");
-        let pm = parse_seat_definition(include_str!("../../seats/pm.md")).expect("the pm seat loads");
-        assert!(!pm.writes_store, "a seat nobody ruled on stays in plan mode");
     }
 
     #[test]
     fn a_tools_list_keeps_program_own_names_and_categories_as_written() {
-        let text = "---\nname: g\nkind: code\ntools: [rename_symbol, Edit, Read, Bash, @editors, @readers]\ngates: []\n---\nbody\n";
+        let text = "---\nname: g\ntools: [rename_symbol, Edit, Read, Bash, @editors, @readers]\ngates: []\n---\nbody\n";
         let seat = parse_seat_definition(text).expect("a seat whose list names categories loads");
         assert_eq!(
             seat.tools,
@@ -884,9 +725,35 @@ mod tests {
         );
     }
 
+    /// Instruction 1: a seat edits files exactly when its tools list holds an own editor.
+    #[test]
+    fn a_seat_edits_files_exactly_when_its_list_holds_an_own_editor() {
+        for editor in ["Edit", "Write", "MultiEdit", "NotebookEdit", "@editors"] {
+            let text = format!("---\nname: e\ntools: [{editor}]\ngates: []\n---\nbody\n");
+            let seat = parse_seat_definition(&text).expect("a seat with one editor loads");
+            assert!(seat.edits_files(), "a list holding {editor} must edit files");
+        }
+        let readers = "---\nname: r\ntools: [rename_symbol, Read, Glob, Grep, Bash, @readers, experience]\ngates: []\n---\nbody\n";
+        let seat = parse_seat_definition(readers).expect("a read-only seat loads");
+        assert!(!seat.edits_files(), "no own editor in the list means no file edits");
+        let empty = "---\nname: n\ntools: []\ngates: []\n---\nbody\n";
+        let seat = parse_seat_definition(empty).expect("an empty list loads");
+        assert!(!seat.edits_files(), "an empty list edits nothing");
+        let shipped: Vec<&str> = crate::conductor::EMBEDDED_SEATS
+            .iter()
+            .filter(|(file, body)| {
+                parse_seat_definition(body).unwrap_or_else(|e| panic!("{file}: {e}")).edits_files()
+            })
+            .map(|(file, _)| *file)
+            .collect();
+        let mut names: Vec<&str> = shipped.iter().map(|f| f.trim_end_matches(".md")).collect();
+        names.sort();
+        assert_eq!(names, vec!["developer", "senior-developer"], "got: {shipped:?}");
+    }
+
     #[test]
     fn a_seat_without_a_model_loads_and_means_the_brains_own_default() {
-        let no_model = "---\nname: s\nkind: text\ntools: []\ngates: []\n---\nbody\n";
+        let no_model = "---\nname: s\ntools: []\ngates: []\n---\nbody\n";
         let seat = parse_seat_definition(no_model).expect("a missing model is not an error");
         assert_eq!(seat.model, "", "empty means: ask the agent program for its own default");
     }
@@ -896,7 +763,7 @@ mod tests {
     /// refusals hold here too, so one file never gets two answers.
     #[test]
     fn a_script_seat_loads_and_its_two_mismatches_are_refused_as_the_engine_refuses_them() {
-        let head = "---\nname: s\nkind: text\ntools: []\ngates: []\n";
+        let head = "---\nname: s\ntools: []\ngates: []\n";
         let seat = parse_seat_definition(&format!("{head}brain: script\nscript: /opt/x.sh\n---\nbody\n"))
             .expect("a script seat loads");
         assert_eq!(seat.script.as_deref(), Some("/opt/x.sh"));
@@ -963,7 +830,7 @@ mod tests {
 
     #[test]
     fn seat_definition_rejects_unknown_key_and_missing_name() {
-        let unknown = "---\nname: x\nmodel: m\nkind: text\nttl_seconds: 5\n---\nbody\n";
+        let unknown = "---\nname: x\nmodel: m\nttl_seconds: 5\n---\nbody\n";
         let err = parse_seat_definition(unknown).unwrap_err();
         assert!(err.contains("unknown frontmatter key 'ttl_seconds'"), "{err}");
 
@@ -976,23 +843,23 @@ mod tests {
     fn answer_gates_are_read_and_an_unknown_one_is_refused_at_load() {
         // D13: a seat declares the checks over its own answer in its own frontmatter. A name the
         // engine has no check for must be refused here, or the seat is hired believing a gate runs.
-        let ok = "---\nname: s\nmodel: m\nkind: text\nanswer_gates: [upward_message]\n---\nbody\n";
+        let ok = "---\nname: s\nmodel: m\nanswer_gates: [upward_message]\n---\nbody\n";
         assert_eq!(parse_seat_definition(ok).unwrap().answer_gates, vec!["upward_message".to_string()]);
         // 28h-bugfixes H19: the second gate the engine has a check for
-        let both = "---\nname: s\nmodel: m\nkind: text\nanswer_gates: [upward_message, figures_from_file]\n---\nbody\n";
+        let both = "---\nname: s\nmodel: m\nanswer_gates: [upward_message, figures_from_file]\n---\nbody\n";
         assert_eq!(parse_seat_definition(both).unwrap().answer_gates, vec!["upward_message".to_string(), "figures_from_file".to_string()]);
 
-        let none = "---\nname: s\nmodel: m\nkind: text\n---\nbody\n";
+        let none = "---\nname: s\nmodel: m\n---\nbody\n";
         assert!(parse_seat_definition(none).unwrap().answer_gates.is_empty());
 
-        let typo = "---\nname: s\nmodel: m\nkind: text\nanswer_gates: [upward_mesage]\n---\nbody\n";
+        let typo = "---\nname: s\nmodel: m\nanswer_gates: [upward_mesage]\n---\nbody\n";
         let err = parse_seat_definition(typo).unwrap_err();
         assert!(err.contains("upward_mesage") && err.contains("upward_message"), "{err}");
     }
 
     #[test]
     fn seat_definition_defaults_ceilings() {
-        let seat = parse_seat_definition("---\nname: s\nmodel: m\nkind: text\n---\nstance\n").unwrap();
+        let seat = parse_seat_definition("---\nname: s\nmodel: m\n---\nstance\n").unwrap();
         assert_eq!(seat.ceilings, Ceilings::default());
         assert!(seat.gate_classes.is_empty());
         assert!(seat.schedule.is_none());
@@ -1015,7 +882,7 @@ mod tests {
 
     /// A seat file with one extra frontmatter line, the shape of every `schedule_gate:` test below.
     fn seat_with_gate_line(line: &str) -> String {
-        format!("---\nname: g\nkind: text\n{line}\n---\nbody\n")
+        format!("---\nname: g\n{line}\n---\nbody\n")
     }
 
     /// Sprint 28h S12 (the pairing): the engine reads an optional `schedule_gate: <tool> [<json object>]`
@@ -1099,7 +966,7 @@ mod tests {
     /// seats view reads loads with no error and shows the seat.
     #[test]
     fn a_seat_with_a_schedule_gate_still_passes_the_other_frontmatter_checks() {
-        let text = "---\nname: watcher\nkind: code\ntools: [health_check]\ngates: [docs]\n\
+        let text = "---\nname: watcher\ntools: [health_check]\ngates: [docs]\n\
                     schedule: \"*/30 * * * *\"\nschedule_gate: health_check\nenabled: true\n---\nbody\n";
         let seat = parse_seat_definition(text).expect("loads");
         assert_eq!(seat.schedule.as_deref(), Some("*/30 * * * *"));

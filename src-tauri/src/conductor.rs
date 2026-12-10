@@ -350,7 +350,7 @@ fn lane1_contract(seat: &SeatDefinition, command: &str) -> String {
     )
 }
 
-/// The seat's instrument discipline, DERIVED from its `kind` and its own `tools`.
+/// The seat's instrument discipline, DERIVED from its own `tools`.
 ///
 /// D12: *"instrument discipline is a rule in each seat's text rather than something an agent is
 /// expected to remember."* Derived rather than hand-written per seat, because a paragraph written
@@ -359,8 +359,8 @@ fn lane1_contract(seat: &SeatDefinition, command: &str) -> String {
 /// went stale the moment an eleventh seat registered, twice, and the second time the repair itself
 /// wrote the false one. One renderer cannot drift from the fields it reads.
 fn instrument_discipline(seat: &SeatDefinition) -> String {
-    match seat.kind {
-        crate::seat_file::SeatKind::Code => format!(
+    if !seat.tools.is_empty() {
+        format!(
             "## Instrument discipline (binding)\n\n\
              This seat reads the CODEBASE, so every question it asks has a compiler-accurate\n\
              answer and reaching for one is not optional. Drive these, by name:\n\n\
@@ -376,8 +376,9 @@ fn instrument_discipline(seat: &SeatDefinition) -> String {
                 .map(|t| format!("- `{t}`"))
                 .collect::<Vec<_>>()
                 .join("\n"),
-        ),
-        crate::seat_file::SeatKind::Text if seat.tools.is_empty() => "## Instrument discipline (binding)\n\n\
+        )
+    } else {
+        "## Instrument discipline (binding)\n\n\
              This seat's input is an ARTIFACT — a document, a diff, a report.\n\
              There is no compiler fact to fetch — that is why `tools` is empty — and your\n\
              judgement IS the product. The discipline runs the other way round: every claim is\n\
@@ -390,30 +391,7 @@ fn instrument_discipline(seat: &SeatDefinition) -> String {
              instrument, and the same rule binds it: drive it, read the answer it actually\n\
              gave, and if it refuses or is unreachable SAY SO and stop. An absence inferred\n\
              from a failed lookup is not an absence, whichever kind of instrument failed.\n"
-            .to_string(),
-        crate::seat_file::SeatKind::Text => {
-            let tools = seat
-                .tools
-                .iter()
-                .map(|t| format!("- `{t}`"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            format!(
-                "## Instrument discipline (binding)\n\n\
-                 This seat's input is an ARTIFACT — a document, a diff, a report.\n\
-                 There is no compiler fact to fetch and your judgement IS the product. The discipline runs the other way round: every claim is\n\
-                 the text in front of you, quoted rather than paraphrased, and a claim you cannot\n\
-                 ground in it does not go in the output. Where the artifact asserts something about\n\
-                 CODE, you may say the claim is unverified; you may not verify it and you may not\n\
-                 assume it.\n\n\
-                 An empty `tools` does NOT mean this seat drives nothing. Where the stance below\n\
-                 names a verb — a store call, a field read, a command — THAT is this seat's\n\
-                 instrument, and the same rule binds it: drive it, read the answer it actually\n\
-                 gave, and if it refuses or is unreachable SAY SO and stop. An absence inferred\n\
-                 from a failed lookup is not an absence, whichever kind of instrument failed.\n\n\
-                 This seat names these tools; drive them by name:\n\n{tools}\n",
-            )
-        }
+            .to_string()
     }
 }
 
@@ -978,6 +956,28 @@ pub fn embedded_seat_definitions() -> Result<Vec<SeatDefinition>, String> {
 mod tests {
     use super::*;
 
+    /// The instrument discipline is derived from the seat's own `tools` list, not from its `kind`:
+    /// a seat with a non-empty list gets the variant that names its tools, and a seat with an empty
+    /// list gets the variant that names none, whatever its old kind says.
+    #[test]
+    fn a_seat_is_told_its_instrument_discipline_by_its_list_alone() {
+        let with_tools = crate::seat_file::parse_seat_definition(
+            "---\nname: s\nmodel: m\ntools: [search_symbols]\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n",
+        )
+        .expect("seat with tools parses");
+        let text = instrument_discipline(&with_tools);
+        assert!(text.contains("`search_symbols`"), "a seat with a list names its tools in backticks");
+        assert!(text.contains("jawata-fallback:"), "a seat with a list gets the instrument-discipline variant");
+
+        let without_tools = crate::seat_file::parse_seat_definition(
+            "---\nname: s\nmodel: m\ntools: []\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n",
+        )
+        .expect("seat without tools parses");
+        let text = instrument_discipline(&without_tools);
+        assert!(text.contains("that is why `tools` is empty"), "a seat with an empty list gets the artifact variant");
+        assert!(!text.contains("jawata-fallback:"), "a seat with an empty list names no instrument");
+    }
+
     /// The `command:` line of a seat file's frontmatter, when it has one.
     fn command_key(seat_file: &str) -> Option<String> {
         let mut lines = seat_file.lines();
@@ -1180,14 +1180,14 @@ mod tests {
     /// D12: *"instrument discipline is a rule in each seat's text rather than something an
     /// agent is expected to remember."*
     ///
-    /// DERIVED FROM `kind` AND `tools`, not hand-written per seat. A paragraph written beside its
+    /// DERIVED FROM `tools`, not hand-written per seat. A paragraph written beside its
     /// own frontmatter is a chance to disagree with it, which is the defect this sprint has been
     /// paying for all week — a claim in prose that the code next to it falsifies. **This sentence
     /// WAS one until round 4**: it read "eleven paragraphs would be ten chances", repaired on the
     /// line above by the fold that was closing exactly this class and left false on the line below.
     /// That is why no count survives here. One renderer cannot drift from the fields it reads.
     #[test]
-    fn every_seat_is_told_its_instrument_discipline_and_it_matches_its_kind() {
+    fn every_seat_is_told_its_instrument_discipline_and_it_matches_its_list() {
         for seat in seats() {
             // THE RULE IS ASSERTED ON THE SEAT, not only on a channel. Two seats — spec-editor
             // and spec-auditor — live inside `/sprint` and render NO command of their own, so a
@@ -1250,8 +1250,7 @@ mod tests {
                     continue;
                 }
             };
-            match seat.kind {
-                crate::seat_file::SeatKind::Code => {
+            if !seat.tools.is_empty() {
                     // It must name the seat's OWN tools, so the rule is actionable rather than
                     // an exhortation to "use jawata".
                     for tool in &seat.tools {
@@ -1266,8 +1265,7 @@ mod tests {
                         "{}: a code seat must be told the declaration a text search costs",
                         seat.name
                     );
-                }
-                crate::seat_file::SeatKind::Text => {
+                } else {
                     // AND THE TEXT SEATS MUST NOT BE TOLD TO FETCH FACTS. Before this, step 1
                     // of the shared loop told every seat to "find the work with the seat's own
                     // detectors (jawata tools)" — false for a seat whose input is an artifact,
@@ -1296,7 +1294,6 @@ mod tests {
                         seat.name
                     );
                 }
-            }
         }
     }
 
@@ -1305,7 +1302,7 @@ mod tests {
     fn a_text_seat_that_names_tools_is_not_told_its_tools_are_empty() {
         let with = |tools: &str| {
             format!(
-                "---\nname: report\nmodel: m\nkind: text\ntools: {tools}\ngates: []\n\
+                "---\nname: report\nmodel: m\ntools: {tools}\ngates: []\n\
                  ttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n"
             )
         };
@@ -1346,21 +1343,17 @@ mod tests {
     /// by a gate that cannot fail. This drives every embedded seat through the real parser and
     /// asserts the population, so a seat added without a kind cannot reach a release.
     #[test]
-    fn every_shipped_seat_declares_a_kind_that_agrees_with_its_tools() {
+    fn every_shipped_seat_that_names_no_tools_is_one_of_the_four_that_need_none() {
         let mut text = Vec::new();
         let mut code = Vec::new();
         for (file, body) in EMBEDDED_SEATS {
             let seat = crate::seat_file::parse_seat_definition(body)
                 .unwrap_or_else(|e| panic!("{file} does not parse: {e}"));
-            match seat.kind {
-                crate::seat_file::SeatKind::Text => {
-                    // A text seat may name tools (28h-bugfixes 2b_2, row 28hb-202); seat_tool_lists reads the list against the text.
-                    text.push(seat.name);
-                }
-                crate::seat_file::SeatKind::Code => {
-                    assert!(!seat.tools.is_empty(), "{file} is code and names none");
-                    code.push(seat.name);
-                }
+            // A seat that names tools is not text-only (28h-bugfixes 2b_2, row 28hb-202): the list decides.
+            if seat.tools.is_empty() {
+                text.push(seat.name);
+            } else {
+                code.push(seat.name);
             }
         }
 
@@ -1377,8 +1370,8 @@ mod tests {
         code.sort();
         assert_eq!(
             text,
-            vec!["btw", "consultant", "observer", "report", "review", "spec-editor"],
-            "the text seats are the ones whose input is an ARTIFACT (the observer's is the window it is shown; btw's is the question)"
+            vec!["btw", "consultant", "observer", "spec-editor"],
+            "the seats that name no tools are the four whose input needs no instrument (the observer's is the window it is shown; btw's is the question)"
         );
         assert!(
             code.contains(&"architect".to_string()),
@@ -2260,7 +2253,7 @@ mod tests {
     fn the_consultants_command_hires_it_and_never_runs_it_in_the_typing_agent() {
         let consultant = seats().into_iter().find(|s| s.name == "consultant").expect("the consultant ships");
         assert_eq!(command_for("consultant"), Some("consult"));
-        assert!(!consultant.changes_code, "it changes nothing");
+        assert!(!consultant.edits_files(), "it changes nothing");
         assert!(consultant.tools.is_empty(), "it sees the text it is given and nothing else");
         for render in [render_claude_skill, render_cursor_command, render_antigravity_skill] {
             let body = render(&consultant).expect("a command");

@@ -411,7 +411,7 @@
         <h3 title={group.hint}>{group.title}</h3>
         {#each group.seats as seat (seat.name)}
           {@const status = brains.find((b) => b.id === seat.brain)}
-          {@const warnings = seatWarnings(status, seat.changesCode, seat.limit, isConversation(seat))}
+          {@const warnings = seatWarnings(status, seat.editsFiles, seat.limit, isConversation(seat))}
           <details class="fold seat-row" class:seat-off={!seat.enabled}>
             <summary>
               <span class="seat-head">

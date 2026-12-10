@@ -437,9 +437,9 @@ pub struct SeatRow {
     /// off would remove nothing; the view offers the toggle only where it does something.
     pub deployable: bool,
     pub customised: bool,
-    /// Whether this seat is allowed to change code (its file's `changes_code`). The view warns that a brain cannot be restricted from writing
-    /// only on a seat that is NOT allowed to (28h z56); on a seat that changes code, writing is its job and nothing is said.
-    pub changes_code: bool,
+    /// Whether this seat may change files: true exactly when its tools list holds an own editor (Edit, Write, MultiEdit, NotebookEdit or @editors). The view warns that a brain cannot be restricted from writing
+    /// only on a seat that may not (28h z56); on a seat that edits files, writing is its job and nothing is said.
+    pub edits_files: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -604,7 +604,7 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
             // An override OR a hand-edited stance: Reset exists for both, and a row that only
             // counted overrides left the edited stance with no way to reach it.
             customised: settings.is_customised(&seat.name) || stance_edited(seats_dir, &seat.name),
-            changes_code: seat.changes_code,
+            edits_files: seat.edits_files(),
         })
         .collect();
     errors.sort();
@@ -984,7 +984,7 @@ mod tests {
         fs::create_dir_all(dir.join("own")).unwrap();
         let own_pm = format!("{}\nmy own rule\n", fs::read_to_string(dir.join("pm.md")).unwrap());
         fs::write(dir.join("own").join("pm.md"), &own_pm).unwrap();
-        fs::write(dir.join("own").join("chief-engineer.md"), "---\nname: chief-engineer\nkind: code\ntools: [lookup]\n---\nold\n").unwrap();
+        fs::write(dir.join("own").join("chief-engineer.md"), "---\nname: chief-engineer\ntools: [lookup]\n---\nold\n").unwrap();
 
         let view = seats_view(&dir);
         let pm = view.own_texts.iter().find(|o| o.seat == "pm").expect("named as an own text");
@@ -1218,7 +1218,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("probe.md"),
-            "---\nname: probe\nmodel: m\nkind: code\ntools: [rename_symbol, Edit, @editors]\nabout: A dev writes code.\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n",
+            "---\nname: probe\nmodel: m\ntools: [rename_symbol, Edit, @editors]\nabout: A dev writes code.\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n",
         )
         .unwrap();
 
@@ -1226,7 +1226,33 @@ mod tests {
         let row = serde_json::to_value(view.seats.iter().find(|s| s.name == "probe").expect("the probe row")).unwrap();
         assert_eq!(row["about"], "A dev writes code.", "{row}");
         assert_eq!(row["tools"], serde_json::json!(["rename_symbol", "Edit", "@editors"]), "{row}");
-        assert!(row.get("changesCode").is_some(), "{row}");
+        assert!(row.get("editsFiles").is_some(), "{row}");
+    }
+
+    #[test]
+    fn a_seat_row_says_edits_files_exactly_when_its_tools_list_holds_an_own_editor() {
+        let dir = tempdir("row-edits-files").child("seats");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("probe.md"),
+            "---\nname: probe\nmodel: m\ntools: [rename_symbol, @editors]\nabout: A dev writes code.\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("reader.md"),
+            "---\nname: reader\nmodel: m\ntools: [compile_workspace]\nabout: A reader checks.\ngates: []\nttl_secs: 60\nmax_iterations: 1\ncost_budget_usd: 0.1\n---\nbody\n",
+        )
+        .unwrap();
+
+        let view = seats_view(&dir);
+        let row_of = |name: &str| serde_json::to_value(view.seats.iter().find(|s| s.name == name).expect("the seat row")).unwrap();
+
+        let editing = row_of("probe");
+        assert_eq!(editing["editsFiles"], serde_json::json!(true), "{editing}");
+        assert!(editing.get("changesCode").is_none(), "the old key is gone: {editing}");
+
+        let reading = row_of("reader");
+        assert_eq!(reading["editsFiles"], serde_json::json!(false), "{reading}");
     }
 
     #[test]

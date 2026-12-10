@@ -1,7 +1,6 @@
 ---
 name: ux
 about: Looks at a changed screen as a user.
-kind: code
 command: ux
 purpose: Looks at a changed screen as the person using it: can you reach everything, does each part help you decide, is each explanation enough. Proposes a lean view and never edits it.
 fires: on a diff that changes a view
@@ -12,7 +11,6 @@ effort: high
 tools: [shell, shell_wait, experience, @readers]
 # S10-12: the seat judges a screen from its component, so a hire of it must be able to open the
 # component. Reading is not the cut (writing is): the hire offers Read, Glob and Grep and no editor.
-reads_files: true
 gates: []
 gate_exempt: true
 max_iterations: 1

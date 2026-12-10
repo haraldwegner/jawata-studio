@@ -1,7 +1,6 @@
 ---
 name: observer
 about: Watches workers and flags missed instructions.
-kind: text
 command: observer
 typed: false
 purpose: Watches a worker's steps. When a step did not run as its instruction said, it tells the lead who wrote the instruction what to correct. jawata puts it on every worker.

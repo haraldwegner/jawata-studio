@@ -1,6 +1,5 @@
 ---
 name: architect
-kind: code
 purpose: A fixture seat that stands in for a code seat in the deploy golden. It exists so that real seat edits never move the recorded bytes.
 fires: never; a test reads it
 effort: high

@@ -239,9 +239,9 @@ mod tests {
         let seats = crate::seat_file::load_seat_definitions(&seats_dir()).0;
         let mut seat = seats
             .iter()
-            .find(|s| matches!(s.kind, crate::seat_file::SeatKind::Code))
+            .find(|s| !s.tools.is_empty())
             .cloned()
-            .expect("a code seat is shipped");
+            .expect("a seat that names tools is shipped");
         seat.tools.push("zz_new_verb".to_string());
         let surface = surface_verbs();
         assert!(!surface.contains("zz_new_verb"), "control: it is outside the vendored surface");

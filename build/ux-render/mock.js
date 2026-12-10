@@ -132,7 +132,7 @@ const seats = Object.values(roleFiles).map((text) => {
     brain: onCursor.includes(name) ? "cursor" : "claude-code", model: onCursor.includes(name) ? "grok-4.7" : "sonnet",
     // 28h-bugfixes D3: main compacts at 256k; btw at 512k on Cursor, which takes no size, so its warning renders
     limit: name === "main" || name === "developer" ? "256k" : "512k",
-    runsInAgent: !!command, enabled: name !== "report", deployable: !!command, customised: name === "developer", changesCode: front.changes_code === "true",
+    runsInAgent: !!command, enabled: name !== "report", deployable: !!command, customised: name === "developer", editsFiles: /[\[,]\s*(Edit|Write|MultiEdit|NotebookEdit|@editors)\s*[,\]]/.test(front.tools ?? ""),
   };
 });
 const brains = [{ id: "claude-code", label: "Claude Code", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "claude", models: ["opus", "sonnet"], hirable: true, takesModel: true, takesCompactionSize: true, writesHeldByInstruction: false }, { id: "cursor", label: "Cursor-Grok", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "agent login", models: ["grok-4.7"], hirable: true, takesModel: true, takesCompactionSize: false, writesHeldByInstruction: true }];

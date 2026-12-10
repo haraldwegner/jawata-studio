@@ -919,8 +919,8 @@ export interface SeatRow {
    * nothing, so the view offers the toggle only where it does something. */
   deployable: boolean;
   customised: boolean;
-  /** Whether the seat is allowed to change code. The view warns that a brain cannot be restricted from writing only where it is not. */
-  changesCode: boolean;
+  /** Whether the seat's tools list holds an own editor (Edit, Write, MultiEdit, NotebookEdit or @editors), so the seat may change files. The view warns that a brain cannot be restricted from writing only where it does not. */
+  editsFiles: boolean;
 }
 
 export interface SeatsView {

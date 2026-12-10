@@ -1,7 +1,6 @@
 ---
 name: main
 about: Your main agent in the chat.
-kind: code
 command: main
 purpose: Your main agent in the jawata chat. It runs work with several steps one step at a time, and calls a step done only once its check has run. For bigger work it hires the PM.
 fires: whenever the work has more than one step

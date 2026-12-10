@@ -1,7 +1,6 @@
 ---
 name: developer
 about: A dev writes code.
-kind: code
 typed: false
 purpose: Does the routine development work: one exact instruction from the chief engineer at a time, with jawata's tools, and new code test first. Hired by the chief engineer.
 fires: when the PM or the chief engineer issues an instruction that changes code
@@ -14,7 +13,6 @@ effort: low
 # changes Java structure through the engine's tools, writes new logic and its tests with the brain's own
 # editor where a BUILD instruction asks (28h Stage 27 (z5)), and changes a file no jawata tool can change
 # only where an instruction names `TOOL: Edit` (28h D57 (k)).
-changes_code: true
 tools: [shell, shell_wait, rename_symbol, extract, inline, move, hierarchy, dependency, change_method_signature, data, generate, organize_imports, apply_cleanup, apply_null_annotations, refactor_to_pattern, delete_anonymous_implementation, format, quick_fix, refactoring, compile_workspace, get_diagnostics, search_symbols, find_references, inspect, analyze, run_tests, find_tests, validate_syntax, experience, files, @editors]
 gates: []
 max_iterations: 1

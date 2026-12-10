@@ -2662,7 +2662,7 @@ mod tests {
         TestDir::new(&format!("jawata-runner-test-{label}"))
     }
 
-    use crate::seat_file::{load_seat_definitions, parse_seat_definition, Ceilings, SeatKind, SEAT_FIXTURE};
+    use crate::seat_file::{load_seat_definitions, parse_seat_definition, Ceilings, SEAT_FIXTURE};
 
 
     const DIFF: &str = "\
@@ -3564,7 +3564,7 @@ mod tests {
     fn an_off_seat_is_never_due_and_its_switch_is_read_strictly() {
         let text = |enabled: &str| {
             format!(
-                "---\nname: nightly\nmodel: m\nkind: text\n{enabled}schedule: \"0 6 * * *\"\n---\nstance\n"
+                "---\nname: nightly\nmodel: m\n{enabled}schedule: \"0 6 * * *\"\n---\nstance\n"
             )
         };
         let off = parse_seat_definition(&text("enabled: false\n")).unwrap();
@@ -3583,10 +3583,10 @@ mod tests {
     fn scheduler_returns_exactly_the_due_seats() {
         let every_30 = parse_seat_definition(SEAT_FIXTURE).unwrap(); // */30 * * * *
         let daily_6 = parse_seat_definition(
-            "---\nname: nightly\nmodel: m\nkind: text\nschedule: \"0 6 * * *\"\n---\nstance\n",
+            "---\nname: nightly\nmodel: m\nschedule: \"0 6 * * *\"\n---\nstance\n",
         )
         .unwrap();
-        let adhoc = parse_seat_definition("---\nname: adhoc\nmodel: m\nkind: text\n---\nstance\n").unwrap();
+        let adhoc = parse_seat_definition("---\nname: adhoc\nmodel: m\n---\nstance\n").unwrap();
         let seats = vec![every_30, daily_6, adhoc];
 
         let at_6_00: Vec<&str> = due_seats(&seats, 0, 6, 1, 1, 0)
@@ -4795,7 +4795,7 @@ mod tests {
         // purity + Always + all three declared classes — the FOUR-class
         // demonstration of the C8 gate at the suite level.
         let seat = parse_seat_definition(
-            "---\nname: full\nmodel: m\nkind: text\ngates: [behavior, tests, docs]\n---\nstance\n",
+            "---\nname: full\nmodel: m\ngates: [behavior, tests, docs]\n---\nstance\n",
         )
         .unwrap();
         let proposal = Proposal {

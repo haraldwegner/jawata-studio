@@ -1,7 +1,6 @@
 ---
 name: review
 about: Keeps your knowledge store tidy.
-kind: text
 command: review
 purpose: Keeps your knowledge store tidy: fixes what it can by itself and shows you only what it cannot.
 fires: on request

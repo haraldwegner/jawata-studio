@@ -1,7 +1,6 @@
 ---
 name: tester
 about: Runs tests and reports the figures.
-kind: code
 typed: false
 purpose: Runs the tests and measurements it is told to and reports the figures. It gives no verdict. Hired by the test manager.
 fires: when the test manager hands it a run or a measurement its brief names

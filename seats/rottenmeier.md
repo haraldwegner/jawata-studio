@@ -1,7 +1,6 @@
 ---
 name: rottenmeier
 about: Proposes rules from where you got angry.
-kind: code
 command: rottenmeier
 purpose: Reads where you got angry or interrupted, names what the agent did wrong, and proposes a rule against it. You accept or reject each rule.
 fires: when he is rude or interrupts, and when he types /rottenmeier
@@ -15,7 +14,6 @@ tools: [experience]
 # through `experience`. A hire outside this switch runs in plan mode, which refuses every
 # `experience` call (measured 2026-10-19: no turn read, no rule written). It changes no code, is
 # offered none of the CLI's own file tools, and every code-changing tool stays hidden from it.
-writes_store: true
 gates: []
 max_iterations: 1
 ---

@@ -1,5 +1,6 @@
 // Run with `npm test`. How the Seats page is laid out (28h D58 (g), the mockup of 2026-11-27): which group a role is in, in which order
 // the groups and their roles come, and what the one warning line under a role says.
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "./seatLayout.ts";
@@ -93,4 +94,18 @@ test("a failed test says to log in only when the program is not logged in, and a
   assert.equal(testedText({ answer: "ok", seconds: 2.34, modelsUsed: ["haiku"], costUsd: 0.0002 }), "Tested: answered “ok” in 2.3 s · haiku · under $0.001");
   assert.equal(testedText({ answer: "ok", seconds: 1, modelsUsed: [], costUsd: 0.012 }), "Tested: answered “ok” in 1.0 s · $0.012");
   assert.equal(testedText({ answer: "ok", seconds: 1, modelsUsed: [], costUsd: null }), "Tested: answered “ok” in 1.0 s");
+});
+
+test("the seat row flag is editsFiles in the type, the layout helper, the page and the mock", () => {
+  const files = [
+    ["src/lib/api/tauri.ts", "./api/tauri.ts"],
+    ["src/lib/seatLayout.ts", "./seatLayout.ts"],
+    ["src/lib/components/SeatsView.svelte", "./components/SeatsView.svelte"],
+    ["build/ux-render/mock.js", "../../build/ux-render/mock.js"],
+  ];
+  for (const [file, rel] of files) {
+    const text = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.ok(text.includes("editsFiles"), `${file} does not contain editsFiles`);
+    assert.ok(!text.includes("changesCode"), `${file} still contains changesCode`);
+  }
 });

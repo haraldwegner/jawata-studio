@@ -12,7 +12,7 @@
 //! rules, held to the engine's texts. The engine checks again when it loads, and says what it
 //! refused in a hire's answer (`seatTreeRefused`), so a drift between the two shows up there and
 //! never as a silently different tree. One rule is only half mirrored: the engine knows which of its
-//! tools change code, the studio sees the seat file's `changes_code` and the brain's own editors.
+//! tools change code, the studio sees the seat file's tools list and the brain's own editors.
 
 #[cfg(test)]
 use crate::testdir::TestDir;
@@ -160,9 +160,9 @@ pub fn refusals(seats_dir: &Path, settings: &SeatSettings) -> Vec<String> {
         if node.role == "worker" {
             continue;
         }
-        if seat.changes_code {
+        if seat.edits_files() {
             refusals.push(format!(
-                "{}: it is a {} and its file sets changes_code, but only a worker may change code",
+                "{}: it is a {} and its tools list holds an own editor, but only a worker may change code",
                 seat.name, node.role
             ));
         }
@@ -371,7 +371,7 @@ mod tests {
             .expect("tester.md is shipped");
         let def = crate::seat_file::parse_seat_definition(body).expect("tester.md parses");
         assert_eq!(def.name, "tester");
-        assert!(!def.changes_code, "the tester changes no code");
+        assert!(!def.edits_files(), "the tester changes no code");
     }
 
     /// 28h-bugfixes D1: a placement is kept in the settings file, which the engine lays over the role text; the role text stays
@@ -437,18 +437,18 @@ mod tests {
     }
 
     #[test]
-    fn a_seat_that_is_not_a_worker_and_changes_code_is_refused_with_the_reason() {
+    fn a_seat_that_is_not_a_worker_and_holds_an_own_editor_is_refused_with_the_reason() {
         let seats = deployed("code");
-        // a seat file of a worker that changes code, copied from a shipped seat and renamed
+        // a seat file of a worker that holds an own editor, copied from a shipped seat and renamed
         let shipped = fs::read_to_string(seats.join("cataloguer.md")).unwrap();
         let worker = shipped
             .replacen("name: cataloguer", "name: probe", 1)
-            .replacen("\n---\n", "\nchanges_code: true\n---\n", 1);
+            .replacen("\n---\n", "\ntools: [experience, @editors]\n---\n", 1);
         fs::write(seats.join("probe.md"), worker).unwrap();
 
         // as a reviewer it may not change code; the reason names the seat and the rule
         let refused = place(&seats, "probe", "pm", "reviewer", None).unwrap_err();
-        assert!(refused.contains("probe: it is a reviewer and its file sets changes_code, but only a worker may change code"), "{refused}");
+        assert!(refused.contains("probe: it is a reviewer and its tools list holds an own editor, but only a worker may change code"), "{refused}");
         // the control: as a worker it may
         place(&seats, "probe", "pm", "worker", None).unwrap();
         assert!(refusals(&seats, &SeatSettings::load(&seats).unwrap()).is_empty());

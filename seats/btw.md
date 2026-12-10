@@ -1,7 +1,6 @@
 ---
 name: btw
 about: A side chat beside the work.
-kind: text
 typed: false
 accepts_uncontained_writes: true
 purpose: A side conversation in the panel on the right, for a quick question beside the work. The main conversation does not see it.

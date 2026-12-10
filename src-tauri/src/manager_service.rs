@@ -20107,6 +20107,27 @@ mod tests {
         );
     }
 
+    /// 28hb-225 / Phase 2b_2 wave C (H10): the pm's text no longer ties the pm to a survivor. Rule 21 leaves the
+    /// judging of a survivor on a changed line to the chief engineer, and the pm's brief no longer carries a
+    /// mutation step. A pin on the text, because the text is the enforcement for a hired seat.
+    #[test]
+    fn the_pm_text_leaves_the_judging_of_a_survivor_to_the_chief_engineer_and_lists_none() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let pm = std::fs::read_to_string(root.join("seats/pm.md")).expect("seats/pm.md").to_lowercase();
+        let rule21 = pm
+            .lines()
+            .find(|l| l.starts_with("21. "))
+            .expect("the pm text has a rule 21");
+        assert!(rule21.contains("the chief engineer judges"), "rule 21 must leave the judging to the chief engineer: {rule21}");
+        assert!(!rule21.contains("becomes one findings row"), "rule 21 still makes a survivor a findings row: {rule21}");
+        assert!(!rule21.contains("every surviving mutant"), "rule 21 still makes every survivor a gate: {rule21}");
+        assert!(rule21.contains("a test, or one line why none is needed"), "rule 21 must name a test or one line why none is needed: {rule21}");
+        assert!(
+            !pm.contains("the mutation step in a brief to the chief engineer"),
+            "the pm text still puts a mutation step in the brief to the chief engineer"
+        );
+    }
+
     /// 28h Stage 27 (z15): the dogfood after a release is the test manager's, not a developer's, and the seat
     /// that owns it fixes nothing. A pin on the seat text, because the text is the enforcement for a hired seat.
     #[test]
@@ -20380,8 +20401,8 @@ mod tests {
             let writing: Vec<&String> = tools.iter().filter(|t| changing.contains(t) && t.as_str() != "shell").collect();
             assert!(writing.is_empty(), "{seat} is a non-writing seat and declares {writing:?}");
         }
-        // The hire path is read-only unless the seat's own file says `changes_code: true` (engine SeatHire), so
-        // the worker must say it or its first rename is refused, and no other seat may.
+        // The hire path is read-only unless the seat's tools list holds an own editor (`@editors`, Edit, Write, MultiEdit or NotebookEdit), so
+        // the worker must list one or its first rename is refused, and no other seat may.
         let file_of = |name: &str| -> &'static str {
             crate::conductor::EMBEDDED_SEATS
                 .iter()
@@ -20389,7 +20410,7 @@ mod tests {
                 .map(|(_, body)| *body)
                 .unwrap_or_else(|| panic!("{name} is not an embedded seat"))
         };
-        let declares = |name: &str| file_of(name).lines().any(|line| line.trim() == "changes_code: true");
+        let declares = |name: &str| crate::seat_file::parse_seat_definition(file_of(name)).expect("parses").edits_files();
         assert!(declares("developer"), "the developer's file must say changes_code: true, or every hire of it runs read-only");
         for seat in ["pm", "architect", "ux", "chief-engineer", "test-manager"] {
             assert!(!declares(seat), "{seat} is a non-writing seat and declares changes_code: true");

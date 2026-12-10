@@ -63,12 +63,12 @@ const REPORTS_CONTEXT = "claude-code";
 /** What the one warning line under a role says about the agent it is set to and its compaction size; empty when there is nothing to warn about. */
 export function seatWarnings(
   brain: { id?: string; label: string; writesHeldByInstruction: boolean; takesCompactionSize?: boolean | null } | undefined,
-  changesCode: boolean,
+  editsFiles: boolean,
   limit: string | null = null,
   conversation = false,
 ): string[] {
   if (!brain) return [];
-  const warnings = brain.writesHeldByInstruction && !changesCode ? [`${brain.label} cannot be restricted from writing.`] : [];
+  const warnings = brain.writesHeldByInstruction && !editsFiles ? [`${brain.label} cannot be restricted from writing.`] : [];
   if (conversation) {
     // 28h-bugfixes D3: main and btw compact at their size only on a program the engine describes as taking one; an engine that does not say is not guessed
     if (limit !== null && limit !== "none" && brain.takesCompactionSize === false) {
