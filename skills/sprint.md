@@ -664,7 +664,7 @@ with two changes:
 - **§1 is a MANAGEMENT SUMMARY the user reads** — because the spec deliberately lacks
   steps and sequence, this is where the user sees them: stages-at-a-glance, the
   **critical path**, the user's own manual steps and when they land, expected
-  checkpoints. Plus the traceability matrix anchored to the spec's deliverables.
+  checkpoints, and it names the release recommendation per stage. Plus the traceability matrix anchored to the spec's deliverables.
 - **NO risk section.** Deviation or failure = STOP + the user's decision.
 - **EVERY STAGE'S EXIT CRITERIA NAME THE WIDENING LADDER** (single test · class · package
   or shard · suite — see *A failing test is fixed alone*) and the checkpoint summary lists
@@ -672,6 +672,7 @@ with two changes:
   skipped the rungs below it. The plan's starting paragraph carries one sentence saying so,
   so an agent that picks up a stage cold has the rule in front of it.
 - **EVERY STAGE DECLARES ITS DEPENDENCY AND ITS RESOURCE CLASS** — see below.
+- **EVERY STAGE CARRIES A RELEASE RECOMMENDATION** — see below.
 
 ### The critical path is derived, not assumed (binding)
 
@@ -708,6 +709,19 @@ collide.
 **The shape the plan must make possible:** an audit of stage N running while
 stage N+1 is being built, and a remote job in flight while local work continues.
 If the plan's stage order forbids that, the order is wrong.
+
+### The release recommendation per stage (binding)
+
+The planning agent writes a release recommendation for every stage, and the stages go into the record, not only into the prose: the prose already missed a release in Phase 2b_1. The contract is ARCHITECTURE-28i.md, section D4 (release stages in the record).
+
+1. Declare every stage `RELEASE: yes` or `RELEASE: no` with a one-sentence reason, next to `DEPENDS ON` and `RESOURCE`.
+2. A release he asks for during planning is his request: quote his words and record it as `RELEASE: yes`.
+3. End the plan with a release stage that cannot be removed: a sprint always ends in a release.
+4. Enter each stage into the record with `project stage add`, with the advice. The stages enter unmarked. Its arguments are: the new stage's id, the stage it follows, a title, its origin, and the advice (yes or no, with the reason). The engine's `project` tool description names the exact parameters at run time.
+5. The advice is a recommendation, never his choice. Only his plan approval in the view turns the advice into his choice; never set `release` yourself.
+6. The approval reads the record, not the plan's prose: the prose is not parsed.
+7. Make the §1 management summary name the release recommendation per stage, so he sees it at GATE 2.
+
 **NO AUDIT ROUND (2026-10-04).** The plan's baseline is a SIGNED spec, so it cannot lose the
 user's requirements — which is the only thing an audit buys that execution does not. Its
 defects are sequencing and arithmetic, and they surface in the first minutes of executing the
