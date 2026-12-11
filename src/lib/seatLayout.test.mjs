@@ -36,6 +36,16 @@ test("the groups come in the decided order, specialists before workers, each wit
   );
 });
 
+test("the release manager is a specialist you can call yourself and is in no other group", () => {
+  const seats = [seat("main", "/main"), seat("developer"), seat("release-manager")];
+  const groups = seatGroups(seats);
+  const holding = groups.filter((g) => g.seats.some((s) => s.name === "release-manager")).map((g) => g.title);
+  assert.deepEqual(holding, ["Specialists you can call yourself"]);
+  const workers = groups.find((g) => g.title === "Workers hired by their leads");
+  assert.equal(workers.seats.some((s) => s.name === "release-manager"), false);
+  assert.equal(groups.flatMap((g) => g.seats).length, seats.length, "every role is in exactly one group");
+});
+
 test("a group with no role is left out, and every role is in exactly one group", () => {
   const groups = seatGroups([seat("main"), seat("ux", "/ux")]);
   assert.deepEqual(groups.map((g) => g.title), ["Who you talk to", "Specialists you can call yourself"]);

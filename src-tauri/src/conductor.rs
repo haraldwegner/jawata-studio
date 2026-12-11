@@ -2046,6 +2046,46 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
     }
 
+    /// 28i step 1.9 (d) B3: main hires the release manager on his release word; main names no git release action.
+    #[test]
+    fn main_hires_the_release_manager_and_names_no_git_release_action() {
+        let mut problems: Vec<String> = Vec::new();
+        let main = collapsed_seat("main");
+        if main.contains(r#"git(action="release""#) {
+            problems.push("main.md still names git(action=\"release\"".to_string());
+        }
+        for needle in [r#"hire(seat="release-manager""#, "build/release-gate.sh"] {
+            if !main.contains(needle) {
+                problems.push(format!("main.md does not contain {needle:?}"));
+            }
+        }
+        if main.contains("publish(") {
+            problems.push("main.md names publish( , which its tool list lacks".to_string());
+        }
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// 28i step 1.9 (d) B4: the release gate on a release commit is the release manager's, not a tester's hire.
+    #[test]
+    fn test_manager_leaves_the_release_gate_to_the_release_manager() {
+        let mut problems: Vec<String> = Vec::new();
+        let manager = collapsed_seat("test-manager");
+        let wanted = "the release manager starts `build/release-gate.sh` once on that commit as a background job";
+        if !manager.contains(wanted) {
+            problems.push(format!("test-manager.md does not contain {wanted:?}"));
+        }
+        if manager.contains("you hire one tester that starts `build/release-gate.sh`") {
+            problems.push("test-manager.md still says you hire one tester that starts build/release-gate.sh".to_string());
+        }
+        if !manager.contains("A FULL SUITE IS STARTED BY A TESTER YOU HIRE") {
+            problems.push("test-manager.md lost A FULL SUITE IS STARTED BY A TESTER YOU HIRE".to_string());
+        }
+        if manager.contains("publish(") {
+            problems.push("test-manager.md names publish( , which its tool list lacks".to_string());
+        }
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
     /// 28h S24 (D55), M15: a lead that hires is told that `hire` answers at once with the hire's name and
     /// that the result arrives later as a new turn. The three sentences below sit, word for word, in every
     /// seat that leads (main, the pm and the chief engineer), where the brain that has to stop waiting reads them.

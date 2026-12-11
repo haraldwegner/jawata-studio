@@ -37,6 +37,7 @@ pub const SIGNED: &[(&str, &str, &str, Option<&str>)] = &[
     ("test-manager", "pm", "lead", None),
     ("debugger", "pm", "reviewer", None),
     ("profiler", "pm", "reviewer", None),
+    ("release-manager", "main", "worker", None),
     ("developer", "chief-engineer", "worker", Some("senior-developer")),
     ("senior-developer", "chief-engineer", "worker", None),
     ("javadoc-writer", "chief-engineer", "worker", None),
@@ -431,7 +432,7 @@ mod tests {
             signed_as_the_engine_pins_it(),
             "architect>main:reviewer:- cataloguer>chief-engineer:reviewer:- chief-engineer>pm:lead:- consultant>main:reviewer:- \
              debugger>pm:reviewer:- developer>chief-engineer:worker:senior-developer javadoc-writer>chief-engineer:worker:- pm>main:lead:- \
-             profiler>pm:reviewer:- senior-developer>chief-engineer:worker:- spec-auditor>main:reviewer:- spec-editor>main:reviewer:- \
+             profiler>pm:reviewer:- release-manager>main:worker:- senior-developer>chief-engineer:worker:- spec-auditor>main:reviewer:- spec-editor>main:reviewer:- \
              test-manager>pm:lead:- test-writer>test-manager:worker:- tester>test-manager:worker:- ux>main:reviewer:-"
         );
     }
