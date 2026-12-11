@@ -138,7 +138,15 @@ const seats = Object.values(roleFiles).map((text) => {
 const brains = [{ id: "claude-code", label: "Claude Code", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "claude", models: ["opus", "sonnet"], hirable: true, takesModel: true, takesCompactionSize: true, writesHeldByInstruction: false }, { id: "cursor", label: "Cursor-Grok", installed: true, version: "x", login: "loggedIn", reason: null, loginCommand: "agent login", models: ["grok-4.7"], hirable: true, takesModel: true, takesCompactionSize: false, writesHeldByInstruction: true }];
 const H = {
   get_dashboard: () => dashboard, get_quit_prompt_context: () => ({ workspaces: [] }), field_status: () => field,
-  eclipse_workspaces: () => dashboard.eclipseWorkspaces, resolution_status: () => [], workspace_readability: () => ws.map((w) => ({ workspace: w, readable: true })),
+  eclipse_workspaces: () => dashboard.eclipseWorkspaces,
+  // scenario unreadable: the workspace 'patterns' is reachable but cannot be read; no project rows (every project failed to load)
+  resolution_status: () => (scenario === "unreadable"
+    ? [{ workspace: "patterns", url: "http://x", reachable: true, projects: [], projectCount: 0, healthy: false,
+         warning: "Maven dependency resolution failed for every project of the workspace: could not resolve org.example:missing:1.0", error: null }]
+    : []),
+  // scenario startall: the start never answers, so Start all stays busy
+  start_all_runtimes: () => new Promise(() => {}),
+workspace_readability: () => ws.map((w) => ({ workspace: w, readable: !(scenario === "unreadable" && w === "patterns") })),
   knowledge_status: () => (scenario === "slowmemory" ? new Promise(() => {}) : knowledge), experience_verb: () => ({ ok: true }),
   seats_view: () => ({ seats, errors: [], acpBrains: ["claude-code", "cursor"], missingAdapters: [], configurations: ["week", "weekend"], current: "week", changed: true,
     ownTexts: [{ seat: "chief-engineer", date: "2026-11-19", missingTools: ["hire"] }], backups: [{ seat: "pm", file: "pm.md", date: "2026-11-29" }] }),
@@ -201,6 +209,23 @@ const report = (text) => {
   document.body.appendChild(probe);
 };
 const scenarios = {
+  // 28h z74: the red badge 'cannot be read' carries the engine's own reason as its title (mouseover).
+  async unreadable() {
+    await after(1500);
+    const els = [...document.querySelectorAll("span,div,button,td")].filter((e) => e.textContent.trim() === "cannot be read");
+    const badge = els.find((e) => e.hasAttribute("title")) ?? els[0];
+    report(`badge title=${badge?.getAttribute("title") ?? ""}`);
+  },
+  // 28h z84: Start all stays disabled after a click, and across a dashboard refresh (settings-changed).
+  async startall() {
+    const button = () => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Start all");
+    button()?.click();
+    await after(500);
+    const afterClick = button()?.disabled ?? false;
+    fire("jawata://settings-changed", null);
+    await after(800);
+    report(`start all disabled after click=${afterClick} after refresh=${button()?.disabled ?? false}`);
+  },
   async seatfail() {
     const lines = [];
     for (const [name, other] of [["chief-engineer", "cursor|"], ["developer", "claude|opus"]]) {
@@ -247,13 +272,24 @@ const scenarios = {
   },
 };
 let cb = 1;
+// The listeners the app attached, by event name: the callback id the transformCallback returned for each handler.
+const listeners = {};
+// Fires an event the way the app receives it: the handler is window["_" + id], called with {event, id, payload}.
+const fire = (event, payload) => {
+  const id = listeners[event];
+  if (id === undefined) throw new Error(`no listener for ${event}`);
+  window[`_${id}`]({ event, id, payload });
+};
 window.__TAURI_INTERNALS__ = {
   metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
   transformCallback: (f) => { const id = cb++; window[`_${id}`] = f; return id; },
   unregisterCallback: () => {},
   convertFileSrc: (p) => p,
   invoke: async (cmd, args) => {
-    if (cmd.startsWith("plugin:")) return cmd.includes("listen") ? 1 : cmd.includes("version") ? "4.4.7" : null;
+    if (cmd.startsWith("plugin:")) {
+      if (cmd.includes("listen")) { listeners[args.event] = args.handler; return 1; }
+      return cmd.includes("version") ? "4.4.7" : null;
+    }
     const h = H[cmd];
     if (!h) { console.warn("mock: no handler for", cmd); return null; }
     return h(args ?? {});

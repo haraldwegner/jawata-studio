@@ -56,6 +56,9 @@ shoot "settings-held" "tab=Settings&scenario=held"
 shoot "dashboard-deployed" "tab=Dashboard&scenario=deployed"
 shoot "dashboard-deployed-open" "tab=Dashboard&scenario=deployed&open=1"
 shoot "dashboard-predeploy" "tab=Dashboard&scenario=predeploy"
+# 28h z74 / z84: the workspace badge's mouseover carries the engine's own reason; Start all stays disabled across a refresh.
+shoot "unreadable" "tab=Dashboard&scenario=unreadable"
+shoot "startall" "tab=Dashboard&scenario=startall"
 for s in seatfail seatpickfail seatsaveas seatrowerror seatsaid; do shoot "$s" "tab=Seats&scenario=$s"; done
 # What a shot SHOWS, as a browser joins it: tags and comments removed with no space put in their place,
 # whitespace runs collapsed. A space lost at the edge of a template block shows up here and nowhere else
@@ -138,4 +141,7 @@ expect seatpickfail "config box=[week]"
 expect seatsaveas "name selected=true sameLine=true"
 expect seatrowerror "error in row=true"
 expect seatsaid "said at first=true said after an edit=false"
+expect unreadable "badge title=Maven dependency resolution failed for every project"
+reject unreadable "at least one project's directory is missing or unreadable"
+expect startall "start all disabled after click=true after refresh=true"
 exit $fail
