@@ -18,7 +18,7 @@ const PUBLISHED_TOOLS: &[&str] = &[
     "experience", "extract", "field", "files", "find_duplicate_code", "find_field_writes",
     "find_modernization", "find_pattern_usages", "find_quality_issue", "find_references",
     "find_string_literals", "find_tests", "format", "generate", "get_at_position",
-    "get_call_hierarchy", "get_diagnostics", "git", "go_to_definition", "health_check",
+    "get_call_hierarchy", "get_diagnostics", "git", "publish", "go_to_definition", "health_check",
     "hierarchy", "hire", "hire_wait", "inline", "inspect", "load_project", "lookup", "move",
     "organize_imports", "plan_board", "plan_steps", "profile", "project", "quick_fix",
     "refactor_to_pattern", "refactoring", "refresh_workspace", "rename_symbol", "run_tests",
@@ -166,4 +166,38 @@ fn the_migrated_lists_hold_their_categories() {
         "migrated seat lists are not as the categories say:\n  {}",
         failures.join("\n  ")
     );
+}
+
+/// The text of a shipped seat file, read from the seats folder on disk.
+fn shipped_seat_file(file: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../seats").join(file);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// 28i 1.9 (d) B1: the shipped release-manager file parses, under its name, with exactly its six tools.
+#[test]
+fn the_shipped_release_manager_file_parses_with_its_six_tools() {
+    let seat = parse_seat_definition(&shipped_seat_file("release-manager.md"))
+        .expect("the shipped release-manager file parses");
+    assert_eq!(seat.name, "release-manager");
+    assert_eq!(seat.tools, ["publish", "git", "shell", "shell_wait", "files", "experience"]);
+}
+
+/// 28i 1.9 (d) B1: `publish` is in the tool list of release-manager and of no other shipped seat.
+#[test]
+fn publish_is_in_the_tool_list_of_the_release_manager_only() {
+    let seats = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../seats");
+    let mut holders: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&seats).expect("the seats folder is readable") {
+        let path = entry.expect("a seats folder entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path).expect("a seat file is readable");
+        let seat = parse_seat_definition(&body).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        if seat.tools.iter().any(|t| t == "publish") {
+            holders.push(seat.name);
+        }
+    }
+    assert_eq!(holders, ["release-manager"], "the seats whose tools list names publish");
 }

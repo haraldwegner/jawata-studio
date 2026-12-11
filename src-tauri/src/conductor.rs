@@ -15,7 +15,7 @@ use std::path::Path;
 /// fails the build on a seat that exists on disk and is registered here).
 /// Materialized into `<config>/seats/` where absent; the materialized copy
 /// wins so a user-edited seat regenerates every channel on redeploy.
-pub const EMBEDDED_SEATS: [(&str, &str); 22] = [
+pub const EMBEDDED_SEATS: [(&str, &str); 23] = [
     ("architect.md", include_str!("../../seats/architect.md")),
     ("btw.md", include_str!("../../seats/btw.md")),
     ("cataloguer.md", include_str!("../../seats/cataloguer.md")),
@@ -38,6 +38,7 @@ pub const EMBEDDED_SEATS: [(&str, &str); 22] = [
     ("ux.md", include_str!("../../seats/ux.md")),
     ("developer.md", include_str!("../../seats/developer.md")),
     ("senior-developer.md", include_str!("../../seats/senior-developer.md")),
+    ("release-manager.md", include_str!("../../seats/release-manager.md")),
 ];
 
 /// Where the consultant's command names its seat file; the deploy puts the file's path there.
@@ -2346,9 +2347,9 @@ mod tests {
         );
         assert!(!rendered.contains("hired by the principal"), "{rendered}");
         assert_eq!(
-            COMMAND_MAP.len() + PIPELINE_SEATS.len() + ["developer", "senior-developer", "btw", "tester"].len(),
+            COMMAND_MAP.len() + PIPELINE_SEATS.len() + ["developer", "senior-developer", "btw", "tester", "release-manager"].len(),
             EMBEDDED_SEATS.len(),
-            "every embedded seat is typed, in the pipeline, or one of the four no person types — none uncounted; the hired helpers are typed too"
+            "every embedded seat is typed, in the pipeline, or one of the five no person types (release-manager has no mapped command until the pm decides whether it takes over `release`) — none uncounted; the hired helpers are typed too"
         );
         assert!(
             HIRED_SEATS.iter().all(|seat| command_for(seat).is_some()),
