@@ -222,11 +222,30 @@ pub const ENGINE_STATE_VARIABLE: &str = "JAWATA_AUTONOMY_FILE";
 /// where no file is named or it cannot be read, which leaves the decision to this hook's own grant.
 fn engine_state(file: Option<&Path>) -> Option<Autonomy> {
     let text = std::fs::read_to_string(file?).ok()?;
-    match text.trim() {
+    match text.lines().next().unwrap_or("").trim() {
         "on" => Some(Autonomy::Granted),
         "off" => Some(Autonomy::NotGranted),
         _ => None,
     }
+}
+
+/// The engine's state file is two lines: `on` or `off`, then the line the hook shows. The text after the
+/// first line, trimmed, or `None` where the first line is neither `on` nor `off`, the text is empty, or no
+/// file can be read.
+pub fn engine_line_with(file: Option<&Path>) -> Option<String> {
+    let text = std::fs::read_to_string(file?).ok()?;
+    let mut lines = text.splitn(2, '\n');
+    let first = lines.next()?.trim();
+    if first != "on" && first != "off" {
+        return None;
+    }
+    let rest = lines.next()?.trim();
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+/// [`engine_line_with`] for the file the engine named in its environment.
+pub fn engine_line() -> Option<String> {
+    engine_line_with(std::env::var_os(ENGINE_STATE_VARIABLE).map(std::path::PathBuf::from).as_deref())
 }
 
 /// What the Stop gate should be told about this session.
@@ -500,6 +519,59 @@ mod tests {
         // The whole decision: a granted file wins over a hook that was never armed.
         std::fs::write(&f, "on").unwrap();
         assert_eq!(Autonomy::Granted, state_with(&d, "s", Some(&f)), "the button's on reaches the stop gate");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The engine writes its state as two lines: the first is `on` or `off`, the rest is the line the hook shows.
+    /// The grant is decided by the first line alone.
+    #[test]
+    fn the_grant_is_read_from_the_first_line_when_text_follows_it() {
+        let d = tmp();
+        let f = d.join("autonomy.state");
+        std::fs::write(&f, "on\nRun: stage 2 of 3, Team, paused: waits for Run or go on").unwrap();
+        assert_eq!(Some(Autonomy::Granted), engine_state(Some(&f)), "a first line of on grants, whatever follows");
+        std::fs::write(&f, "off\nSingle: a question of his is answered, nothing starts until Run or go on").unwrap();
+        assert_eq!(Some(Autonomy::NotGranted), engine_state(Some(&f)), "a first line of off refuses, whatever follows");
+        std::fs::write(&f, "on").unwrap();
+        assert_eq!(Some(Autonomy::Granted), engine_state(Some(&f)), "a one-line on still grants");
+        std::fs::write(&f, "off\n").unwrap();
+        assert_eq!(Some(Autonomy::NotGranted), engine_state(Some(&f)), "a one-line off still refuses");
+        std::fs::write(&f, "maybe\nRun: stage 2 of 3").unwrap();
+        assert_eq!(None, engine_state(Some(&f)), "a first line that is neither on nor off decides nothing");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The text the hook shows: everything after the first line, trimmed, with its own line breaks kept.
+    #[test]
+    fn the_engine_line_is_the_text_after_its_first_line() {
+        let d = tmp();
+        let f = d.join("autonomy.state");
+        std::fs::write(&f, "on\n  Run: stage 2 of 3, Team, paused  \n").unwrap();
+        assert_eq!(
+            Some("Run: stage 2 of 3, Team, paused".to_string()),
+            engine_line_with(Some(&f)),
+            "the rest of the file, trimmed"
+        );
+        std::fs::write(&f, "off\nfirst\nsecond\n").unwrap();
+        assert_eq!(
+            Some("first\nsecond".to_string()),
+            engine_line_with(Some(&f)),
+            "inner line breaks are kept"
+        );
+        std::fs::write(&f, "on").unwrap();
+        assert_eq!(None, engine_line_with(Some(&f)), "a one-line file has no engine line");
+        assert_eq!(None, engine_line_with(Some(&d.join("missing.state"))), "a missing file has no engine line");
+        assert_eq!(None, engine_line_with(None), "no file named, no engine line");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A first line that is neither `on` nor `off` gives no engine line, even when text follows it.
+    #[test]
+    fn engine_line_is_none_when_the_first_line_is_neither_on_nor_off() {
+        let d = tmp();
+        let f = d.join("autonomy.state");
+        std::fs::write(&f, "maybe\nRun: stage 2 of 3, Team, paused").unwrap();
+        assert_eq!(None, engine_line_with(Some(&f)), "a first line of maybe is not a state, so its text is not shown");
         let _ = std::fs::remove_dir_all(&d);
     }
 

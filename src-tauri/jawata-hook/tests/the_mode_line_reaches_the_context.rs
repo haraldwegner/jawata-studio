@@ -29,11 +29,31 @@ use std::process::{Command, Stdio};
 
 const HOOK: &str = env!("CARGO_BIN_EXE_jawata-hook");
 
+/// The variable the engine names its autocontinue state file in (the hook reads the same spelling).
+const ENGINE_FILE_VARIABLE: &str = "JAWATA_AUTONOMY_FILE";
+
 fn userprompt_says(payload: &str, home: &std::path::Path) -> String {
     userprompt_says_at(payload, home, "http://127.0.0.1:1/mcp")
 }
 
+/// The binary run with the engine's state file named as the engine names it (`JAWATA_AUTONOMY_FILE`).
+fn userprompt_says_with_engine_file(payload: &str, home: &std::path::Path, path: &std::path::Path) -> String {
+    userprompt_says_spawn(payload, home, "http://127.0.0.1:1/mcp", Some(path))
+}
+
 fn userprompt_says_at(payload: &str, home: &std::path::Path, url: &str) -> String {
+    userprompt_says_spawn(payload, home, url, None)
+}
+
+/// The one spawn every helper shares. The child never inherits the engine's file from the test process
+/// (a run inside a jawata chat would otherwise be decided by that chat's own switch); only the engine-file
+/// helper names one.
+fn userprompt_says_spawn(
+    payload: &str,
+    home: &std::path::Path,
+    url: &str,
+    engine_file: Option<&std::path::Path>,
+) -> String {
     let dir = home.join("bin");
     std::fs::create_dir_all(&dir).expect("scratch bin");
     let exe = dir.join(if cfg!(windows) {
@@ -73,13 +93,18 @@ fn userprompt_says_at(payload: &str, home: &std::path::Path, url: &str) -> Strin
     // `edit_gate_runs_the_real_binary`.
     let mut attempt = 0;
     let mut child = loop {
-        match Command::new(&exe)
+        let mut command = Command::new(&exe);
+        command
             .env("HOME", home)
             .env("USERPROFILE", home)
+            .env_remove(ENGINE_FILE_VARIABLE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        if let Some(f) = engine_file {
+            command.env(ENGINE_FILE_VARIABLE, f);
+        }
+        match command.spawn()
         {
             Ok(c) => break c,
             Err(e) if e.raw_os_error() == Some(26) && attempt < 40 => {
@@ -255,4 +280,67 @@ fn a_hanging_store_cannot_eat_the_mode_line() {
         "budget + one hanging attempt must land inside the 4 s watchdog with margin; took {elapsed:?}"
     );
     drop(listener);
+}
+
+/// The engine's two-line state file: the first line is the grant, the second is the line the context shows.
+#[test]
+fn a_two_line_engine_file_on_shows_the_engines_line() {
+    let home = scratch("engine-on");
+    let file = home.join("autonomy.state");
+    std::fs::write(&file, "on\nRun: stage 2 of 3, Team, paused: waits for Run or go on").unwrap();
+
+    let out = userprompt_says_with_engine_file(&payload("s-eon", "why did you stop?"), &home, &file);
+
+    assert!(out.contains("AUTOCONTINUE: ON"), "the first line grants. Got: {out}");
+    assert!(
+        out.contains("Run: stage 2 of 3, Team, paused: waits for Run or go on"),
+        "the engine's second line is what the context shows. Got: {out}"
+    );
+    assert!(
+        !out.contains("read from the engine's state file"),
+        "the engine's line replaces the built-in sentences. Got: {out}"
+    );
+}
+
+#[test]
+fn a_two_line_engine_file_off_shows_the_engines_line() {
+    let home = scratch("engine-off");
+    // Arm the hook's own grant first, in the same home and session, with no engine file named,
+    // so the hook's own state is ON when the engine file is read.
+    let _ = userprompt_says(&payload("s-eoff", "/autocontinue"), &home);
+
+    let file = home.join("autonomy.state");
+    std::fs::write(
+        &file,
+        "off\nSingle: a question of his is answered, nothing starts until Run or go on",
+    )
+    .unwrap();
+
+    let out = userprompt_says_with_engine_file(&payload("s-eoff", "why did you stop?"), &home, &file);
+
+    assert!(out.contains("AUTOCONTINUE: OFF"), "the engine's first line refuses over the armed grant. Got: {out}");
+    assert!(
+        !out.contains("AUTOCONTINUE: ON"),
+        "the hook's own armed grant must not win over the engine's first line. Got: {out}"
+    );
+    assert!(
+        out.contains("Single: a question of his is answered, nothing starts until Run or go on"),
+        "the engine's second line is what the context shows. Got: {out}"
+    );
+}
+
+/// A one-line file keeps the built-in wording: no second line, so the engine's text is not used.
+#[test]
+fn a_one_line_engine_file_on_keeps_the_built_in_wording() {
+    let home = scratch("engine-one");
+    let file = home.join("autonomy.state");
+    std::fs::write(&file, "on").unwrap();
+
+    let out = userprompt_says_with_engine_file(&payload("s-eone", "why did you stop?"), &home, &file);
+
+    assert!(out.contains("AUTOCONTINUE: ON"), "a one-line on grants. Got: {out}");
+    assert!(
+        out.contains("read from the engine's state file"),
+        "with no engine line the built-in sentence says where the state was read. Got: {out}"
+    );
 }
