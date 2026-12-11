@@ -1,7 +1,6 @@
 ---
 name: release-manager
 about: Carries out a release on his word.
-command: release
 purpose: Carries out a release on his word: notes, version, gate, push, tag, publish, CI watch, in order across the repositories.
 fires: when main holds an open release order, after the person has said release
 # tier justification (the order of the steps is fixed and every step is a tool call whose answer is read, not judged;

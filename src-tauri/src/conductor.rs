@@ -2389,7 +2389,7 @@ mod tests {
         assert_eq!(
             COMMAND_MAP.len() + PIPELINE_SEATS.len() + ["developer", "senior-developer", "btw", "tester", "release-manager"].len(),
             EMBEDDED_SEATS.len(),
-            "every embedded seat is typed, in the pipeline, or one of the five no person types (release-manager has no mapped command until the pm decides whether it takes over `release`) — none uncounted; the hired helpers are typed too"
+            "every embedded seat is typed, in the pipeline, or one of the five no person types (release-manager has no mapped command: the pm decided it ships without one while the person's own `release` command exists) — none uncounted; the hired helpers are typed too"
         );
         assert!(
             HIRED_SEATS.iter().all(|seat| command_for(seat).is_some()),
