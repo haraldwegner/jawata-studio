@@ -51,6 +51,9 @@ pub const EDITOR_PID_ARG: &str = "--editor-pid";
 /// window sent last even when two launches arrive swapped (third audit 2026-11-20, finding E).
 pub const EDITOR_SEQ_ARG: &str = "--editor-seq";
 
+/// The argument the chat passes with the plans folder chosen for a launch's workspace.
+pub const PLANS_FOLDER_ARG: &str = "--plans-folder";
+
 /// The number a launch carries with `--editor-seq`, or none.
 pub fn editor_seq<I, S>(args: I) -> Option<u64>
 where
@@ -80,6 +83,20 @@ where
     let args: Vec<String> = args.into_iter().skip(1).map(|a| a.as_ref().to_string()).collect();
     args.iter()
         .position(|a| a == EDITOR_WINDOW_ARG)
+        .and_then(|at| args.get(at + 1))
+        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+        .cloned()
+}
+
+/// The plans folder a launch names with `--plans-folder`, or none; a value that is empty or another flag names none.
+pub fn editor_plans_folder<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().skip(1).map(|a| a.as_ref().to_string()).collect();
+    args.iter()
+        .position(|a| a == PLANS_FOLDER_ARG)
         .and_then(|at| args.get(at + 1))
         .filter(|v| !v.is_empty() && !v.starts_with("--"))
         .cloned()
@@ -157,6 +174,9 @@ pub struct Handoff {
     pub key: String,
     pub state: HandoffState,
     pub message: String,
+    /// The plans folder set for the workspace, written with `ready` only when the launch carried one.
+    #[serde(rename = "plansFolder", default, skip_serializing_if = "Option::is_none")]
+    pub plans_folder: Option<String>,
 }
 
 impl Handoff {
@@ -168,6 +188,7 @@ impl Handoff {
             key: String::new(),
             state,
             message: message.to_string(),
+            plans_folder: None,
         }
     }
 }
@@ -353,6 +374,8 @@ pub trait EditorHost {
     fn readiness(&self, workspace: &str) -> Readiness;
     /// The resident's base address (what `JAWATA_URL` carries, no `/mcp`) and its bearer key.
     fn endpoint(&self, workspace: &str) -> Result<(String, String), String>;
+    /// Sets the plans folder of one workspace, which its next start hands to the resident; a refusal comes back as text.
+    fn set_plans_folder(&self, workspace: &str, folder: &str) -> Result<(), String>;
 }
 
 pub trait EditorUi {
@@ -393,6 +416,8 @@ pub struct Pending {
     window: String,
     /// The number of the launch that asked, so an answer given after a later launch of the window does not write the window's list back.
     launch: u64,
+    /// The plans folder the launch carried, set for the workspace only when the person answers yes.
+    plans_folder: Option<String>,
 }
 
 /// The questions that are open. One per editor workspace (by id); a repeated launch replaces its own.
@@ -549,17 +574,35 @@ fn settle_start(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String], wo
     }
 }
 
-/// Starts `workspace` unless it already answers, waits until it does, and only then writes `ready`.
-fn serve(host: &dyn EditorHost, ui: &dyn EditorUi, window: &str, launch: u64, folders: &[String], workspace: &str, pacing: Pacing) {
-    record_folders(host, window, launch, workspace, folders);
-    let first = request_start_once(host, workspace);
-    if settle_start(host, ui, folders, workspace, pacing, first) {
-        wait_until_ready(host, ui, folders, workspace, pacing);
+/// Sets the plans folder of `workspace` when the launch carried one, before the workspace is started. A refusal ends the launch with
+/// `failed`, naming the workspace, the folder and the reason, and the workspace is not started (`false`).
+fn give_plans_folder(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String], workspace: &str, plans_folder: Option<&str>) -> bool {
+    let Some(folder) = plans_folder else { return true };
+    match host.set_plans_folder(workspace, folder) {
+        Ok(()) => true,
+        Err(reason) => {
+            let message = format!("Workspace {workspace} could not be given the plans folder {folder}: {reason}");
+            end_without_resident(ui, &host.handoff_dir(), folders, workspace, HandoffState::Failed, &message);
+            false
+        }
     }
 }
 
-/// Waits until the resident of `workspace` answers and only then writes `ready`.
-fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String], workspace: &str, pacing: Pacing) {
+/// Starts `workspace` unless it already answers, waits until it does, and only then writes `ready`. The plans folder of the launch, if
+/// any, is set before the start is requested.
+fn serve(host: &dyn EditorHost, ui: &dyn EditorUi, window: &str, launch: u64, folders: &[String], workspace: &str, plans_folder: Option<&str>, pacing: Pacing) {
+    record_folders(host, window, launch, workspace, folders);
+    if !give_plans_folder(host, ui, folders, workspace, plans_folder) {
+        return;
+    }
+    let first = request_start_once(host, workspace);
+    if settle_start(host, ui, folders, workspace, pacing, first) {
+        wait_until_ready(host, ui, folders, workspace, plans_folder, pacing);
+    }
+}
+
+/// Waits until the resident of `workspace` answers and only then writes `ready`, which carries the launch's plans folder when it had one.
+fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String], workspace: &str, plans_folder: Option<&str>, pacing: Pacing) {
     let dir = host.handoff_dir();
     let mut waited = Duration::ZERO;
     loop {
@@ -588,7 +631,15 @@ fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String]
     }
     match host.endpoint(workspace) {
         Ok((url, key)) => {
-            let ready = Handoff { folders: folders.to_vec(), workspace: workspace.to_string(), url, key, state: HandoffState::Ready, message: String::new() };
+            let ready = Handoff {
+                folders: folders.to_vec(),
+                workspace: workspace.to_string(),
+                url,
+                key,
+                state: HandoffState::Ready,
+                message: String::new(),
+                plans_folder: plans_folder.map(str::to_string),
+            };
             if let Err(error) = write_handoff(&dir, &ready) {
                 crate::studio_log::say(&format!("editor launch: {error}"));
             }
@@ -646,8 +697,22 @@ pub fn run_editor_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &Prompt
     run_numbered_launch(host, ui, book, window, launch, folders, pacing);
 }
 
-/// [`run_editor_launch`] for a launch whose number was taken where it was received.
+/// [`run_editor_launch`] for a launch whose number was taken where it was received, with no plans folder.
 pub fn run_numbered_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &PromptBook, window: &str, launch: u64, folders: &[String], pacing: Pacing) {
+    run_numbered_launch_for(host, ui, book, window, launch, folders, None, pacing);
+}
+
+/// [`run_numbered_launch`] for a launch that carries the plans folder its `--plans-folder` named, or none.
+pub fn run_numbered_launch_for(
+    host: &dyn EditorHost,
+    ui: &dyn EditorUi,
+    book: &PromptBook,
+    window: &str,
+    launch: u64,
+    folders: &[String],
+    plans_folder: Option<&str>,
+    pacing: Pacing,
+) {
     let dir = host.handoff_dir();
     // A file left by an earlier launch must not be taken for this launch's answer while it is still being decided.
     let _ = std::fs::remove_file(handoff_path(&dir, &handoff_id(folders)));
@@ -682,7 +747,7 @@ pub fn run_numbered_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &Prom
         }
         Match::Enclosing { workspace } => {
             drop(create_guard);
-            serve(host, ui, window, launch, folders, &workspace, pacing);
+            serve(host, ui, window, launch, folders, &workspace, plans_folder, pacing);
             ui.workspaces_changed();
         }
         Match::Create => {
@@ -701,10 +766,14 @@ pub fn run_numbered_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &Prom
                     }
                     ui.workspaces_changed();
                     record_folders(host, window, launch, &name, folders);
+                    if !give_plans_folder(host, ui, folders, &name, plans_folder) {
+                        drop(create_guard);
+                        return;
+                    }
                     let first = request_start_once(host, &name);
                     drop(create_guard);
                     if settle_start(host, ui, folders, &name, pacing, first) {
-                        wait_until_ready(host, ui, folders, &name, pacing);
+                        wait_until_ready(host, ui, folders, &name, plans_folder, pacing);
                     }
                 }
             }
@@ -731,7 +800,7 @@ pub fn run_numbered_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &Prom
                     "editor launch: workspace {workspace} holds what can be had of the editor's projects; {} belong to other workspaces and were left there",
                     elsewhere.len()
                 ));
-                serve(host, ui, window, launch, folders, &workspace, pacing);
+                serve(host, ui, window, launch, folders, &workspace, plans_folder, pacing);
                 ui.workspaces_changed();
                 return;
             }
@@ -753,7 +822,7 @@ pub fn run_numbered_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &Prom
                 HandoffState::Asking,
                 &format!("The studio is asking whether to add {} project(s) to workspace {workspace}; nothing has changed yet.", free.len()),
             );
-            book.put(Pending { prompt: prompt.clone(), candidates: free, window: window.to_string(), launch });
+            book.put(Pending { prompt: prompt.clone(), candidates: free, window: window.to_string(), launch, plans_folder: plans_folder.map(str::to_string) });
             ui.ask(&prompt);
             ui.prompts_changed();
         }
@@ -764,7 +833,7 @@ pub fn run_numbered_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &Prom
 /// `ready`; otherwise `declined` is written and nothing else happens.
 pub fn answer_update(host: &dyn EditorHost, ui: &dyn EditorUi, pending: Pending, update: bool, pacing: Pacing) {
     let dir = host.handoff_dir();
-    let Pending { prompt, candidates, window, launch } = pending;
+    let Pending { prompt, candidates, window, launch, plans_folder } = pending;
     ui.prompts_changed();
     if !update {
         end_without_resident(ui, &dir, &prompt.folders, &prompt.workspace, HandoffState::Declined, &format!("Workspace {} was not updated; the person chose not to.", prompt.workspace));
@@ -779,7 +848,7 @@ pub fn answer_update(host: &dyn EditorHost, ui: &dyn EditorUi, pending: Pending,
                 crate::studio_log::say(&format!("editor launch: not registered in {}: {line}", prompt.workspace));
             }
             ui.workspaces_changed();
-            serve(host, ui, &window, launch, &prompt.folders, &prompt.workspace, pacing);
+            serve(host, ui, &window, launch, &prompt.folders, &prompt.workspace, plans_folder.as_deref(), pacing);
         }
     }
 }
@@ -816,6 +885,9 @@ impl EditorHost for crate::manager_service::ManagerService {
     }
     fn endpoint(&self, workspace: &str) -> Result<(String, String), String> {
         self.editor_workspace_endpoint(workspace)
+    }
+    fn set_plans_folder(&self, workspace: &str, folder: &str) -> Result<(), String> {
+        self.set_workspace_plans_folder(workspace, Some(folder.to_string())).map(|_| ())
     }
 }
 
@@ -864,10 +936,20 @@ pub fn handle_editor_launch<R: Runtime>(app: &AppHandle<R>, argv: &[String]) -> 
     if let (false, true, Some(pid)) = (named.is_empty(), launch != 0, editor_pid(argv)) {
         with_launch_table(|| app.state::<AppState>().manager_service.editor_note_window_process(&named, pid));
     }
+    let plans_folder = editor_plans_folder(argv);
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("editor-launch".into()).spawn(move || {
         let state = app.state::<AppState>();
-        run_numbered_launch(&state.manager_service, &AppUi { app: app.clone() }, book(), &named, launch, &folders, Pacing::production());
+        run_numbered_launch_for(
+            &state.manager_service,
+            &AppUi { app: app.clone() },
+            book(),
+            &named,
+            launch,
+            &folders,
+            plans_folder.as_deref(),
+            Pacing::production(),
+        );
     });
     if let Err(error) = spawned {
         crate::studio_log::say(&format!("editor launch: could not start its thread: {error}"));
@@ -1135,6 +1217,7 @@ mod tests {
             workspace: "shop".into(),
             url: "http://127.0.0.1:7001".into(),
             key: "k-1".into(),
+            plans_folder: None,
             state,
             message: String::new(),
         }
@@ -1213,6 +1296,8 @@ mod tests {
         seen_at_look: RefCell<Vec<Option<HandoffState>>>,
         start_fails: bool,
         add_fails: bool,
+        /// Whether setting a workspace's plans folder is refused (the refusal's text is fixed in the fake).
+        plans_fails: bool,
         /// A managed engine that is not installed: starts are refused until `install_after_looks` looks have been made at
         /// whether it is (usize::MAX = never).
         engine_missing: bool,
@@ -1288,6 +1373,13 @@ mod tests {
         }
         fn forget_window(&self, window: &str) {
             self.forgotten.borrow_mut().push(window.to_string());
+        }
+        fn set_plans_folder(&self, workspace: &str, folder: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("plans {workspace} {folder}"));
+            if self.plans_fails {
+                return Err("the plans folder is read-only".into());
+            }
+            Ok(())
         }
         fn engine_missing(&self) -> bool {
             self.looks.set(self.looks.get() + 1);
@@ -1844,6 +1936,121 @@ mod tests {
         assert_eq!(*ui.restored.borrow(), 1);
     }
 
+    // ----- the plans folder (T3) -----
+
+    #[test]
+    fn the_plans_folder_is_read_after_its_flag_and_the_program_name_is_never_read() {
+        assert_eq!(editor_plans_folder(["jawata", "--plans-folder", "/plans/x"]), Some("/plans/x".to_string()));
+        assert_eq!(editor_plans_folder(["jawata", "--editor-folder", "/p"]), None, "no flag, none");
+        assert_eq!(editor_plans_folder(["jawata", "--plans-folder"]), None, "a flag at the end reads none");
+        assert_eq!(editor_plans_folder(["jawata", "--plans-folder", ""]), None, "an empty value reads none");
+        assert_eq!(editor_plans_folder(["jawata", "--plans-folder", "--editor-window", "w"]), None, "a value that is a flag reads none");
+        assert_eq!(editor_plans_folder(["--plans-folder", "/plans/x"]), None, "the program name in argument zero is never read");
+    }
+
+    #[test]
+    fn an_enclosing_launch_sets_the_plans_folder_before_the_start_and_ready_carries_it() {
+        let s = Scratch::new("plans-enclosing");
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a", "/p/b"]).with_scan("/p", &["/p/a"]).script(vec![Readiness::Waiting, Readiness::Ready]);
+        let ui = FakeUi::default();
+        let book = PromptBook::default();
+        let launch = take_launch(&host, "window-test", None);
+        run_numbered_launch_for(&host, &ui, &book, "window-test", launch, &strings(&["/p"]), Some("/plans/x"), QUICK);
+        assert_eq!(host.calls(), vec!["plans shop /plans/x", "start shop"], "the folder is set once, before the start is requested");
+        let file = host.handoff(&strings(&["/p"])).unwrap();
+        assert_eq!(file.state, HandoffState::Ready);
+        assert_eq!(file.plans_folder.as_deref(), Some("/plans/x"), "ready carries the folder as set");
+        let raw = std::fs::read_to_string(handoff_path(&s.0, &handoff_id(&strings(&["/p"])))).unwrap();
+        assert!(raw.contains("\"plansFolder\": \"/plans/x\""), "the JSON carries plansFolder: {raw}");
+    }
+
+    #[test]
+    fn a_create_launch_sets_the_plans_folder_on_the_new_workspace_before_its_start() {
+        let s = Scratch::new("plans-create");
+        let host = FakeHost::new(&s.0).with_scan("/work/app", &["/work/app"]).script(vec![Readiness::Waiting, Readiness::Ready]);
+        let ui = FakeUi::default();
+        let book = PromptBook::default();
+        let launch = take_launch(&host, "window-test", None);
+        run_numbered_launch_for(&host, &ui, &book, "window-test", launch, &strings(&["/work/app"]), Some("/plans/x"), QUICK);
+        assert_eq!(host.calls(), vec!["add app /work/app", "plans app /plans/x", "start app"], "the new workspace is named after the folder, and its folder is set before its start");
+        let file = host.handoff(&strings(&["/work/app"])).unwrap();
+        assert_eq!(file.workspace, "app");
+        assert_eq!(file.plans_folder.as_deref(), Some("/plans/x"));
+    }
+
+    #[test]
+    fn an_absent_flag_never_sets_a_folder_and_ready_has_no_plansfolder_key() {
+        let s = Scratch::new("plans-absent");
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a", "/p/b"]).with_scan("/p", &["/p/a"]).script(vec![Readiness::Waiting, Readiness::Ready]);
+        let ui = FakeUi::default();
+        let book = PromptBook::default();
+        let launch = take_launch(&host, "window-test", None);
+        run_numbered_launch_for(&host, &ui, &book, "window-test", launch, &strings(&["/p"]), None, QUICK);
+        assert!(host.calls().iter().all(|c| !c.starts_with("plans ")), "the host is never told to set a folder: {:?}", host.calls());
+        let raw = std::fs::read_to_string(handoff_path(&s.0, &handoff_id(&strings(&["/p"])))).unwrap();
+        assert!(!raw.contains("plansFolder"), "no plansFolder key without the flag: {raw}");
+    }
+
+    #[test]
+    fn a_refused_plans_folder_fails_the_launch_names_workspace_folder_and_reason_and_starts_nothing() {
+        let s = Scratch::new("plans-refused");
+        let mut host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a", "/p/b"]).with_scan("/p", &["/p/a"]).script(vec![Readiness::Waiting, Readiness::Ready]);
+        host.plans_fails = true;
+        let ui = FakeUi::default();
+        let book = PromptBook::default();
+        let launch = take_launch(&host, "window-test", None);
+        run_numbered_launch_for(&host, &ui, &book, "window-test", launch, &strings(&["/p"]), Some("/plans/x"), QUICK);
+        assert!(host.calls().iter().all(|c| !c.starts_with("start ")), "the workspace is not started: {:?}", host.calls());
+        let file = host.handoff(&strings(&["/p"])).unwrap();
+        assert_eq!(file.state, HandoffState::Failed);
+        assert!(file.message.contains("shop"), "names the workspace: {}", file.message);
+        assert!(file.message.contains("/plans/x"), "names the folder: {}", file.message);
+        assert!(file.message.contains("the plans folder is read-only"), "names the reason: {}", file.message);
+    }
+
+    #[test]
+    fn a_partial_answer_yes_sets_the_folder_after_the_projects_are_added_and_before_the_start() {
+        let s = Scratch::new("plans-partial-yes");
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a"]).with_scan("/p", &["/p/a", "/p/b"]).script(vec![Readiness::Waiting, Readiness::Ready]);
+        let ui = FakeUi::default();
+        let book = PromptBook::default();
+        let launch = take_launch(&host, "window-test", None);
+        run_numbered_launch_for(&host, &ui, &book, "window-test", launch, &strings(&["/p"]), Some("/plans/x"), QUICK);
+        assert!(host.calls().is_empty(), "the question changes nothing yet");
+        let pending = book.take(&handoff_id(&strings(&["/p"]))).unwrap();
+        answer_update(&host, &ui, pending, true, QUICK);
+        assert_eq!(host.calls(), vec!["add shop /p/b", "plans shop /plans/x", "start shop"]);
+        assert_eq!(host.handoff(&strings(&["/p"])).unwrap().plans_folder.as_deref(), Some("/plans/x"));
+    }
+
+    #[test]
+    fn a_partial_answer_no_sets_nothing_and_writes_declined() {
+        let s = Scratch::new("plans-partial-no");
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a"]).with_scan("/p", &["/p/a", "/p/b"]);
+        let ui = FakeUi::default();
+        let book = PromptBook::default();
+        let launch = take_launch(&host, "window-test", None);
+        run_numbered_launch_for(&host, &ui, &book, "window-test", launch, &strings(&["/p"]), Some("/plans/x"), QUICK);
+        let pending = book.take(&handoff_id(&strings(&["/p"]))).unwrap();
+        answer_update(&host, &ui, pending, false, QUICK);
+        assert!(host.calls().is_empty(), "a declined question sets nothing: {:?}", host.calls());
+        let file = host.handoff(&strings(&["/p"])).unwrap();
+        assert_eq!(file.state, HandoffState::Declined);
+        assert_eq!(file.plans_folder, None);
+    }
+
+    #[test]
+    fn an_old_handoff_file_without_plansfolder_still_reads_back() {
+        let s = Scratch::new("plans-old-file");
+        let old = r#"{"folders":["/a/b"],"workspace":"shop","url":"http://127.0.0.1:7001","key":"k-1","state":"ready","message":""}"#;
+        let path = s.0.join("old.json");
+        std::fs::write(&path, old).unwrap();
+        let read: Handoff = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(read.workspace, "shop");
+        assert_eq!(read.state, HandoffState::Ready);
+        assert_eq!(read.plans_folder, None, "an old file has no folder");
+    }
+
     // ----- two launches at once -----
 
     /// A studio that two threads can use at once. Registering a project takes a moment, as it does on disk.
@@ -1877,6 +2084,9 @@ mod tests {
         }
         fn engine_missing(&self) -> bool {
             false
+        }
+        fn set_plans_folder(&self, _workspace: &str, _folder: &str) -> Result<(), String> {
+            Ok(())
         }
         fn readiness(&self, _workspace: &str) -> Readiness {
             Readiness::Ready

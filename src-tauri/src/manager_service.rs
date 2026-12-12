@@ -2605,7 +2605,7 @@ impl ManagerService {
     /// z35: set or clear (with `None` or a blank) one workspace's plans folder.
     ///
     /// The folder reaches the workspace's engine at its NEXT start, as
-    /// `-Djawata.plans.dir`. Nothing is restarted here — bouncing a resident out
+    /// `-D<key>` with the engine's key from src-tauri/plans-folder-key.txt. Nothing is restarted here — bouncing a resident out
     /// from under a running agent is worse than a setting that waits.
     pub fn set_workspace_plans_folder(
         &self,
@@ -8268,12 +8268,17 @@ fn seats_brains_file() -> std::path::PathBuf {
     home.join(".local").join("share").join("jawata").join("seats-brains")
 }
 
+/// The engine's plans-folder key, read from the one file that holds it (src-tauri/plans-folder-key.txt).
+fn plans_folder_key() -> &'static str {
+    include_str!("../plans-folder-key.txt").trim()
+}
+
 fn workspace_jvm_properties(settings: &ManagerSettings, workspace: &crate::resident::WorkspaceState) -> Vec<String> {
     let choice = seats_brains_file();
     let _ = seed_moved_seat_choices(&choice);
     let mut props = knowledge_jvm_properties(settings);
     if let Some(folder) = workspace.plans_folder.as_deref().filter(|folder| !folder.trim().is_empty()) {
-        props.push(format!("-Djawata.plans.dir={folder}"));
+        props.push(format!("-D{}={folder}", plans_folder_key()));
     }
     props
 }
@@ -16242,14 +16247,18 @@ mod tests {
         service.config_store.set_workspace_plans_folder("ws-plans-b", Some("/plans/b".into())).expect("b");
 
         let mut settings = service.config_store.get_settings();
+        // The engine's key is read from the one file that holds it, the same way the production code reads it.
+        let key = include_str!("../plans-folder-key.txt").trim();
+        let prefix = format!("-D{key}");
+        let old_name = concat!("-Djawata.plans", ".dir");
         let plans_entries =|reference: &RuntimeReference| -> Vec<String> {
-            reference.jvm_properties.iter().filter(|p| p.starts_with("-Djawata.plans.dir")).cloned().collect()
+            reference.jvm_properties.iter().filter(|p| p.starts_with(prefix.as_str())).cloned().collect()
         };
 
         let a = service.resolve_runtime_reference_with(&project_a, &settings, Some(&runtime)).expect("a resolves");
-        assert_eq!(plans_entries(&a), vec!["-Djawata.plans.dir=/plans/a".to_string()], "ws-plans-a gets its own folder: {:?}", a.jvm_properties);
+        assert_eq!(plans_entries(&a), vec![format!("{prefix}=/plans/a")], "ws-plans-a gets its own folder: {:?}", a.jvm_properties);
         let b = service.resolve_runtime_reference_with(&project_b, &settings, Some(&runtime)).expect("b resolves");
-        assert_eq!(plans_entries(&b), vec!["-Djawata.plans.dir=/plans/b".to_string()], "ws-plans-b gets its own folder: {:?}", b.jvm_properties);
+        assert_eq!(plans_entries(&b), vec![format!("{prefix}=/plans/b")], "ws-plans-b gets its own folder: {:?}", b.jvm_properties);
         let c = service.resolve_runtime_reference_with(&project_c, &settings, Some(&runtime)).expect("c resolves");
         assert!(plans_entries(&c).is_empty(), "a workspace with none declared is not given another's folder: {:?}", c.jvm_properties);
 
@@ -16257,10 +16266,52 @@ mod tests {
         let mut local = settings.clone();
         local.global_runtime_source = RuntimeSource::LocalJar { jar_path: "/tools/local/jawata.jar".into() };
         let local_a = service.resolve_runtime_reference_with(&project_a, &local, None).expect("a local resolves");
-        assert_eq!(plans_entries(&local_a), vec!["-Djawata.plans.dir=/plans/a".to_string()], "a hand-built jar, ws-plans-a");
+        assert_eq!(plans_entries(&local_a), vec![format!("{prefix}=/plans/a")], "a hand-built jar, ws-plans-a");
         let local_c = service.resolve_runtime_reference_with(&project_c, &local, None).expect("c local resolves");
         assert!(plans_entries(&local_c).is_empty(), "a hand-built jar, ws-plans-c: {:?}", local_c.jvm_properties);
+
+        // No workspace's launch carries the old property name.
+        for reference in [&a, &b, &c, &local_a, &local_c] {
+            assert!(reference.jvm_properties.iter().all(|p| !p.starts_with(old_name)), "the old property name is gone: {:?}", reference.jvm_properties);
+        }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_plans_folder_key_is_written_in_one_file_and_no_plans_dir_is_left() {
+        // The key lives in one file; no non-comment line of the studio's Rust sources names the old property or the key's text.
+        fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    collect(&path, out);
+                } else if path.extension().map_or(false, |e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let key_file = include_str!("../plans-folder-key.txt");
+        let non_blank: Vec<&str> = key_file.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(non_blank.len(), 1, "the key file holds exactly one non-blank line: {:?}", non_blank);
+        let key_needle = non_blank[0].trim().to_string();
+        let old_needle = concat!("jawata.plans", ".dir");
+        let mut files = Vec::new();
+        collect(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut files);
+        assert!(!files.is_empty(), "the scan found Rust sources");
+        let mut hits = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).expect("read rust source");
+            for (number, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                if code.contains(old_needle) || code.contains(key_needle.as_str()) {
+                    hits.push(format!("{}:{}", file.display(), number + 1));
+                }
+            }
+        }
+        assert!(hits.is_empty(), "the old property name or the key text is written outside the key file: {:?}", hits);
     }
 
     #[test]
@@ -22826,6 +22877,17 @@ mod editor_launch_service_tests {
         assert!(EditorHost::engine_missing(service));
         let refusal = EditorHost::start(service, "alpha-ws").expect_err("no engine to start");
         assert!(refusal.contains("No managed JAWATA runtime is installed"), "control: this is the refusal the question stands for: {refusal}");
+    }
+
+    #[test]
+    fn the_real_host_sets_one_workspaces_plans_folder_and_refuses_an_unknown_workspace() {
+        let fixture = EngineSwitch::new("editor-launch-plans");
+        let service = fixture.service();
+        EditorHost::set_plans_folder(service, "alpha-ws", "/plans/alpha").expect("the workspace exists, so the folder is set");
+        let state = service.config_store.get_workspace_state("alpha-ws").expect("alpha-ws exists");
+        assert_eq!(state.plans_folder, Some("/plans/alpha".to_string()), "the workspace's state holds the folder");
+        let refusal = EditorHost::set_plans_folder(service, "no-such-ws", "/plans/x").expect_err("an unknown workspace is refused");
+        assert!(refusal.contains("no-such-ws"), "the refusal names the workspace: {refusal}");
     }
 
     #[test]
