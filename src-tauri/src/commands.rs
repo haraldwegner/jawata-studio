@@ -84,11 +84,12 @@ pub async fn save_permissions(
     allow: Vec<String>,
     deny: Vec<String>,
     environment: Vec<String>,
+    shell_without_hooks: String,
 ) -> Result<crate::permissions::Permissions, String> {
     let servers = state.manager_service.knowledge_servers();
     tauri::async_runtime::spawn_blocking(move || {
         let file = crate::manager_service::engine_permission_file(&servers)?;
-        crate::permissions::save(&file, &allow, &deny, &environment)
+        crate::permissions::save(&file, &allow, &deny, &environment, &shell_without_hooks)
     })
     .await
     .map_err(|e| format!("permissions task failed: {e}"))?

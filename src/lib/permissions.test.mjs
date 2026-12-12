@@ -19,7 +19,15 @@ test("the section reads the engine's file when it opens and writes it on Save", 
   assert.match(page, /await permissionsView\(\)/);
   assert.match(page, /await savePermissions\(/);
   assert.match(api, /invoke\("permissions_view"\)/);
-  assert.match(api, /invoke\("save_permissions", \{ allow, deny, environment \}\)/);
+  assert.match(api, /invoke\("save_permissions", \{ allow, deny, environment, shellWithoutHooks \}\)/);
+});
+
+test("the page carries the shell-without-hooks choice, saves it, and shows ask as the default", () => {
+  assert.match(page, /let shellWithoutHooks(: string)? = "ask"/, "the default is not ask");
+  assert.match(page, /value="ask"/);
+  assert.match(page, /value="allow"/);
+  assert.match(page, /await savePermissions\(lines\(allowText\), lines\(denyText\), lines\(environmentText\), shellWithoutHooks\)/);
+  assert.match(api, /export function savePermissions\(allow: string\[\], deny: string\[\], environment: string\[\], shellWithoutHooks: string\)/);
 });
 
 test("no permission value is written into the page or its API: the file is the only copy", () => {

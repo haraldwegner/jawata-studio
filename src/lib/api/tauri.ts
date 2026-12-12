@@ -513,6 +513,8 @@ export interface Permissions {
   allow: string[];
   deny: string[];
   environment: string[];
+  /** "ask" (the default, also when the file has no key) or "allow". */
+  shellWithoutHooks: string;
 }
 
 /** Reads the engine's permission file; the studio keeps no copy. */
@@ -521,8 +523,8 @@ export function permissionsView(): Promise<Permissions> {
 }
 
 /** Writes the three lists into the engine's permission file; the next agent call follows them. */
-export function savePermissions(allow: string[], deny: string[], environment: string[]): Promise<Permissions> {
-  return invoke("save_permissions", { allow, deny, environment });
+export function savePermissions(allow: string[], deny: string[], environment: string[], shellWithoutHooks: string): Promise<Permissions> {
+  return invoke("save_permissions", { allow, deny, environment, shellWithoutHooks });
 }
 
 /** Per-workspace knowledge-store overview (resident experience(kind=stats)). */

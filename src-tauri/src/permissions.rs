@@ -20,6 +20,8 @@ pub struct Permissions {
     pub deny: Vec<String>,
     /// Environment variables the engine's shell takes out before a command runs.
     pub environment: Vec<String>,
+    /// Whether the chat asks before a shell command of an agent that runs without jawata's hooks: "ask" or "allow".
+    pub shell_without_hooks: String,
 }
 
 /// Reads the three lists from `file`. A file that is missing or not a JSON object is an error in words, never an empty set: an empty
@@ -31,11 +33,29 @@ pub fn read(file: &Path) -> Result<Permissions, String> {
         allow: list(&root, "allow"),
         deny: list(&root, "deny"),
         environment: list(&root, "environment"),
+        shell_without_hooks: shell_of(&root),
     })
 }
 
+/// "allow" when the file says so; a file without the key, or with any other value, reads as "ask".
+fn shell_of(root: &serde_json::Value) -> String {
+    match root.get("shellWithoutHooks").and_then(|value| value.as_str()) {
+        Some("allow") => "allow".into(),
+        _ => "ask".into(),
+    }
+}
+
+/// The two choices the page offers; any other value is refused by name.
+fn shell_value(value: &str) -> Result<String, String> {
+    match value {
+        "ask" | "allow" => Ok(value.to_string()),
+        other => Err(format!("shellWithoutHooks: '{other}' is neither ask nor allow; choose ask or allow")),
+    }
+}
+
 /// Writes the three lists into `file`, keeping every other key, after checking each entry; nothing is written when one is wrong.
-pub fn save(file: &Path, allow: &[String], deny: &[String], environment: &[String]) -> Result<Permissions, String> {
+pub fn save(file: &Path, allow: &[String], deny: &[String], environment: &[String], shell_without_hooks: &str) -> Result<Permissions, String> {
+    let shell_without_hooks = shell_value(shell_without_hooks)?;
     let mut root = object_of(file)?;
     let allow = cleaned(allow);
     let deny = cleaned(deny);
@@ -56,6 +76,7 @@ pub fn save(file: &Path, allow: &[String], deny: &[String], environment: &[Strin
     map.insert("allow".into(), serde_json::json!(allow));
     map.insert("deny".into(), serde_json::json!(deny));
     map.insert("environment".into(), serde_json::json!(environment));
+    map.insert("shellWithoutHooks".into(), serde_json::json!(shell_without_hooks));
     let text = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())? + "\n";
     std::fs::write(file, text).map_err(|error| format!("{} could not be written: {error}", file.display()))?;
     read(file)
@@ -143,6 +164,7 @@ mod tests {
             &["${workspace}".into(), " /srv/data ".into(), "".into(), "/srv/data".into()],
             &[],
             &["GITHUB_TOKEN".into(), "*_SECRET".into()],
+            "ask",
         )
         .unwrap();
         assert_eq!(saved.allow, vec!["${workspace}", "/srv/data"], "blank and repeated entries are dropped, spaces trimmed");
@@ -158,11 +180,40 @@ mod tests {
         let dir = crate::testdir::TestDir::new("permissions-refuse");
         let file = policy(dir.as_ref());
         let before = std::fs::read_to_string(&file).unwrap();
-        let place = save(&file, &["relative/place".into()], &[], &[]).unwrap_err();
+        let place = save(&file, &["relative/place".into()], &[], &[], "ask").unwrap_err();
         assert!(place.contains("'relative/place'"), "{place}");
-        let name = save(&file, &["/opt".into()], &[], &["MY-TOKEN".into()]).unwrap_err();
+        let name = save(&file, &["/opt".into()], &[], &["MY-TOKEN".into()], "ask").unwrap_err();
         assert!(name.contains("'MY-TOKEN'"), "{name}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "a refused save changed the file");
+    }
+
+    #[test]
+    fn a_policy_without_the_shell_key_reads_ask() {
+        let dir = crate::testdir::TestDir::new("permissions-shell-default");
+        let file = policy(dir.as_ref());
+        assert_eq!(read(&file).unwrap().shell_without_hooks, "ask", "a file without shellWithoutHooks must read as ask");
+    }
+
+    #[test]
+    fn a_save_of_allow_writes_the_shell_key_and_keeps_the_other_keys() {
+        let dir = crate::testdir::TestDir::new("permissions-shell-allow");
+        let file = policy(dir.as_ref());
+        let saved = save(&file, &["${workspace}".into()], &[], &[], "allow").unwrap();
+        assert_eq!(saved.shell_without_hooks, "allow");
+        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk["shellWithoutHooks"], "allow");
+        assert_eq!(on_disk["about"], "his file", "the about text was lost");
+        assert_eq!(on_disk["offered"], serde_json::json!(["deny:${home}/.ssh"]), "the record of offered defaults was lost");
+    }
+
+    #[test]
+    fn a_shell_value_other_than_ask_or_allow_is_refused_and_nothing_is_written() {
+        let dir = crate::testdir::TestDir::new("permissions-shell-refuse");
+        let file = policy(dir.as_ref());
+        let before = std::fs::read_to_string(&file).unwrap();
+        let refused = save(&file, &["${workspace}".into()], &[], &[], "deny").unwrap_err();
+        assert!(refused.contains("shellWithoutHooks") && refused.contains("'deny'"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "a refused shell value changed the file");
     }
 
     #[test]

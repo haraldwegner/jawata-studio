@@ -250,6 +250,37 @@ fn last_lines(mut errors: std::fs::File) -> String {
 /// How many of a failed login's last error lines are shown.
 const LOGIN_LINES_KEPT: usize = 5;
 
+/// The studio's cell of the program x role table (decision 16): what a seat that may or may not change code is shown for one program.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteCell {
+    Run,
+    Warned,
+    Refused,
+}
+
+/// The sentence a seat that must not change code is shown on a brain whose writes are held only by an instruction. Its words live here and in
+/// `src/lib/seatLayout.ts` (`WRITE_WARNING`); a test pins the two together.
+pub const WRITE_WARNING: &str = "{label} cannot be restricted from writing.";
+
+/// The cell of a program for a role, derived from `HIRABLE` and `HELD_BY_AN_INSTRUCTION`; `None` for a program that is not hirable. The studio
+/// never answers `Refused` (decision 16): a role that must not write on a program whose writes are not held back is warned, not refused.
+pub fn write_cell(program: &str, may_change_code: bool) -> Option<WriteCell> {
+    if !HIRABLE.contains(&program) {
+        return None;
+    }
+    if may_change_code || !HELD_BY_AN_INSTRUCTION.contains(&program) {
+        Some(WriteCell::Run)
+    } else {
+        Some(WriteCell::Warned)
+    }
+}
+
+/// The warning sentence with the label filled in.
+pub fn write_warning(label: &str) -> String {
+    WRITE_WARNING.replace("{label}", label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +302,59 @@ mod tests {
             ["claude-code", "codex", "cursor", "copilot", "antigravity"],
             "jawata-mcp's TheBrainsHeldOnlyByAnInstructionAreTheOnesStudioListsTest asks the engine about these five"
         );
+    }
+
+    /// Decision 16: the ten cells are the ones the lists say. A role that may change code runs on every program; one that must not is warned on
+    /// the programs whose writes are held only by an instruction, and runs on the others.
+    #[test]
+    fn every_cell_of_the_table_is_the_one_the_lists_say() {
+        for program in ["claude-code", "cursor", "antigravity", "codex", "copilot"] {
+            assert_eq!(write_cell(program, true), Some(WriteCell::Run), "{program} may change code");
+        }
+        assert_eq!(write_cell("cursor", false), Some(WriteCell::Warned));
+        assert_eq!(write_cell("antigravity", false), Some(WriteCell::Warned));
+        assert_eq!(write_cell("claude-code", false), Some(WriteCell::Run));
+        assert_eq!(write_cell("codex", false), Some(WriteCell::Run));
+        assert_eq!(write_cell("copilot", false), Some(WriteCell::Run));
+    }
+
+    #[test]
+    fn a_program_that_is_not_hirable_has_no_cell() {
+        assert_eq!(write_cell("grok", true), None);
+        assert_eq!(write_cell("grok", false), None);
+    }
+
+    #[test]
+    fn no_cell_is_refused_for_a_hirable_program_and_role() {
+        for program in HIRABLE {
+            for may_change_code in [true, false] {
+                assert_ne!(write_cell(program, may_change_code), Some(WriteCell::Refused), "{program} may_change_code={may_change_code}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_role_that_must_not_write_is_warned_exactly_on_the_programs_held_by_an_instruction() {
+        for program in HIRABLE {
+            assert_eq!(
+                write_cell(program, false) == Some(WriteCell::Warned),
+                HELD_BY_AN_INSTRUCTION.contains(&program),
+                "{program}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_warning_names_the_brain_in_the_one_sentence() {
+        assert_eq!(write_warning("Cursor-Grok"), "Cursor-Grok cannot be restricted from writing.");
+    }
+
+    /// The page's warning (src/lib/seatLayout.ts) holds the same template as WRITE_WARNING, so the two places cannot drift apart.
+    #[test]
+    fn the_page_holds_the_same_warning_template_as_the_rust_constant() {
+        let page = include_str!("../../src/lib/seatLayout.ts");
+        assert!(page.contains("WRITE_WARNING"), "seatLayout.ts names WRITE_WARNING");
+        assert!(page.contains(&format!("\"{WRITE_WARNING}\"")), "seatLayout.ts holds the template {WRITE_WARNING:?} in quotes");
     }
 
     /// The command the engine names is the one that is started, with its own arguments, and the call does not wait for it.

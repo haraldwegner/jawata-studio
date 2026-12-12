@@ -40,12 +40,14 @@
   let allowText = "";
   let denyText = "";
   let environmentText = "";
+  let shellWithoutHooks = "ask";
 
   function showPermissions(read: Permissions) {
     permissions = read;
     allowText = read.allow.join("\n");
     denyText = read.deny.join("\n");
     environmentText = read.environment.join("\n");
+    shellWithoutHooks = read.shellWithoutHooks;
   }
 
   async function loadPermissions() {
@@ -65,7 +67,7 @@
     permissionsError = undefined;
     permissionsSaved = false;
     try {
-      showPermissions(await savePermissions(lines(allowText), lines(denyText), lines(environmentText)));
+      showPermissions(await savePermissions(lines(allowText), lines(denyText), lines(environmentText), shellWithoutHooks));
       permissionsSaved = true;
     } catch (error) {
       permissionsError = String(error);
@@ -789,6 +791,11 @@
           <textarea rows="6" spellcheck="false" bind:value={environmentText} disabled={permissionsBusy}></textarea>
           <span class="hint">One environment variable per line. jawata's shell takes these out before an agent's command runs.</span>
         </label>
+        <fieldset class="field">
+          <legend title="Agents that run without jawata's hooks can run any shell command; this setting decides whether the chat asks you first.">Shell command of an agent without jawata's hooks</legend>
+          <label><input type="radio" name="shell-without-hooks" value="ask" bind:group={shellWithoutHooks} disabled={permissionsBusy} /> ask — the chat asks you before it runs a shell command of an agent that has no jawata hooks (the default)</label>
+          <label><input type="radio" name="shell-without-hooks" value="allow" bind:group={shellWithoutHooks} disabled={permissionsBusy} /> allow — it runs without asking</label>
+        </fieldset>
         <div class="actions">
           <button disabled={permissionsBusy} on:click={storePermissions} title={"Writes " + permissions.file + "; the next agent call follows it."} type="button">
             Save permissions
