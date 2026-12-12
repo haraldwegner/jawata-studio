@@ -183,6 +183,25 @@ fn the_shipped_release_manager_file_parses_with_its_six_tools() {
     assert_eq!(seat.tools, ["publish", "git", "shell", "shell_wait", "files", "experience"]);
 }
 
+/// S-20 (N2): the shipped release-manager text tells the seat how a release stage's repositories are published.
+#[test]
+fn the_release_manager_text_names_the_stages_repositories() {
+    let text = shipped_seat_file("release-manager.md");
+    assert!(text.contains("repositories"), "the release-manager text does not name `repositories`");
+    assert!(
+        text.contains("REPOSITORIES OF A RELEASE STAGE"),
+        "the release-manager text has no sentence starting `REPOSITORIES OF A RELEASE STAGE`"
+    );
+    let paragraph = text
+        .split("\n\n")
+        .find(|p| p.contains("REPOSITORIES OF A RELEASE STAGE"))
+        .unwrap_or("");
+    assert!(
+        paragraph.contains("gate") && paragraph.contains("release"),
+        "the paragraph of the release stage's repositories does not name the gate and the release:\n{paragraph}"
+    );
+}
+
 /// 28i 1.9 (d) B1: `publish` is in the tool list of release-manager and of no other shipped seat.
 #[test]
 fn publish_is_in_the_tool_list_of_the_release_manager_only() {

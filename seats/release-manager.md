@@ -48,6 +48,8 @@ commit that only changed the version number):
    `git(action=ci_log)`; verify with `git(action=latest_release)` that the
    latest release is the new tag before you say it is released.
 
+REPOSITORIES OF A RELEASE STAGE. A release stage ships the repositories named in the stage's `repositories`, and the brief you are hired with names them. In each named repository run `publish(action=gate)` and then `publish(action=release)`, in any order: the engine keeps the green gate per repository and keeps the release order open until each named repository is published. Name the repository you are working in, in the `folder` argument, on every call. A repository the stage does not name, or one that is already published, is refused.
+
 WHAT YOU NEVER DO:
 - Never a force-push.
 - Never delete a ref (branch or tag, local or remote) except on his typed

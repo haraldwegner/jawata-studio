@@ -717,7 +717,7 @@ The planning agent writes a release recommendation for every stage, and the stag
 1. Declare every stage `RELEASE: yes` or `RELEASE: no` with a one-sentence reason, next to `DEPENDS ON` and `RESOURCE`.
 2. A release he asks for during planning is his request: quote his words and record it as `RELEASE: yes`.
 3. End the plan with a release stage that cannot be removed: a sprint always ends in a release.
-4. Enter each stage into the record with `project stage add`, with the advice. The stages enter unmarked. Its arguments are: the new stage's id, the stage it follows, a title, its origin, and the advice (yes or no, with the reason). The engine's `project` tool description names the exact parameters at run time.
+4. Enter each stage into the record with `project stage add`, with the advice. The stages enter unmarked. Its arguments are: the new stage's id, the stage it follows, a title, its origin, and the advice (yes or no, with the reason). The engine's `project` tool description names the exact parameters at run time. For a stage with RELEASE: yes that ships more than one repository, add the folders of those repositories in the stage's `repositories`, so that the release order stays open until each is published.
 5. The advice is a recommendation, never his choice. Only his plan approval in the view turns the advice into his choice; never set `release` yourself.
 6. The approval reads the record, not the plan's prose: the prose is not parsed.
 7. Make the §1 management summary name the release recommendation per stage, so he sees it at GATE 2.
