@@ -1,5 +1,5 @@
 {
-  "engineVersion": "4.6.23",
+  "engineVersion": "4.6.38",
   "live": [
     {"name": "analyze", "changesCode": false},
     {"name": "apply_cleanup", "changesCode": true},
@@ -44,6 +44,7 @@
     {"name": "plan_steps", "changesCode": false},
     {"name": "profile", "changesCode": false},
     {"name": "project", "changesCode": false},
+    {"name": "publish", "changesCode": false},
     {"name": "quick_fix", "changesCode": true},
     {"name": "refactor_to_pattern", "changesCode": true},
     {"name": "refactoring", "changesCode": true},

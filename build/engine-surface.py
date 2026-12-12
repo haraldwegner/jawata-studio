@@ -151,7 +151,7 @@ def main():
         print("engine-surface: the vendored surface is NOT the engine's:")
         for problem in problems:
             print("  " + problem)
-        print("Refresh it with build/refresh-engine-surface.sh and commit the result.")
+        print("Refresh it with build/engine-surface.sh refresh <jawata.jar> <published-tool-names.txt> <engine-version> and commit the result.")
         sys.exit(1)
     print("engine-surface: the vendored surface (engine %s) holds the engine's %d live and %d retired names."
           % (vendored.get("engineVersion", "?"), len(engine["live"]), len(engine["retired"])))
