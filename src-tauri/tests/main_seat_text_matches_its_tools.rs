@@ -188,3 +188,23 @@ fn main_text_carries_all_three_ends_of_a_release() {
         word
     );
 }
+
+#[test]
+fn main_text_says_what_single_means() {
+    let raw = main_seat_raw();
+    let text = collapsed(&raw);
+
+    let single = missing(
+        &text,
+        &["in Single, main works alone and hires only reviewers and, on his release word, the release manager"],
+    );
+    assert!(
+        single.is_empty(),
+        "the seat text is missing the Single sentence: {:?}",
+        single
+    );
+    assert!(
+        !text.contains("`hire` is yours for the REVIEWERS only"),
+        "the old Single sentence must be replaced, not kept beside the new one"
+    );
+}

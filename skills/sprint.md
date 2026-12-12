@@ -721,6 +721,7 @@ The planning agent writes a release recommendation for every stage, and the stag
 5. The advice is a recommendation, never his choice. Only his plan approval in the view turns the advice into his choice; never set `release` yourself.
 6. The approval reads the record, not the plan's prose: the prose is not parsed.
 7. Make the §1 management summary name the release recommendation per stage, so he sees it at GATE 2.
+8. OPEN FINDINGS AT A STAGE'S RELEASE ARE A RULE OF THE SPRINT PROCESS, NOT OF THE VIEW (28i decision 10, row 12): a released stage keeps its open findings, and the sprint process, not the view, says what becomes of each.
 
 **NO AUDIT ROUND (2026-10-04).** The plan's baseline is a SIGNED spec, so it cannot lose the
 user's requirements — which is the only thing an audit buys that execution does not. Its
