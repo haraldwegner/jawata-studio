@@ -179,11 +179,14 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         shell: bash
         run: |
-          # Resolve the CURRENT latest asset by shape, never by a baked-in
-          # version — a hardcoded name goes stale on the next store release.
-          ASSET_URL="$(curl -s https://api.github.com/repos/haraldwegner/jawata-mcp/releases/latest \
+          # 28i R1.1 D4: the engine this release is checked against is the one PINNED in build/engine.pin, never the
+          # engine's newest release: a tool the newest release adds must not turn this run red. The asset is still found
+          # by shape, not by a baked-in file name. The joint release moves the pin, in its own step.
+          PIN="$(tr -d '[:space:]' < build/engine.pin)"
+          [ -n "$PIN" ] || { echo "::error::build/engine.pin is empty"; exit 1; }
+          ASSET_URL="$(curl -s "https://api.github.com/repos/haraldwegner/jawata-mcp/releases/tags/v${PIN}" \
             | grep -o 'https://[^"]*linux-x64\.tar\.gz' | head -1)"
-          [ -n "$ASSET_URL" ] || { echo "no linux-x64 asset on the latest jawata-mcp release"; exit 1; }
+          [ -n "$ASSET_URL" ] || { echo "::error::no linux-x64 asset on the jawata-mcp release v${PIN} that build/engine.pin names"; exit 1; }
           curl -sLo /tmp/jawata-dist.tar.gz "$ASSET_URL"
           tar -xzf /tmp/jawata-dist.tar.gz -C /tmp
           JAR="$(ls /tmp/jawata-v*/jawata.jar | head -1)"
@@ -214,6 +217,7 @@ jobs:
             || { echo "::error::the engine at ${TAG} publishes no build/published-tool-names.txt"; exit 1; }
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          ./build/engine-pin-selftest.sh
           ./build/engine-surface-selftest.sh
           ./build/engine-surface.sh check "$JAR" /tmp/published-tool-names.txt
 

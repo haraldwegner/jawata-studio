@@ -164,6 +164,17 @@ if [ "$SURFACE" -ne 0 ]; then
 fi
 
 echo
+echo "=== gate: the engine pin check can fail ==="
+# 28i R1.1 D4: build/engine.pin names the engine the release CI compares against, and the CI workflow resolves that tag
+# and never the engine's latest release. This proves the pin check fails when the pin or the workflow is wrong.
+"$ROOT/build/engine-pin-selftest.sh"
+PINSELF=$?
+if [ "$PINSELF" -ne 0 ]; then
+    echo "FAILED: the engine-pin self-test (exit $PINSELF). The pin file and the workflow's engine tag disagree, or the check cannot fail."
+    exit "$PINSELF"
+fi
+
+echo
 echo "=== gate: the commit-msg hook refuses every agent the pre-commit hook names ==="
 # 28h Stage 27 (the C27 audit, finding 2): the two hooks and the engine's GitTool keep separate lists of agent names; this
 # proves the commit-msg hook can fail and that every name in the pre-commit hook's own list is refused here too.
@@ -194,6 +205,17 @@ echo
 echo "ALL LOCAL GATES GREEN."
 if [ "$RELEASE" -eq 0 ]; then
     exit 0
+fi
+
+echo
+echo "=== release gate: the studio's engine surface equals the pinned engine's ==="
+# 28i R1.1 D5: the release job's comparison, run here before any tag. Downloads the engine named in build/engine.pin once into
+# /tmp (reused after), then runs build/engine-surface.sh check against it. Exit 1 = a difference, 2 = could not run (no pass).
+"$ROOT/build/engine-surface-pinned.sh"
+PINNED=$?
+if [ "$PINNED" -ne 0 ]; then
+    echo "RELEASE GATE FAILED: the pinned-engine surface check (exit $PINNED). Refresh src-tauri/engine-surface.json from that engine or fix the pin."
+    exit "$PINNED"
 fi
 
 echo
