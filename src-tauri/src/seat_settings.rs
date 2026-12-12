@@ -559,7 +559,14 @@ fn stance_edited(seats_dir: &Path, name: &str) -> bool {
     let Some((_, shipped)) = crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == file) else {
         return false;
     };
-    fs::read_to_string(seats_dir.join(&file)).map(|text| text != *shipped).unwrap_or(false)
+    fs::read_to_string(seats_dir.join(&file))
+        .map(|text| is_edited(&text, shipped, crate::conductor::guard_path_here().as_deref()))
+        .unwrap_or(false)
+}
+
+/// Whether the disk text differs from the shipped text once the guard path is substituted (S4).
+pub(crate) fn is_edited(on_disk: &str, shipped: &str, guard: Option<&str>) -> bool {
+    crate::conductor::seat_text_here(shipped, guard) != on_disk
 }
 
 /// Build the view from the seats directory.
@@ -583,7 +590,7 @@ pub fn seats_view(seats_dir: &Path) -> SeatsView {
         .iter()
         .map(|seat| SeatRow {
             name: seat.name.clone(),
-            command: crate::conductor::command_for(&seat.name).map(|command| format!("/{command}")),
+            command: crate::conductor::chat_command_for(&seat.name).map(|command| format!("/{command}")),
             pipeline: crate::conductor::PIPELINE_SEATS.contains(&seat.name.as_str()),
             // A user-edited seat keeps its old file and may carry neither key. Fall back to the
             // SHIPPED seat's value rather than render a blank row.
@@ -1071,6 +1078,21 @@ mod tests {
         assert!(architect.model.is_none() && pm.model.is_none());
     }
 
+    /// The release manager's word is shown in the view, but it is not a deployed command: not deployable, and it runs in no
+    /// agent. The pm keeps its deployed word and stays deployable.
+    #[test]
+    fn the_view_shows_the_chat_only_word_of_the_release_manager_and_it_is_not_deployed() {
+        let dir = seeded("view-chat-only");
+        let view = seats_view(&dir);
+        let release = view.seats.iter().find(|s| s.name == "release-manager").unwrap();
+        assert_eq!(release.command.as_deref(), Some("/release"));
+        assert!(!release.deployable, "the release word is not deployed into an agent's folder");
+        assert!(!release.runs_in_agent);
+        let pm = view.seats.iter().find(|s| s.name == "pm").unwrap();
+        assert_eq!(pm.command.as_deref(), Some("/pm"));
+        assert!(pm.deployable);
+    }
+
     #[test]
     fn a_change_shows_in_the_view_and_a_reset_takes_it_back() {
         let dir = seeded("view-change");
@@ -1263,5 +1285,21 @@ mod tests {
         let view = seats_view(&dir);
         assert!(view.seats.iter().find(|s| s.name == "architect").unwrap().deployable);
         assert!(!view.seats.iter().find(|s| s.name == "spec-auditor").unwrap().deployable);
+    }
+}
+
+#[cfg(test)]
+mod edited_tests {
+    use super::*;
+
+    const GUARD: &str = "/home/x/.claude/jawata-studio/jawata-hook-guard";
+
+    #[test]
+    fn is_edited_is_false_for_an_unedited_substituted_copy_and_true_after_one_character() {
+        let shipped = format!("guard: {}\nline\n", crate::conductor::GUARD_TOKEN);
+        let on_disk = format!("guard: {GUARD}\nline\n");
+        assert!(!is_edited(&on_disk, &shipped, Some(GUARD)), "an unedited copy is not edited");
+        let edited = on_disk.replacen("line", "lines", 1);
+        assert!(is_edited(&edited, &shipped, Some(GUARD)), "one character of the person's edit is an edit");
     }
 }

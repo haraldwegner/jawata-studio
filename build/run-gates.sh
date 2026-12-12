@@ -175,6 +175,17 @@ if [ "$PINSELF" -ne 0 ]; then
 fi
 
 echo
+echo "=== gate: the release-gate wrapper passes its exit code ==="
+# 28i R1.1 S1: build/release-gate.sh is the release gate the engine's publish tool starts, and its exit code is the verdict.
+# This proves the wrapper passes the local release check's exit code through unchanged, both ways.
+"$ROOT/build/release-gate-selftest.sh"
+RGSELF=$?
+if [ "$RGSELF" -ne 0 ]; then
+    echo "FAILED: the release-gate self-test (exit $RGSELF). build/release-gate.sh does not pass the local release check's exit code through."
+    exit "$RGSELF"
+fi
+
+echo
 echo "=== gate: the commit-msg hook refuses every agent the pre-commit hook names ==="
 # 28h Stage 27 (the C27 audit, finding 2): the two hooks and the engine's GitTool keep separate lists of agent names; this
 # proves the commit-msg hook can fail and that every name in the pre-commit hook's own list is refused here too.

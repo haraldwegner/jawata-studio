@@ -84,6 +84,17 @@ pub const PIPELINE_SEATS: [&str; 2] = ["spec-editor", "spec-auditor"];
 /// has a recorded line budget, and a row each would have taken it over.
 pub const HIRED_SEATS: [&str; 5] = ["pm", "chief-engineer", "observer", "test-manager", "consultant"];
 
+/// Seats whose command is typed in the jawata CHAT only (the engine lists it from the seat file's `command:` key).
+/// These are NOT rows of [`COMMAND_MAP`], so the deploy writes no skill or command file for them into any agent's folder.
+pub const CHAT_ONLY_COMMANDS: [(&str, &str); 1] = [("release-manager", "release")];
+
+/// The word a person types for a seat in the chat: the deployed [`COMMAND_MAP`] word, or else the chat-only word.
+pub fn chat_command_for(seat_name: &str) -> Option<&'static str> {
+    command_for(seat_name).or_else(|| {
+        CHAT_ONLY_COMMANDS.iter().find(|(seat, _)| *seat == seat_name).map(|(_, command)| *command)
+    })
+}
+
 pub fn command_for(seat_name: &str) -> Option<&'static str> {
     COMMAND_MAP
         .iter()
@@ -164,6 +175,28 @@ pub(crate) fn back_up(seats_dir: &Path, file: &str, content: &str) -> Result<(),
     fs::write(&target, content).map_err(|e| format!("cannot write {}: {e}", target.display()))
 }
 
+/// The placeholder a shipped seat text carries where the guard program's absolute path goes (S4).
+pub const GUARD_TOKEN: &str = "{{jawata-hook-guard}}";
+
+/// The shipped text with every guard token replaced by the guard path, or unchanged when no path is known (S4).
+pub fn seat_text_here(shipped: &str, guard: Option<&str>) -> String {
+    match guard {
+        Some(path) => shipped.replace(GUARD_TOKEN, path),
+        None => shipped.to_string(),
+    }
+}
+
+/// The guard program's absolute path under a home folder: `<home>/.claude/jawata-studio/jawata-hook-guard`, `.exe` on Windows (S4).
+pub fn guard_path_under(home: &Path, windows: bool) -> String {
+    let binary = if windows { "jawata-hook-guard.exe" } else { "jawata-hook-guard" };
+    home.join(".claude").join("jawata-studio").join(binary).display().to_string()
+}
+
+/// The guard program's absolute path on this machine, or None when there is no home folder (S4).
+pub fn guard_path_here() -> Option<String> {
+    dirs::home_dir().map(|home| guard_path_under(&home, cfg!(windows)))
+}
+
 /// Materialize the embedded seats into `seats_dir`: every role's release text, ALWAYS (28h-bugfixes D1).
 ///
 /// The history this ends: the contract was materialize-if-absent ("config wins"), and every install's
@@ -179,6 +212,15 @@ pub(crate) fn back_up(seats_dir: &Path, file: &str, content: &str) -> Result<(),
 /// - a copy that differs from this build is replaced, and no copy of it is kept (28h-bugfixes 1a.4);
 /// - the person's own text of a role lives in [`OWN_FOLDER`], which this pass never touches and the engine reads first.
 pub fn materialize_seats(seats_dir: &Path) -> Result<SeatMaterialization, String> {
+    materialize_seats_from(seats_dir, &EMBEDDED_SEATS, guard_path_here().as_deref())
+}
+
+/// [`materialize_seats`] over any list of (file, shipped text) pairs, with the guard path the texts carry (S4).
+pub fn materialize_seats_from(
+    seats_dir: &Path,
+    seats: &[(&str, &str)],
+    guard: Option<&str>,
+) -> Result<SeatMaterialization, String> {
     fs::create_dir_all(seats_dir)
         .map_err(|e| format!("cannot create seats dir {}: {e}", seats_dir.display()))?;
     let manifest_path = seats_dir.join(SEED_MANIFEST);
@@ -193,24 +235,25 @@ pub fn materialize_seats(seats_dir: &Path) -> Result<SeatMaterialization, String
     let mut settings_moved = false;
 
     let mut report = SeatMaterialization::default();
-    for (file, shipped) in EMBEDDED_SEATS {
+    for &(file, shipped_text) in seats {
+        let shipped = seat_text_here(shipped_text, guard);
         let path = seats_dir.join(file);
         let name = file.trim_end_matches(".md");
         let text_key = format!("{file}.text");
         let Ok(existing) = fs::read_to_string(&path) else {
-            fs::write(&path, shipped).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-            manifest.insert(file.to_string(), content_hash(shipped));
+            fs::write(&path, &shipped).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            manifest.insert(file.to_string(), content_hash(&shipped));
             manifest.remove(&text_key);
             report.seeded.push(file.to_string());
             continue;
         };
-        settings_moved |= settings.adopt_lines_of(name, &existing, shipped);
-        if existing != *shipped {
+        settings_moved |= settings.adopt_lines_of(name, &existing, &shipped);
+        if existing != shipped {
             // 28h-bugfixes 1a.4: the release's text replaces the copy; no copy of the old text is kept.
             report.refreshed.push(file.to_string());
-            fs::write(&path, shipped).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            fs::write(&path, &shipped).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         }
-        manifest.insert(file.to_string(), content_hash(shipped));
+        manifest.insert(file.to_string(), content_hash(&shipped));
         manifest.remove(&text_key);
     }
     if settings_moved {
@@ -1007,8 +1050,35 @@ mod tests {
         for (name, body) in EMBEDDED_SEATS {
             if let Some(command) = command_key(body) {
                 let seat = name.trim_end_matches(".md");
-                assert_eq!(command_for(seat), Some(command.as_str()), "{name} names a command the table does not have");
+                assert_eq!(chat_command_for(seat), Some(command.as_str()), "{name} names a command the table does not have");
             }
+        }
+        for (seat, command) in CHAT_ONLY_COMMANDS {
+            let file = EMBEDDED_SEATS
+                .iter()
+                .find(|(name, _)| *name == format!("{seat}.md"))
+                .map(|(_, body)| *body)
+                .unwrap_or_else(|| panic!("no embedded seat file for {seat}"));
+            assert_eq!(command_key(file).as_deref(), Some(command), "{seat}.md does not carry `command: {command}`");
+        }
+    }
+
+    /// The chat word of a seat with no deployed command is the chat-only word; a seat with a deployed command keeps it.
+    #[test]
+    fn chat_command_for_answers_the_chat_only_word_and_the_deployed_word() {
+        assert_eq!(chat_command_for("release-manager"), Some("release"));
+        assert_eq!(command_for("release-manager"), None);
+        assert_eq!(chat_command_for("pm"), command_for("pm"));
+        assert_eq!(chat_command_for("pm"), Some("pm"));
+    }
+
+    /// The chat-only word is in no deployed row, so the deploy's loops over COMMAND_MAP never write or retire it.
+    #[test]
+    fn the_chat_only_word_is_in_no_deployed_row() {
+        assert!(CHAT_ONLY_COMMANDS.iter().any(|(seat, word)| *seat == "release-manager" && *word == "release"));
+        for (seat, word) in CHAT_ONLY_COMMANDS {
+            assert!(COMMAND_MAP.iter().all(|(_, command)| *command != word), "{word} is a deployed row");
+            assert!(COMMAND_MAP.iter().all(|(name, _)| *name != seat), "{seat} is a deployed seat");
         }
     }
 
@@ -2935,5 +3005,64 @@ mod tests {
         );
         assert_eq!(errors.len(), 1, "the broken file is a loud per-file error");
         assert!(errors[0].0.ends_with("broken.md"));
+    }
+}
+
+#[cfg(test)]
+mod guard_path_tests {
+    use super::*;
+    use crate::testdir::TestDir;
+
+    const GUARD: &str = "/home/x/.claude/jawata-studio/jawata-hook-guard";
+
+    #[test]
+    fn seat_text_here_replaces_every_occurrence_of_the_token() {
+        let text = format!("first {GUARD_TOKEN} and again {GUARD_TOKEN}.");
+        assert_eq!(seat_text_here(&text, Some(GUARD)), format!("first {GUARD} and again {GUARD}."));
+    }
+
+    #[test]
+    fn seat_text_here_leaves_a_text_without_the_token_unchanged() {
+        let text = "no token in this text\n";
+        assert_eq!(seat_text_here(text, Some(GUARD)), text);
+    }
+
+    #[test]
+    fn seat_text_here_leaves_the_token_in_place_when_no_guard_is_given() {
+        let text = format!("run {GUARD_TOKEN} now");
+        assert_eq!(seat_text_here(&text, None), text);
+    }
+
+    #[test]
+    fn guard_path_under_names_the_deployed_binary_with_and_without_exe() {
+        let home = Path::new("/home/x");
+        let unix = Path::new("/home/x").join(".claude").join("jawata-studio").join("jawata-hook-guard");
+        let windows = Path::new("/home/x").join(".claude").join("jawata-studio").join("jawata-hook-guard.exe");
+        assert_eq!(guard_path_under(home, false), unix.display().to_string());
+        assert_eq!(guard_path_under(home, true), windows.display().to_string());
+    }
+
+    #[test]
+    fn materialize_seats_from_writes_the_guard_path_and_a_second_pass_reports_nothing() {
+        let dir = TestDir::new("jawata-conductor-test-s4-guard");
+        let seats_dir = dir.child("seats");
+        let text = format!("run {GUARD_TOKEN} now\n");
+        let seats = [("guarded.md", text.as_str())];
+        let first = materialize_seats_from(&seats_dir, &seats, Some(GUARD)).unwrap();
+        assert!(first.seeded.contains(&"guarded.md".to_string()), "the seat is seeded: {first:?}");
+        let written = fs::read_to_string(seats_dir.join("guarded.md")).unwrap();
+        assert_eq!(written, format!("run {GUARD} now\n"), "the guard path is written");
+        assert!(!written.contains(GUARD_TOKEN), "the token is not written");
+        let second = materialize_seats_from(&seats_dir, &seats, Some(GUARD)).unwrap();
+        assert!(second.seeded.is_empty() && second.refreshed.is_empty(),
+            "nothing seeded or refreshed on a second pass: {second:?}");
+    }
+
+    #[test]
+    fn the_guard_folder_in_manager_service_is_the_one_this_module_names() {
+        let manager = include_str!("manager_service.rs");
+        assert!(manager.contains("home.join(\".claude\").join(\"jawata-studio\")"),
+            "manager_service.rs still derives the guard folder this way");
+        assert!(manager.contains("jawata-hook-guard"), "manager_service.rs still names the guard binary");
     }
 }

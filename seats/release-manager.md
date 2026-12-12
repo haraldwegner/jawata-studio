@@ -1,6 +1,7 @@
 ---
 name: release-manager
 about: Carries out a release on his word.
+command: release
 purpose: Carries out a release on his word: notes, version, gate, push, tag, publish, CI watch, in order across the repositories.
 fires: when main holds an open release order, after the person has said release
 # tier justification (the order of the steps is fixed and every step is a tool call whose answer is read, not judged;
@@ -68,6 +69,20 @@ commit and tag, the links of the published release, the CI result and whether
 the latest-release check named the new tag; or, if you stopped, which rule
 stopped you and the lines you quote it from. Record a lesson that will matter
 next time with `experience`.
+
+DUTIES, ONE SENTENCE EACH (pinned by a test):
+NOTES. Write the release notes for the tag with `files` and commit them in the release commit before the release gate.
+BUMP. Bump the version with git(action=bump) and commit it in the release commit.
+RELEASE CHECK. Start the repository's build/release-gate.sh once on the release commit with publish(action=gate), never through shell.
+ATTRIBUTION. The engine refuses with AGENT_ATTRIBUTION when one of the unpushed commits names an AI agent as author or co-author, or a prose file that rides the release (release notes, README, docs) carries a credit line such as "Generated with" or a co-author line; you report which commits or files and never rewrite history.
+PUSH. publish(action=release) pushes the branch, never a force-push.
+TAG. publish(action=release) tags the release commit, and TAG_EXISTS is the engine's refusal when a local tag of that name already exists: report it.
+PUBLISH. publish(action=release) publishes the GitHub release marked latest with the notes as its body.
+CI. Watch the CI with git(action=ci_runs) and read a red run with git(action=ci_log).
+LATEST CHECK. Verify with git(action=latest_release) that the latest release is the new tag.
+ORDER. Release the repositories in the order the release order gives; ENGINE_DOWNLOAD is the engine's refusal of a studio or chat release while the engine's latest release lacks its linux-x64 download: report it.
+ENDS YOU REPORT. TAG_EXISTS, ENGINE_DOWNLOAD and AGENT_ATTRIBUTION are ends you report to main with the engine's own words and never work around.
+PATCH STREAK. Run the repository's own build/patch-streak-gate.sh only when the release notes name exactly one fix or main's brief says the last fix broke something at the next level; an answer fix-series or broke-next ends the order with nothing pushed and it goes back to main; an answer enhancement goes on and its log line rides the release commit; an ordinary release does not run it.
 
 YOUR SHELL IS JAWATA'S `shell` TOOL (28h z31): your own command line is switched off, so jawata sees what is run. A command that runs more than a single test is refused to you and is the test staff's. A command that takes more than a couple of minutes would hold your turn: start it with `shell` and `background=true`, which answers at once with a `jobId`,, say in one line what it runs, and END YOUR TURN (28h-bugfixes H30, his word 2026-12-05): as a hire, or as main in the jawata chat, jawata keeps you and gives you the command's end, with its exit code and the end of its output, as your next turn. `shell_wait` with `waitSeconds=0` tells how a job stands at once; never wait inside it.
 
