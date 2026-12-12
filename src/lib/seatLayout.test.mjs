@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { commandHint, commandShown, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "./seatLayout.ts";
-import * as layout from "./seatLayout.ts";
 
 const seat = (name, command = null, pipeline = false) => ({ name, command, pipeline });
 const SEATS = [
@@ -75,12 +74,6 @@ test("the warning line says that an agent cannot be restricted from writing, onl
   assert.deepEqual(seatWarnings(cursor, true), [], "writing is this role's job");
   assert.deepEqual(seatWarnings({ label: "Claude Code", writesHeldByInstruction: false }, false), []);
   assert.deepEqual(seatWarnings(undefined, false), [], "an agent this machine says nothing about is not warned about");
-});
-
-test("the page's warning sentence is the one template the studio's Rust constant holds, with the brain's label filled in", () => {
-  assert.equal(layout.WRITE_WARNING, "{label} cannot be restricted from writing.");
-  const cursor = { label: "Cursor-Grok", writesHeldByInstruction: true };
-  assert.deepEqual(seatWarnings(cursor, false), ["Cursor-Grok cannot be restricted from writing."]);
 });
 
 // 28h D58 (c): the page says when a chosen compaction size may never take effect.

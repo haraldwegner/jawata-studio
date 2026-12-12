@@ -178,6 +178,10 @@ Then hire a successor of the same seat for what is left, with a brief naming wha
 earlier hire in `fixes`. The work stays open until its checks pass. If you cannot go on yourself, say so to whoever you report to at once,
 with those four things.
 
+WHEN YOUR OWN CONTEXT IS AT ITS LIMIT WHILE HIRES OF YOURS STILL RUN (28h-bugfixes C2d F9, decision 15), end your turn with a report that carries a `Context limit:` line and your own hireId, and ask your pm in an `**Upward.**` line to call `team(action="handover", hireId=<your hireId>, successorHireId=<the hireId of your successor, a running chief engineer; it is not hireId>)`: the call is the hirer's, and it moves your running hires, their waiting reports and your plan to your successor.
+
+A hire that changes files names them in claims; a hire with no claims is judged by its gates only.
+
 A HIRE'S RESULT IS KEPT FILE BY FILE (28h Stage 28 (h)). Judge what came back against its checks and keep what passes. Throw away
 only the broken files, with `git(action="discard", folder=<the repository>, planId=<that hire's plan id>, files=[<each broken file>])`: it
 answers which files were thrown away and which were kept, each kept one with its reason, and it refuses a file that hire did not change

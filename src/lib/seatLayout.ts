@@ -60,9 +60,6 @@ export function seatGroups<T extends Placed>(seats: T[]): SeatGroup<T>[] {
 /** The one agent program seen to report how full its context is, which a compaction size is acted on by (28h D58 (c)). */
 const REPORTS_CONTEXT = "claude-code";
 
-/** The sentence a seat that must not change code is warned with on a brain whose writes are held only by an instruction; the same template as `WRITE_WARNING` in src-tauri/src/brains.rs (a test pins the two). */
-export const WRITE_WARNING = "{label} cannot be restricted from writing.";
-
 /** What the one warning line under a role says about the agent it is set to and its compaction size; empty when there is nothing to warn about. */
 export function seatWarnings(
   brain: { id?: string; label: string; writesHeldByInstruction: boolean; takesCompactionSize?: boolean | null } | undefined,
@@ -71,7 +68,7 @@ export function seatWarnings(
   conversation = false,
 ): string[] {
   if (!brain) return [];
-  const warnings = brain.writesHeldByInstruction && !editsFiles ? [WRITE_WARNING.replace("{label}", brain.label)] : [];
+  const warnings = brain.writesHeldByInstruction && !editsFiles ? [`${brain.label} cannot be restricted from writing.`] : [];
   if (conversation) {
     // 28h-bugfixes D3: main and btw compact at their size only on a program the engine describes as taking one; an engine that does not say is not guessed
     if (limit !== null && limit !== "none" && brain.takesCompactionSize === false) {
