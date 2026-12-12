@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "./seatLayout.ts";
+import { commandHint, commandShown, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "./seatLayout.ts";
 import * as layout from "./seatLayout.ts";
 
 const seat = (name, command = null, pipeline = false) => ({ name, command, pipeline });
@@ -21,6 +21,21 @@ test("toolEntries marks a category entry, leaves a plain entry plain, keeps the 
     { name: "rename_symbol", category: false },
   ]);
   assert.deepEqual(toolEntries([]), []);
+});
+
+test("the release manager's command shows as plain text, not as a switch, because it is not deployable", () => {
+  assert.deepEqual(commandShown({ command: "/release", deployable: false }), { text: "/release", isSwitch: false });
+});
+
+test("a deployable seat's command is a switch with its own text", () => {
+  assert.deepEqual(commandShown({ command: "/pm", deployable: true }), { text: "/pm", isSwitch: true });
+});
+
+test("a seat with no command, or an empty one, shows nothing, deployable or not", () => {
+  assert.equal(commandShown({ command: null, deployable: true }), null);
+  assert.equal(commandShown({ command: null, deployable: false }), null);
+  assert.equal(commandShown({ command: "", deployable: true }), null);
+  assert.equal(commandShown({ command: "", deployable: false }), null);
 });
 
 test("the groups come in the decided order, specialists before workers, each with its roles in order", () => {

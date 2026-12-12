@@ -84,7 +84,6 @@ fn main_pm_and_release_manager_name_no_agent_folder_and_no_home_path() {
 }
 
 #[test]
-#[ignore = "red until the four guard sentences carry {{jawata-hook-guard}}: needs manager_service.rs lines 20289 and 20318 (S4 open)"]
 fn the_four_seats_that_carried_the_guard_path_name_no_agent_folder() {
     assert_clean(&GUARD_PATH_SEATS);
 }

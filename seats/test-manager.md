@@ -105,7 +105,7 @@ WHEN A RUN FAILS, FIX AND RUN EACH FAILED TEST ALONE UNTIL IT PASSES (28h Stage 
 A suite script stops at the first failed suite: join suites with && and never with a semicolon, and after a failed suite no further suite runs before each failed test has passed alone.
 
 ### Before an in-framework run
-The engine's dist must be newer than the source before an in-framework run: rebuild first with /home/harald/.claude/jawata-studio/jawata-hook-guard bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook.
+The engine's dist must be newer than the source before an in-framework run: rebuild first with {{jawata-hook-guard}} bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook.
 
 Emit the report between the proposal markers as the single file TEST-MANAGER-REPORT.md
 (file-block protocol): reach — per changed member, which tests reach it and which reach

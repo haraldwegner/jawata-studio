@@ -14112,6 +14112,24 @@ mod tests {
         );
     }
 
+    /// D2 of the sprint spec: the release manager's `release` command is chat-only, so the
+    /// Claude deploy writes no file for it into the agent's folder.
+    #[test]
+    fn the_release_manager_writes_no_command_file_into_the_claude_deploy() {
+        let (_seats_dir, seats) = loaded_seats("release-no-file");
+        let dir = unique_tempdir("release-no-file-cmds");
+        let settings = crate::seat_settings::SeatSettings::default();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
+
+        assert!(
+            seats.iter().any(|s| s.name == "release-manager"),
+            "control: release-manager is among the loaded seats"
+        );
+        assert!(claude_seat_file(&dir, "pm").exists(), "control: the deploy wrote a seat file");
+        assert!(!dir.join("release").join("SKILL.md").exists(), "no release/SKILL.md is written");
+        assert!(!dir.join("release.md").exists(), "no release.md is written");
+    }
+
     /// C11-10, the undeploy half: removing the seat and utility commands leaves a user's own
     /// file of the same name where it was.
     #[test]
@@ -20286,7 +20304,7 @@ mod tests {
     #[test]
     fn the_developer_and_senior_developer_name_the_dist_rebuild_before_an_in_framework_run() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let sentence = r#"The engine's dist must be newer than the source before an in-framework run: rebuild first with /home/harald/.claude/jawata-studio/jawata-hook-guard bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook."#;
+        let sentence = r#"The engine's dist must be newer than the source before an in-framework run: rebuild first with {{jawata-hook-guard}} bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook."#;
         for file in ["seats/developer.md", "seats/senior-developer.md"] {
             let body = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             for needed in ["### Before an in-framework run", sentence] {
@@ -20315,7 +20333,7 @@ mod tests {
     #[test]
     fn the_test_staff_seats_name_the_dist_rebuild_before_an_in_framework_run() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let sentence = r#"The engine's dist must be newer than the source before an in-framework run: rebuild first with /home/harald/.claude/jawata-studio/jawata-hook-guard bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook."#;
+        let sentence = r#"The engine's dist must be newer than the source before an in-framework run: rebuild first with {{jawata-hook-guard}} bracket --cd <repository> --out <log file> -- mvn -f build/pom.xml clean package -DskipTests (about 20 seconds); a bare mvn call is refused by the shell hook."#;
         for seat in ["test-manager", "tester"] {
             let file = format!("seats/{seat}.md");
             let body = std::fs::read_to_string(root.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}"));

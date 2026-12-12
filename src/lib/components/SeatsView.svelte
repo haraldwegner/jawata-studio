@@ -20,7 +20,7 @@
   import { createEventDispatcher, onMount } from "svelte";
   import { adapterNotice } from "../adapterNotice";
   import { canConnect, selectedValue } from "../seatBrainChoice";
-  import { commandHint, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "../seatLayout";
+  import { commandHint, commandShown, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "../seatLayout";
   import { brainCheckError } from "../seatErrors";
   import { loginFailures, type LoginFailure } from "../loginFailures";
   import {
@@ -411,12 +411,13 @@
         <h3 title={group.hint}>{group.title}</h3>
         {#each group.seats as seat (seat.name)}
           {@const status = brains.find((b) => b.id === seat.brain)}
+          {@const shown = commandShown(seat)}
           {@const warnings = seatWarnings(status, seat.editsFiles, seat.limit, isConversation(seat))}
           <details class="fold seat-row" class:seat-off={!seat.enabled}>
             <summary>
               <span class="seat-head">
                 <span class="seat-name" title={nameHint(seat)}>{seat.name}</span>
-                {#if seat.deployable}
+                {#if shown && shown.isSwitch}
                   <!-- The command is its own switch (28h D58 (g)): the click changes it and does not open the row. -->
                   <button
                     type="button"
@@ -426,7 +427,10 @@
                     disabled={disabled || busy}
                     title={commandHint(seat)}
                     on:click|preventDefault|stopPropagation={() => apply(seat, { setting: "enabled", value: !seat.enabled })}
-                  >{seat.command}</button>
+                  >{shown.text}</button>
+                {:else if shown}
+                  <!-- A command the seat cannot be switched by (not deployable) is shown as plain text: no button, no click. -->
+                  <span class="seat-command-text">{shown.text}</span>
                 {/if}
                 {#if status && status.installed && status.login === "notLoggedIn"}
                   <span class="project-error" title="This seat's brain is not connected, so a hire or a chat on it will not start. Open the seat and press Connect.">not connected</span>
@@ -602,6 +606,11 @@
     border-color: var(--line);
     color: var(--muted);
     text-decoration: line-through;
+  }
+  .seat-command-text {
+    color: var(--muted);
+    cursor: default;
+    padding: 0 0.6rem;
   }
   .seat-text {
     flex: 1 1 22rem;

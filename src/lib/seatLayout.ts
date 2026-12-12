@@ -107,6 +107,12 @@ export function commandHint(seat: { name: string; command: string | null; enable
   return `On: you can type ${seat.command} in your agents. Click to remove it from them, at once.${hired}`;
 }
 
+/** What the Seats row shows of a seat's command: nothing, or the text and whether it is an on/off switch (a deployable seat's). */
+export function commandShown(seat: { command: string | null; deployable: boolean }): { text: string; isSwitch: boolean } | null {
+  if (!seat.command) return null;
+  return { text: seat.command, isSwitch: seat.deployable };
+}
+
 /** Whether a failed test is answered with how to log in: only when the program does not say it is logged in. */
 export function needsLogin(status: { login: string } | undefined): boolean {
   return !!status && status.login !== "loggedIn";
