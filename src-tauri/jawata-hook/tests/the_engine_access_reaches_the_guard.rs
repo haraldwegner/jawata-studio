@@ -18,6 +18,10 @@ use std::process::{Command, Stdio};
 
 const HOOK: &str = env!("CARGO_BIN_EXE_jawata-hook");
 
+#[path = "support/scratch_root.rs"]
+mod scratch_root;
+use scratch_root::scratch_root;
+
 fn guard_says(payload: &str, home: &Path, access: Option<&str>) -> String {
     guard_with(payload, home, access, None)
 }
@@ -74,8 +78,9 @@ fn guard_env(payload: &str, home: &Path, env: &[(&str, String)]) -> String {
 }
 
 fn scratch_home(name: &str) -> PathBuf {
-    // NOT under the platform temp folder: the guard allows that as scratch, which would let every case through
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("jawata-engine-access-{}-{name}", std::process::id()));
+    // NOT under the platform temp folder nor /tmp: the guard allows those as scratch, which would let every case through
+    // (`scratch_root()` is outside both: see tests/support/scratch_root.rs)
+    let d = scratch_root().join(format!("jawata-engine-access-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join("Projects").join("jats2")).expect("scratch home");
     std::fs::create_dir_all(d.join("private")).expect("scratch home");

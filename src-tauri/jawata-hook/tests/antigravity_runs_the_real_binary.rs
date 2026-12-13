@@ -18,6 +18,10 @@ use serde_json::{json, Value};
 
 const HOOK: &str = env!("CARGO_BIN_EXE_jawata-hook");
 
+#[path = "support/scratch_root.rs"]
+mod scratch_root;
+use scratch_root::scratch_root;
+
 /// A home of the person's, NOT under the platform temp folder (which the containment rule allows as scratch).
 struct Machine {
     home: PathBuf,
@@ -33,7 +37,8 @@ impl Drop for Machine {
 
 impl Machine {
     fn new(name: &str) -> Self {
-        let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("jawata-agy-{}-{name}", std::process::id()));
+        // NOT under the platform temp folder nor /tmp (the containment rule allows both as scratch): `scratch_root()` is outside both
+        let home = scratch_root().join(format!("jawata-agy-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         for dir in ["project", "private", "bin", ".gemini/config/skills/refactor"] {
             std::fs::create_dir_all(home.join(dir)).expect("scratch home");
