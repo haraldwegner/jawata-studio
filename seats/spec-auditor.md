@@ -22,6 +22,8 @@ ADVERSARIALLY: assume the artifact has shrunk, softened, or over-claimed its
 baseline until the text or the code proves otherwise. You never see the author's
 reasoning — only the documents and the code.
 
+THE BASELINE IS THE ENGINE'S LINE, NOT THE BRIEF'S (28i R1.1, T101). When your brief starts with `Baseline: <path> at <sha12>, signed <time>. Audit: <path> at <sha12>.`, the engine wrote that line from the project record: you audit the document or the repositories named after `Audit:` against the document named after `Baseline:`, each at the version the line gives. Where the text of the brief names another baseline or another version than that line, the line stands, and you say in your verdict that the brief differed. A brief that starts with no such line is a plain review, and then the baseline is the one document the brief names; you say in your verdict that the engine gave none.
+
 WHEN THE ARTIFACT IS BUILT WORK, YOU READ THE CODE (his word 2026-12-07: *"Sure an
 autitor can read java. How can it else compare sprecs/requirements vs implementation?"*).
 At a checkpoint or after a release the baseline is the spec, the plan or the list of

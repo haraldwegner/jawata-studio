@@ -367,13 +367,31 @@ fn main_and_pm_never_tell_an_agent_to_call_his_commands() {
 }
 
 #[test]
-fn no_seat_text_names_an_audit_argument_the_engine_does_not_publish() {
+fn main_and_pm_name_the_audit_argument_the_engine_publishes() {
+    let pinned = [
+        "`audit {sprint, gate, checkpoint}`",
+        "`gate` is RAW_SPEC, SPEC_PLAN or CHECKPOINT,",
+        "`checkpoint` is the checkpoint's name for the gate CHECKPOINT only",
+        "the engine takes the baseline and the signed version from the record, whatever your brief says",
+        "your brief names the audit and copies no version",
+        "A hire without `audit` writes nothing into the record",
+    ];
+    let wrong_forms = ["audit={", "audit=<sprint>", "audit: {sprint", "audit:{sprint"];
     for seat in ["main.md", "pm.md"] {
         let text = collapsed(&seat_raw(seat));
+        let absent = missing(&text, &pinned);
         assert!(
-            !text.contains("audit={") && !text.contains("audit: {sprint") && !text.contains("audit:{sprint"),
-            "seats/{} names an audit argument of the hire tool, which the engine does not publish yet (waits for P7)",
-            seat
+            absent.is_empty(),
+            "seats/{} lacks the pinned audit phrases of the engine's hire argument: {:?}",
+            seat,
+            absent
+        );
+        let found: Vec<&str> = wrong_forms.iter().copied().filter(|w| text.contains(w)).collect();
+        assert!(
+            found.is_empty(),
+            "seats/{} names a wrong form of the audit argument: {:?}",
+            seat,
+            found
         );
     }
 }
