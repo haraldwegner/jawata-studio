@@ -377,3 +377,24 @@ fn no_seat_text_names_an_audit_argument_the_engine_does_not_publish() {
         );
     }
 }
+
+#[test]
+fn main_release_brief_says_when_the_last_fix_broke_something_at_the_next_level() {
+    let raw = main_seat_raw();
+    let text = collapsed(&raw);
+
+    let absent = missing(
+        &text,
+        &[
+            "WHEN THE LAST RELEASE'S FIX BROKE SOMETHING AT THE NEXT LEVEL",
+            "your brief to the release manager says so in the words `the last fix broke something at the next level`",
+            "the release manager then runs the patch-streak gate",
+            "for an ordinary release your brief says nothing of it",
+        ],
+    );
+    assert!(
+        absent.is_empty(),
+        "seats/main.md lacks main's streak sentence; absent: {:?}",
+        absent
+    );
+}
