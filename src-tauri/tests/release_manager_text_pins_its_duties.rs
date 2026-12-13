@@ -96,7 +96,33 @@ fn the_latest_check_duty_is_pinned() {
 
 #[test]
 fn the_order_duty_is_pinned() {
-    duty("ORDER.", &["ENGINE_DOWNLOAD", "linux-x64", "order the release order gives"]);
+    duty(
+        "ORDER.",
+        &[
+            "ENGINE_DOWNLOAD",
+            "linux-x64",
+            "order the release order gives",
+            "the engine release that build/engine.pin names",
+        ],
+    );
+}
+
+#[test]
+fn the_order_duty_does_not_name_the_engines_latest_release() {
+    let raw = seat_raw();
+    let lines: Vec<&str> = raw.lines().filter(|l| l.starts_with("ORDER.")).collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "the release-manager text must hold exactly one line starting with `ORDER.`, found {}",
+        lines.len()
+    );
+    let line = collapsed(lines[0]);
+    assert!(
+        !line.contains("the engine's latest release"),
+        "the `ORDER.` line names the engine's latest release, which is not the pinned engine: {}",
+        line
+    );
 }
 
 #[test]

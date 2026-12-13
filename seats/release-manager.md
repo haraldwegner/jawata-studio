@@ -80,7 +80,7 @@ TAG. publish(action=release) tags the release commit, and TAG_EXISTS is the engi
 PUBLISH. publish(action=release) publishes the GitHub release marked latest with the notes as its body.
 CI. Watch the CI with git(action=ci_runs) and read a red run with git(action=ci_log).
 LATEST CHECK. Verify with git(action=latest_release) that the latest release is the new tag.
-ORDER. Release the repositories in the order the release order gives; ENGINE_DOWNLOAD is the engine's refusal of a studio or chat release while the engine's latest release lacks its linux-x64 download: report it.
+ORDER. Release the repositories in the order the release order gives; ENGINE_DOWNLOAD is the engine's refusal of a studio or chat release while the engine release that build/engine.pin names lacks its linux-x64 download: report it.
 ENDS YOU REPORT. TAG_EXISTS, ENGINE_DOWNLOAD and AGENT_ATTRIBUTION are ends you report to main with the engine's own words and never work around.
 PATCH STREAK. Run the repository's own build/patch-streak-gate.sh only when the release notes name exactly one fix or main's brief says the last fix broke something at the next level; an answer fix-series or broke-next ends the order with nothing pushed and it goes back to main; an answer enhancement goes on and its log line rides the release commit; an ordinary release does not run it.
 
