@@ -697,7 +697,9 @@ pub fn run_editor_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &Prompt
     run_numbered_launch(host, ui, book, window, launch, folders, pacing);
 }
 
-/// [`run_editor_launch`] for a launch whose number was taken where it was received, with no plans folder.
+/// [`run_editor_launch`] for a launch whose number was taken where it was received, with no plans folder. The tests' short form: since
+/// the launch carries its plans folder (R1.1 stage 2), production calls [`run_numbered_launch_for`].
+#[cfg(test)]
 pub fn run_numbered_launch(host: &dyn EditorHost, ui: &dyn EditorUi, book: &PromptBook, window: &str, launch: u64, folders: &[String], pacing: Pacing) {
     run_numbered_launch_for(host, ui, book, window, launch, folders, None, pacing);
 }
