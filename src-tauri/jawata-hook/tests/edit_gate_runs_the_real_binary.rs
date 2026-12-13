@@ -54,11 +54,16 @@ fn guard_says(payload: &str, home: &std::path::Path) -> String {
     // silent. The address below is deliberately dead — the guard is a LOCAL
     // decision and must answer with the resident unreachable, which is exactly
     // what this exercises.
-    std::fs::write(
-        dir.join("hook_config.json"),
-        r#"{"url":"http://127.0.0.1:1/mcp","token":"t","client":"cursor"}"#,
-    )
-    .expect("write the hook config");
+    // The state folder is the config's `state_dir`, inside the scratch home. A program whose config has no
+    // `state_dir` keeps no state at all, so the authoring window and the bounce counter live in this folder.
+    let state = home.join("state");
+    let config = serde_json::json!({
+        "url": "http://127.0.0.1:1/mcp",
+        "token": "t",
+        "client": "cursor",
+        "state_dir": state.display().to_string(),
+    });
+    std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
 
     // RETRY THE EXEC, not just the copy. Linux refuses to exec a binary that is
     // still open for writing (ETXTBSY, errno 26), and these tests run
@@ -95,6 +100,10 @@ fn guard_says(payload: &str, home: &std::path::Path) -> String {
         .write_all(payload.as_bytes())
         .expect("write the payload");
     let status = child.wait().expect("the guard must terminate");
+    assert!(
+        !home.join(".claude").exists(),
+        "the guard must keep its state in the config's state_dir, not under HOME/.claude"
+    );
     assert_eq!(
         Some(0),
         status.code(),

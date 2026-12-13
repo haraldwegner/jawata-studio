@@ -8,7 +8,7 @@ use crate::testdir::TestDir;
 
 use crate::seat_file::{parse_seat_definition, GateClass, SeatDefinition};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Every seat definition shipped in the binary — ONE row per `seats/*.md`,
 /// with no row left to a human to remember (`every_seat_file_is_embedded…`
@@ -186,15 +186,27 @@ pub fn seat_text_here(shipped: &str, guard: Option<&str>) -> String {
     }
 }
 
-/// The guard program's absolute path under a home folder: `<home>/.claude/jawata-studio/jawata-hook-guard`, `.exe` on Windows (S4).
-pub fn guard_path_under(home: &Path, windows: bool) -> String {
+/// The guard program's path as the seat text writes it: the program is deployed to the hooks home of
+/// [`crate::config::claude_hooks_home`] (`<state>/jawata-studio/hooks`; `os_base` None gives `<home>/.local/state/...`).
+/// When it lies under the home folder, the text is `$HOME/` and the rest with `/` separators, because the seat text must not
+/// carry the person's home folder. Otherwise (a state base outside the home, or Windows) it is the absolute path.
+/// Not covered: windows (`$HOME` is not a Windows spelling); a base whose folder name holds a space (not covered: macos, where
+/// the base is `~/Library/Application Support`, whose space an unquoted command line would split).
+pub fn guard_path_under(home: &Path, os_base: Option<PathBuf>, windows: bool) -> String {
     let binary = if windows { "jawata-hook-guard.exe" } else { "jawata-hook-guard" };
-    home.join(".claude").join("jawata-studio").join(binary).display().to_string()
+    let program = crate::config::claude_hooks_home(home, os_base).join(binary);
+    if !windows {
+        if let Ok(rest) = program.strip_prefix(home) {
+            let parts: Vec<String> = rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            return format!("$HOME/{}", parts.join("/"));
+        }
+    }
+    program.display().to_string()
 }
 
 /// The guard program's absolute path on this machine, or None when there is no home folder (S4).
 pub fn guard_path_here() -> Option<String> {
-    dirs::home_dir().map(|home| guard_path_under(&home, cfg!(windows)))
+    dirs::home_dir().map(|home| guard_path_under(&home, crate::config::os_state_base(), cfg!(windows)))
 }
 
 /// Materialize the embedded seats into `seats_dir`: every role's release text, ALWAYS (28h-bugfixes D1).
@@ -3013,7 +3025,7 @@ mod guard_path_tests {
     use super::*;
     use crate::testdir::TestDir;
 
-    const GUARD: &str = "/home/x/.claude/jawata-studio/jawata-hook-guard";
+    const GUARD: &str = "$HOME/.local/state/jawata-studio/hooks/jawata-hook-guard";
 
     #[test]
     fn seat_text_here_replaces_every_occurrence_of_the_token() {
@@ -3036,10 +3048,24 @@ mod guard_path_tests {
     #[test]
     fn guard_path_under_names_the_deployed_binary_with_and_without_exe() {
         let home = Path::new("/home/x");
-        let unix = Path::new("/home/x").join(".claude").join("jawata-studio").join("jawata-hook-guard");
-        let windows = Path::new("/home/x").join(".claude").join("jawata-studio").join("jawata-hook-guard.exe");
-        assert_eq!(guard_path_under(home, false), unix.display().to_string());
-        assert_eq!(guard_path_under(home, true), windows.display().to_string());
+        assert_eq!(guard_path_under(home, None, false), "$HOME/.local/state/jawata-studio/hooks/jawata-hook-guard");
+        assert_eq!(guard_path_under(home, None, true), "/home/x/.local/state/jawata-studio/hooks/jawata-hook-guard.exe");
+    }
+
+    #[test]
+    fn guard_path_under_keeps_an_absolute_path_when_the_state_folder_is_outside_the_home() {
+        let home = Path::new("/home/x");
+        assert_eq!(guard_path_under(home, Some(PathBuf::from("/var/xdg-state")), false),
+            "/var/xdg-state/jawata-studio/hooks/jawata-hook-guard");
+    }
+
+    #[test]
+    fn guard_path_under_follows_the_one_hooks_home_function() {
+        let home = Path::new("/home/x");
+        let hooks = crate::config::claude_hooks_home(home, Some(PathBuf::from("/home/x/state-elsewhere")));
+        let rest = hooks.strip_prefix("/home/x").unwrap().display().to_string().replace('\\', "/");
+        assert_eq!(guard_path_under(home, Some(PathBuf::from("/home/x/state-elsewhere")), false),
+            format!("$HOME/{}/jawata-hook-guard", rest.trim_start_matches('/')));
     }
 
     #[test]
@@ -3059,10 +3085,35 @@ mod guard_path_tests {
     }
 
     #[test]
+    fn a_materialized_release_flow_names_no_agent_folder_and_no_home_path() {
+        let dir = TestDir::new("jawata-conductor-test-g5-materialized");
+        let seats_dir = dir.child("seats");
+        let guard = guard_path_under(Path::new("/tmp/standin-home-g5"), None, false);
+        materialize_seats_from(&seats_dir, &EMBEDDED_SEATS, Some(&guard)).unwrap();
+        let forbidden = [".claude", "release.md", "/home/", "/Users/", "C:\\Users", "/tmp/standin-home-g5"];
+        let guarded = ["developer.md", "senior-developer.md", "tester.md", "test-manager.md"];
+        let plain = ["main.md", "pm.md", "release-manager.md"];
+        let guard_text = "$HOME/.local/state/jawata-studio/hooks/jawata-hook-guard";
+        for file in guarded.iter().chain(plain.iter()) {
+            let text = fs::read_to_string(seats_dir.join(file)).unwrap();
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for word in forbidden {
+                assert!(!collapsed.contains(word), "{file} names {word}");
+            }
+            assert!(!text.contains("{{jawata-hook-guard}}"), "{file} still carries the guard token");
+        }
+        for file in guarded {
+            let text = fs::read_to_string(seats_dir.join(file)).unwrap();
+            assert!(text.contains(guard_text), "{file} carries the guard path as $HOME");
+        }
+    }
+
+    #[test]
     fn the_guard_folder_in_manager_service_is_the_one_this_module_names() {
         let manager = include_str!("manager_service.rs");
-        assert!(manager.contains("home.join(\".claude\").join(\"jawata-studio\")"),
-            "manager_service.rs still derives the guard folder this way");
+        assert!(manager.contains("crate::config::claude_hooks_home("), "manager_service.rs names the one hooks home function");
         assert!(manager.contains("jawata-hook-guard"), "manager_service.rs still names the guard binary");
+        assert!(guard_path_under(Path::new("/home/x"), None, false).ends_with("/hooks/jawata-hook-guard"),
+            "the guard path ends in the hooks folder and the binary");
     }
 }

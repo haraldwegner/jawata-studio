@@ -16,11 +16,12 @@
 # deployed refuses nothing.
 #
 # Usage: guard-probe.sh [path-to-jawata-hook-guard]
-#        default: ~/.claude/jawata-studio/jawata-hook-guard
+#        default: ${XDG_STATE_HOME:-~/.local/state}/jawata-studio/hooks/jawata-hook-guard
+#        (the studio's hooks home on Linux; on macOS and Windows pass the path)
 # Exit 0 = every rule behaved as declared.
 set -uo pipefail
 
-GUARD="${1:-$HOME/.claude/jawata-studio/jawata-hook-guard}"
+GUARD="${1:-${XDG_STATE_HOME:-$HOME/.local/state}/jawata-studio/hooks/jawata-hook-guard}"
 [ -x "$GUARD" ] || { echo "no deployed guard at $GUARD"; exit 2; }
 
 pass=0

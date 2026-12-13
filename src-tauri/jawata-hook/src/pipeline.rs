@@ -209,8 +209,8 @@ pub(crate) fn run_for(client: Client, role: Role, config: &HookConfig, payload: 
         Role::Primer => {
             // 28h z170: after a compaction the context no longer holds what the recall showed, so it may be shown again.
             if payload_says_compact(payload) {
-                if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
-                    crate::shownmemo::forget(&home, &session);
+                if let (Some(state), Some(session)) = (crate::state::current(), session_id_in(payload)) {
+                    crate::shownmemo::forget(&state, &session);
                 }
             }
             let base = primer(client, config, store);
@@ -342,7 +342,7 @@ pub(crate) fn run_for(client: Client, role: Role, config: &HookConfig, payload: 
             // it up unseen.
             let can_inject = crate::roles::spec(Role::Observer, client).is_some_and(|s| s.can_inject);
             let reminder = if can_inject {
-                home_dir().zip(session_id_in(payload)).and_then(|(h, s)| crate::watch::take_reminder(&h, &s))
+                config.state_dir().zip(session_id_in(payload)).and_then(|(st, s)| crate::watch::take_reminder(&st, &s))
             } else {
                 None
             };
@@ -436,13 +436,18 @@ fn answering_then_working(payload: &str) -> Option<String> {
 /// model is hired for the person's own conversation (28h D57 (d)): watching hired workers is the
 /// engine's, against the instructions each was given.
 fn guard(client: Client, payload: &str) -> Outcome {
-    let watched = watch_begin(payload);
+    guard_in(crate::state::current(), client, payload)
+}
+
+/// The guard with the state folder named: production passes the process's, a test passes its own.
+fn guard_in(state: Option<crate::state::StateDir>, client: Client, payload: &str) -> Outcome {
+    let watched = watch_begin(state.as_ref(), payload);
     let outcome = match watched.as_ref().and_then(|w| w.halt.as_ref()) {
         Some(finding) => {
             emit_observer_signal("observer-halt", finding.class.name());
             emit_permission(client, false, finding.correction.clone())
         }
-        None => guard_rules(client, payload),
+        None => guard_rules_in(state, client, payload),
     };
     if let Some(w) = &watched {
         crate::watch::end(&w.ticket, is_denial(&outcome));
@@ -495,7 +500,8 @@ fn held_denial(tool: &str, payload: &str, listing: Option<&str>) -> Option<Strin
     Some(crate::held::refusal(&path, &holder))
 }
 
-fn guard_rules(client: Client, payload: &str) -> Outcome {
+/// The guard's own rules, with the state folder named: production passes the process's, a test passes its own.
+fn guard_rules_in(state: Option<crate::state::StateDir>, client: Client, payload: &str) -> Outcome {
     // THE EDIT HALF, FIRST. Sprint 28's binary read only a shell command and
     // never looked at which tool fired, so a front-door `Edit` of a `.java`
     // file went through unblocked — caught by the 3.7.3 dogfood, and the reason
@@ -533,7 +539,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
         // 28h-bugfixes H18: recorded BEFORE the author branch below, which returns: a command that
         // declared both had its duplicate answer dropped, and the held write stayed held.
         if is_shell_tool(&tool) {
-            note_duplicate_declaration(home_dir().as_deref(), payload);
+            note_duplicate_declaration(state.as_ref(), payload);
         }
         // A Bash command declaring `jawata-author:` OPENS the window rather
         // than being judged by it — authoring new code is not a refactor, and
@@ -557,10 +563,10 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                     )
                 }
                 crate::editgate::Declaration::Exception { tool, failure } => {
-                    if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
+                    if let (Some(home), Some(session)) = (state.clone(), session_id_in(payload)) {
                         crate::editgate::open_exception(&home, &session, tool, &failure);
                         // The ledger: the failure is on the record where the next session reads it.
-                        if let Some(dir) = studio_dir() {
+                        if let Some(dir) = state.as_ref().map(|s| s.path().to_path_buf()) {
                             crate::observer::emit_signal(&dir, "edit-exception-declared", &format!("{tool}: {failure}"));
                         }
                         // A reason of this shape is also authoring as far as every OTHER edit goes.
@@ -568,7 +574,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                     }
                 }
                 crate::editgate::Declaration::Authoring => {
-                    if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
+                    if let (Some(home), Some(session)) = (state.clone(), session_id_in(payload)) {
                         crate::editgate::open_window(&home, &session, &reason);
                     }
                 }
@@ -604,12 +610,12 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                     .filter_map(|(old, new)| crate::editshape::classify(&old, &new))
                     .chain(written);
                 for shape in shapes {
-                    let home = home_dir();
+                    let home = state.clone();
                     let session = session_id_in(payload);
                     if let crate::editgate::EditVerdict::Denied(reason) = crate::editgate::judge_shaped(
                         &shape,
                         &path,
-                        home.as_deref(),
+                        home.as_ref(),
                         session.as_deref(),
                         crate::editgate::shape_check_enabled(),
                     ) {
@@ -617,7 +623,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                     }
                 }
             }
-            let window_open = match (home_dir(), session_id_in(payload)) {
+            let window_open = match (state.clone(), session_id_in(payload)) {
                 (Some(home), Some(session)) => crate::editgate::window_is_open(&home, &session),
                 _ => false,
             };
@@ -670,8 +676,8 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
     // verdict because it is a fact about the command rather than about the
     // decision — and a denied command changes nothing, so a bound left behind
     // by one costs a scan that finds nothing.
-    if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
-        crate::javawatch::stamp_command_start(&home, &session);
+    if let (Some(state), Some(session)) = (state.as_ref(), session_id_in(payload)) {
+        crate::javawatch::stamp_command_start(state, &session);
     }
 
     let mut scan = command.clone();
@@ -693,7 +699,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
         if is_shell_tool(&tool) {
             if let Some(cmd) = command_in(payload) {
                 if cmd.contains(crate::guard::FALLBACK_DECLARATION) {
-                    if let (Some(home), Some(session)) = (home_dir(), session_id_in(payload)) {
+                    if let (Some(home), Some(session)) = (state.clone(), session_id_in(payload)) {
                         let reason = after_marker(&cmd, crate::guard::FALLBACK_DECLARATION);
                         crate::oneshot::open(&home, &session, "own-read", &[reason.as_str()]);
                     }
@@ -705,7 +711,7 @@ fn guard_rules(client: Client, payload: &str) -> Outcome {
                 .ok()
                 .and_then(|v| v.get("tool_input").cloned())
                 .unwrap_or(serde_json::Value::Null);
-            let home = home_dir();
+            let home = state.clone();
             let session = session_id_in(payload);
             let window = match (&home, &session) {
                 (Some(h), Some(s)) => crate::editgate::window_is_open(h, s),
@@ -795,7 +801,7 @@ struct Watched {
 ///
 /// A payload whose tool cannot be named is not watched: the guard that follows answers it, and
 /// an observer that halts on what it cannot read turns every odd payload into a refusal.
-fn watch_begin(payload: &str) -> Option<Watched> {
+fn watch_begin(state: Option<&crate::state::StateDir>, payload: &str) -> Option<Watched> {
     if !crate::watch::enabled() {
         return None;
     }
@@ -805,9 +811,9 @@ fn watch_begin(payload: &str) -> Option<Watched> {
         .ok()
         .and_then(|v| v.get("tool_input")?.get("run_in_background")?.as_bool())
         .unwrap_or(false);
-    let home = home_dir()?;
+    let state = state?;
     let session = session_id_in(payload).unwrap_or_default();
-    let (ticket, watched) = crate::watch::begin(&home, &session, crate::watch::CallView::new(&tool, &text, background));
+    let (ticket, watched) = crate::watch::begin(state, &session, crate::watch::CallView::new(&tool, &text, background));
     let halt = match watched {
         crate::watch::Watched::Halt(finding) => Some(finding),
         crate::watch::Watched::Pass => None,
@@ -925,22 +931,6 @@ pub(crate) fn session_id_in(payload: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// The user's home, for the authoring window's directory.
-///
-/// `USERPROFILE` is checked too: on Windows `HOME` is often unset, and this
-/// role now runs there natively rather than through a shell that would have
-/// supplied it.
-pub(crate) fn home_dir() -> Option<std::path::PathBuf> {
-    // ONE resolver. studio#38 fixed this question in `local`, and a C9 audit
-    // found the answer had been fixed in one copy only: this one still missed
-    // HOMEDRIVE+HOMEPATH, so on a domain-joined Windows machine that sets only
-    // those, `local` resolved and everything hanging off THIS — the studio
-    // directory, bounces, the observer log, the editgate window — went dark, on
-    // exactly the configuration #38 was filed to fix. Two copies of one rule,
-    // inside the commit that closed the portability issue.
-    crate::local::home()
 }
 
 /// The text following a declaration marker, trimmed and capped.
@@ -1144,12 +1134,12 @@ fn dup_gate(
     payload: &str,
     store: &dyn Store,
 ) -> Option<Outcome> {
-    dup_gate_in(home_dir().as_deref(), client, config, payload, store)
+    dup_gate_in(crate::state::current().as_ref(), client, config, payload, store)
 }
 
 /// Record the declaration a shell command made, so the duplicate gate can consume it.
-fn note_duplicate_declaration(home: Option<&std::path::Path>, payload: &str) {
-    let (Some(home), Some(session)) = (home, session_id_in(payload)) else { return };
+fn note_duplicate_declaration(state: Option<&crate::state::StateDir>, payload: &str) {
+    let (Some(home), Some(session)) = (state, session_id_in(payload)) else { return };
     if let Some(declaration) = crate::dupgate::declaration_in_command(payload) {
         // Bound to the refusal it answers: with none pending the agent has been shown no nominee,
         // so there is nothing to answer, and the line opens nothing.
@@ -1177,7 +1167,7 @@ fn edits_only_in_comments(path: &str, payload: &str) -> bool {
 }
 
 fn dup_gate_in(
-    home: Option<&std::path::Path>,
+    state: Option<&crate::state::StateDir>,
     client: Client,
     config: &HookConfig,
     payload: &str,
@@ -1215,7 +1205,7 @@ fn dup_gate_in(
             // The agent may already have answered the refusal, in a shell command, before
             // repeating this write. The declaration is bound to the refusal, so the log can say
             // which job each reason was given about; it is consumed here, once.
-            if let (Some(home), Some(session)) = (home, session_id_in(payload)) {
+            if let (Some(home), Some(session)) = (state, session_id_in(payload)) {
                 if let Some((declaration, declared_about)) = crate::dupgate::take_declaration(home, &session) {
                     let about = if declared_about.is_empty() { location.clone() } else { declared_about };
                     emit_gate_signal(declaration.signal(), &format!("{about} :: {}", declaration.reason()));
@@ -1252,12 +1242,18 @@ fn dup_gate_in(
 /// counters live where every other signal lives rather than in a second file
 /// with its own idea of the format.
 fn emit_gate_signal(signal: &str, detail: &str) {
-    if let Some(home) = home_dir() {
-        crate::observer::emit_signal(
-            &home.join(".claude").join("jawata-studio"),
-            signal,
-            detail,
-        );
+    emit_gate_signal_in(crate::state::current().as_ref(), signal, detail);
+}
+
+/// The folder the gate's signals are written into: the state folder itself. None where the hook keeps no state.
+fn gate_signal_dir_in(state: Option<&crate::state::StateDir>) -> Option<std::path::PathBuf> {
+    state.map(|s| s.path().to_path_buf())
+}
+
+/// `emit_gate_signal` on a named state folder, so a test can drive it.
+fn emit_gate_signal_in(state: Option<&crate::state::StateDir>, signal: &str, detail: &str) {
+    if let Some(dir) = gate_signal_dir_in(state) {
+        crate::observer::emit_signal(&dir, signal, detail);
     }
 }
 
@@ -1374,8 +1370,8 @@ fn recall(
                     continue;
                 }
                 // 28h z170: each stored item once per session, and no more than a step's budget.
-                let text = match home_dir().filter(|_| !session.is_empty()) {
-                    Some(home) => match crate::shownmemo::fresh(&home, &session, &text, now_millis()) {
+                let text = match crate::state::current().filter(|_| !session.is_empty()) {
+                    Some(state) => match crate::shownmemo::fresh(&state, &session, &text, now_millis()) {
                         Some(fresh) => fresh,
                         None => {
                             all_shown = true;
@@ -1472,7 +1468,7 @@ fn area_on_open(client: Client, payload: &str, store: &dyn Store) -> Option<Outc
         return None;
     }
     let session = session_id_in(payload)?;
-    let home = home_dir()?;
+    let state = crate::state::current()?;
 
     let answer = store
         .ask_value(serde_json::json!({
@@ -1485,7 +1481,7 @@ fn area_on_open(client: Client, payload: &str, store: &dyn Store) -> Option<Outc
     // and a memo keyed on the file path would re-inject for every file in the package —
     // which is the whole thing this is here to avoid.
     let package = answer.get("data")?.get("package")?.as_str()?.to_string();
-    if crate::areamemo::already_shown(&home, &session, &package) {
+    if crate::areamemo::already_shown(&state, &session, &package) {
         return None;
     }
 
@@ -1502,7 +1498,7 @@ fn area_on_open(client: Client, payload: &str, store: &dyn Store) -> Option<Outc
         _ => return None,
     };
 
-    crate::areamemo::mark_shown(&home, &session, &package);
+    crate::areamemo::mark_shown(&state, &session, &package);
     Some(finish(
         client,
         Role::ToolRecall,
@@ -1530,22 +1526,15 @@ fn emit_body(client: Client, role: Role, body: String) -> Outcome {
 /// that cannot inject, nothing is recorded and no session can later be accused
 /// of ignoring what it was never given.
 fn note_injection(session: &str) {
-    if let Some(home) = home_dir() {
-        crate::recallledger::record_injected(
-            &home.join(".claude").join("jawata-studio"),
-            session,
-        );
+    if let Some(state) = crate::state::current() {
+        crate::recallledger::record_injected(state.path(), session);
     }
 }
 
 /// Stage 5: record that the agent SAID what it did with recalled knowledge.
 fn note_disposition(session: &str, token: &str) {
-    if let Some(home) = home_dir() {
-        crate::recallledger::record_disposition(
-            &home.join(".claude").join("jawata-studio"),
-            session,
-            token,
-        );
+    if let Some(state) = crate::state::current() {
+        crate::recallledger::record_disposition(state.path(), session, token);
     }
 }
 
@@ -1792,7 +1781,7 @@ pub(crate) fn sanitize_session(session: &str) -> String {
 /// and `NotGranted` would claim we looked.
 pub(crate) fn session_autonomy(payload: &str) -> crate::stop::Autonomy {
     let session = session_id_in(payload).unwrap_or_default();
-    match studio_dir() {
+    match studio_path() {
         Some(dir) => crate::autonomy::state(&dir, &session),
         None => crate::stop::Autonomy::Unknown,
     }
@@ -1822,7 +1811,7 @@ pub(crate) fn session_autonomy(payload: &str) -> crate::stop::Autonomy {
 /// default as ONE decision.
 ///
 /// It is a named function rather than a chain inside the caller for a reason the caller cannot
-/// give: `studio_dir()` is hard-wired to the real `~/.claude/jawata-studio`, so a test driving
+/// give: `studio_path()` is the process's state folder (28i R1.1 F5: the one the deploy names), so a test driving
 /// `note_autonomy_from_prompt` would write grant files for invented sessions into his live
 /// directory. Extracting the decision makes the whole of it — including the default, which is
 /// the part that was wrong — reachable from a test, and leaves the caller a single expression
@@ -1843,7 +1832,7 @@ fn note_autonomy_from_prompt(payload: &str) -> Option<String> {
     let Ok(v) = parse_payload(payload) else { return None };
     let session = session_id_in(payload).unwrap_or_default();
     let prompt = string_at(&v, &["prompt"])?;
-    let dir = studio_dir()?;
+    let dir = studio_path()?;
     // HIS CHANNEL, ASKED OF THE EVENT. The payload names the transcript, the
     // transcript carries the entry, and the entry says whether this was a
     // keyboard or a tool result.
@@ -1938,8 +1927,28 @@ fn mode_line(state: crate::stop::Autonomy, from_engine: bool, stray: Option<&str
     line
 }
 
-fn studio_dir() -> Option<std::path::PathBuf> {
-    home_dir().map(|h| h.join(".claude").join("jawata-studio"))
+/// The hooks' state folder of this process (28i R1.1 F5); None where the hook keeps no state.
+fn studio_dir() -> Option<crate::state::StateDir> {
+    crate::state::current()
+}
+
+/// The same folder as a plain path, for the leaf modules that still take a folder (`autonomy`, `recallledger`, `observer::emit_signal`).
+fn studio_path() -> Option<std::path::PathBuf> {
+    studio_dir().map(|state| state.path().to_path_buf())
+}
+
+/// The file counting how often a session was bounced: `bounces/<session>` under the state folder. None without a state folder
+/// or without a session, since a payload with no session cannot be counted against.
+fn bounce_file_in(state: Option<&crate::state::StateDir>, session: &str) -> Option<std::path::PathBuf> {
+    bounce_dir_in(state, session).map(|dir| dir.join(sanitize_session(session)))
+}
+
+/// The folder the per-session bounce, reseed, job and refusal files live in: `bounces` under the state folder.
+fn bounce_dir_in(state: Option<&crate::state::StateDir>, session: &str) -> Option<std::path::PathBuf> {
+    if session.is_empty() {
+        return None;
+    }
+    state.map(|s| s.join("bounces"))
 }
 
 /// Put `line` at the TOP of an already-rendered context emission, in whichever
@@ -1975,7 +1984,19 @@ fn stop_gate(
     autonomy: crate::stop::Autonomy,
     store: &dyn Store,
 ) -> Outcome {
+    stop_gate_in(crate::state::current(), client, payload, autonomy, store)
+}
+
+/// The stop gate on a named state folder: production passes the process's, a test passes its own.
+fn stop_gate_in(
+    state: Option<crate::state::StateDir>,
+    client: Client,
+    payload: &str,
+    autonomy: crate::stop::Autonomy,
+    store: &dyn Store,
+) -> Outcome {
     use crate::stop::{self, StopFacts, StopVerdict};
+    let studio = state.as_ref().map(|s| s.path().to_path_buf());
 
     let v = match parse_payload(payload) {
         Ok(v) => v,
@@ -2029,8 +2050,7 @@ fn stop_gate(
     // recalled knowledge AND got bounced for another reason is still a turn
     // that ignored its recalled knowledge.
     let session = session_id_in(payload).unwrap_or_default();
-    if let Some(home) = home_dir() {
-        let dir = home.join(".claude").join("jawata-studio");
+    if let Some(dir) = studio.clone() {
         let ledger = crate::recallledger::verdict(&dir, &session);
         if ledger.is_skip() {
             // RECORDED, NOT BLOCKED — and the distinction is not a detail. The
@@ -2056,12 +2076,8 @@ fn stop_gate(
     // unbounded hold is the wedge the old valve rightly feared. So the retry is
     // treated as already spent: it passes. Better a missed review than a stuck
     // session, and the client that omits the id is the one giving that up.
-    let bounce_dir = if session.is_empty() {
-        None
-    } else {
-        home_dir().map(|h| h.join(".claude").join("jawata-studio").join("bounces"))
-    };
-    let bounce_file = bounce_dir.as_ref().map(|d| d.join(sanitize_session(&session)));
+    let bounce_dir = bounce_dir_in(state.as_ref(), &session);
+    let bounce_file = bounce_file_in(state.as_ref(), &session);
     let bounces: u32 = if bounce_file.is_none() {
         stop::MAX_UNJUDGED_BOUNCES
     } else {
@@ -2076,7 +2092,7 @@ fn stop_gate(
     // it. Recorded BEFORE the verdict and whatever the verdict says: the number
     // is about what this turn DID, and folding it into one verdict arm is how a
     // measurement silently becomes conditional on the thing it measures.
-    let empty_turns = match (studio_dir(), autonomy) {
+    let empty_turns = match (studio.clone(), autonomy) {
         (Some(dir), stop::Autonomy::Granted) => {
             let n = crate::autonomy::empty_turns(&dir, &session);
             // A bound that could not be persisted is SPENT, not zero. Reporting
@@ -2133,7 +2149,7 @@ fn stop_gate(
     // loop Harald actually asked about (2026-08-29: "We need to avoid endless
     // loops"). `empty_turns` counts turns that did NOTHING; a review that will
     // not converge does real work every round and resets it forever.
-    let review_rounds = match (studio_dir(), autonomy) {
+    let review_rounds = match (studio.clone(), autonomy) {
         (Some(dir), stop::Autonomy::Granted) => {
             // NOT THE COMMUNICATOR, and Harald's question found this before it
             // shipped (2026-08-29: "I do not start any helper by myself. What
@@ -2186,7 +2202,7 @@ fn stop_gate(
     // that — the check shipped one commit after the tag). Left unsaid, this
     // gate would read as working while verifying nothing.
     if turn.wrote_markdown && substrate.is_none() {
-        if let Some(dir) = studio_dir() {
+        if let Some(dir) = studio.clone() {
             crate::observer::emit_signal(
                 &dir,
                 "substrate-unverified",
@@ -2273,7 +2289,7 @@ fn stop_gate(
 
     // What only the engine and the hook's own files can say (z20): the hires running, where the autonomy was read
     // from, and the state the last Rule B block was made on. Asked only under a grant, where Rule B can speak.
-    let engine = match (studio_dir(), autonomy) {
+    let engine = match (studio.clone(), autonomy) {
         (Some(dir), stop::Autonomy::Granted) => stop::EngineWatch {
             hires_running: store.hires_running(),
             autonomy_source: crate::autonomy::source(&dir, &session).to_string(),
@@ -2305,7 +2321,7 @@ fn stop_gate(
         && facts.repeats_the_last_rule_b_block();
     // A stop that is not under a grant forgets it too: after /autocontinue-off and /autocontinue the next block is a new
     // run of the loop and must be served, not mistaken for a repeat of the one made before the grant ended.
-    if let Some(dir) = studio_dir() {
+    if let Some(dir) = studio.clone() {
         let fingerprint = match (facts.autonomy, &verdict) {
             (stop::Autonomy::Granted, StopVerdict::Block { reason }) if stop::is_rule_b_block(reason) => Some(facts.rule_b_fingerprint()),
             _ => None,
@@ -2328,7 +2344,7 @@ fn stop_gate(
     // The verdict's own first line is the rule's name — every Block reason starts
     // with one ("RULE B:", "UNJUDGED MESSAGE", "TOO LONG:") — so no second list of
     // rule names is introduced here that could drift from the rules themselves.
-    if let Some(dir) = studio_dir() {
+    if let Some(dir) = studio.clone() {
         let head = match &verdict {
             StopVerdict::Allow if repeated_rule_b => {
                 "allow (the same RULE B block, on a state that did not move, is not served twice)".to_string()
@@ -2991,7 +3007,7 @@ mod tests {
             timeout_ms: Some(50),
             field_dir: None,
             recall_gate: None,
-            dup_gate: None, seats_dir: None, routes_file: None,
+            dup_gate: None, seats_dir: None, routes_file: None, state_dir: None,
         }
     }
 
@@ -3034,10 +3050,9 @@ mod tests {
     /// must not even ask.
     ///
     /// **WHAT THIS DOES NOT COVER, said rather than implied.** The end-to-end injection —
-    /// ask, memo, show once — is not driven here, because `area_on_open` resolves the home
-    /// directory through `home_dir()` and a test that exercised it would write into the
-    /// developer's real `~/.claude`. That seam is a pre-existing limit of this crate (the
-    /// editgate paths in this same file have it too). What IS covered: the memo's own
+    /// ask, memo, show once — is not driven here, because `area_on_open` takes the state
+    /// folder from `state::current()`, which no unit test program has (no config sits beside
+    /// it). What IS covered: the memo's own
     /// behaviour, in `areamemo`'s four unit tests — unshown until marked, per session and
     /// per package, a name that cannot walk out of its directory, and an unreadable memo
     /// reading as NOT shown so a failure costs a repeated paragraph rather than a lost
@@ -3781,21 +3796,11 @@ mod tests {
         }
     }
 
-    /// Remove every file the observer keeps for a test session, under the real home directory.
-    fn forget_observer_session(session: &str) {
-        if let Some(home) = home_dir() {
-            let key = sanitize_session(session);
-            let studio = home.join(".claude").join("jawata-studio");
-            for (dir, suffix) in [
-                ("watch", "ledger"),
-                ("watch", "brief"),
-                ("editgate", "observer-judging"),
-                ("editgate", "observer-verdict"),
-                ("editgate", "observer-reminder"),
-            ] {
-                let _ = std::fs::remove_file(studio.join(dir).join(format!("{key}.{suffix}")));
-            }
-        }
+    /// A state folder of a test's own, over a TestDir that removes itself: no test here touches a real home.
+    fn state_scratch(name: &str) -> (TestDir, crate::state::StateDir) {
+        let dir = TestDir::new(&format!("jawata-pipeline-{name}"));
+        let state = crate::state::StateDir::new(dir.to_path_buf());
+        (dir, state)
     }
 
     fn denial_reason(out: &Outcome) -> Option<String> {
@@ -3849,20 +3854,22 @@ mod tests {
     fn tier_one_halts_once_through_run_the_next_call_carries_the_reminder_and_the_count_sees_it() {
         let session = format!("o1-wire-{}-{}", std::process::id(), line!());
         let signals = TestDir::new("o1-signals");
+        let (_state_dir, state) = state_scratch("o1-wire");
+        let mut observer_config = config("claude-code");
+        observer_config.state_dir = Some(state.path().to_string_lossy().into_owned());
         TEST_SIGNAL_DIR.with(|d| *d.borrow_mut() = Some(signals.clone()));
         let payload = |command: &str| {
             serde_json::json!({ "session_id": session, "tool_name": "Bash", "tool_input": { "command": command } })
                 .to_string()
         };
-        let guard = |command: &str| run(Role::Guard, &config("claude-code"), &payload(command), &Stub(Ok(Answer::Nothing)));
+        let guard = |command: &str| guard_in(Some(state.clone()), Client::ClaudeCode, &payload(command));
 
         let first = guard("gh run watch 123 --exit-status");
         let reason = denial_reason(&first).unwrap_or_else(|| panic!("the first long wait is halted: {first:?}"));
         assert!(reason.contains("run_in_background"), "the correction names the way out: {reason}");
         assert_eq!(None, denial_reason(&guard("gh run watch 456 --exit-status")), "the same class passes inside the window");
 
-        let home = home_dir().expect("a home directory");
-        let window = crate::watch::load(&home, &session);
+        let window = crate::watch::load(&state, &session);
         assert_eq!(
             window.calls.iter().map(|c| (c.n, c.refused)).collect::<Vec<_>>(),
             vec![(1, true), (2, false)],
@@ -3876,12 +3883,12 @@ mod tests {
             "tool_response": { "stdout": "" },
         })
         .to_string();
-        let first_look = run(Role::Observer, &config("claude-code"), &observer_payload, &Stub(Ok(Answer::Nothing)));
+        let first_look = run(Role::Observer, &observer_config, &observer_payload, &Stub(Ok(Answer::Nothing)));
         match &first_look {
             Outcome::Emitted(s) => assert!(s.contains("run_in_background"), "the reminder rides on the next call: {s}"),
             other => panic!("a halt leaves a reminder for the next call: {other:?}"),
         }
-        let second_look = run(Role::Observer, &config("claude-code"), &observer_payload, &Stub(Ok(Answer::Nothing)));
+        let second_look = run(Role::Observer, &observer_config, &observer_payload, &Stub(Ok(Answer::Nothing)));
         assert!(
             !matches!(&second_look, Outcome::Emitted(s) if s.contains("run_in_background")),
             "the reminder is delivered once: {second_look:?}"
@@ -3892,8 +3899,6 @@ mod tests {
         let kpi = crate::watch::read_kpi(&log, None);
         assert_eq!(kpi.first_tier.get("foreground-wait"), Some(&1), "one halt, counted by its rule: {log}");
         TEST_SIGNAL_DIR.with(|d| *d.borrow_mut() = None);
-        forget_observer_session(&session);
-        let _ = std::fs::remove_dir_all(&signals);
     }
 
     /// A reminder is taken only where the client can receive one: on Cursor's observer event
@@ -3901,16 +3906,17 @@ mod tests {
     #[test]
     fn a_reminder_is_not_used_up_on_a_client_that_cannot_receive_it() {
         let session = format!("o1-cursor-{}-{}", std::process::id(), line!());
-        let home = home_dir().expect("a home directory");
-        crate::watch::set_reminder(&home, &session, "carry the rule");
+        let (_dir, state) = state_scratch("o1-cursor");
+        let mut cursor_config = config("cursor");
+        cursor_config.state_dir = Some(state.path().to_string_lossy().into_owned());
+        crate::watch::set_reminder(&state, &session, "carry the rule");
         let payload = serde_json::json!({ "conversation_id": session, "session_id": session, "tool_name": "Shell" }).to_string();
-        let _ = run(Role::Observer, &config("cursor"), &payload, &Stub(Ok(Answer::Nothing)));
+        let _ = run(Role::Observer, &cursor_config, &payload, &Stub(Ok(Answer::Nothing)));
         assert_eq!(
-            crate::watch::take_reminder(&home, &session).as_deref(),
+            crate::watch::take_reminder(&state, &session).as_deref(),
             Some("carry the rule"),
             "a client that cannot inject leaves the reminder for one that can"
         );
-        forget_observer_session(&session);
     }
 
     /// Sprint 28g S23 O1 — "Tier 1 makes no model call (asserted on the call record)". The only way
@@ -3938,6 +3944,7 @@ mod tests {
         cfg.url = format!("http://{}/mcp", listener.local_addr().unwrap());
 
         let store = Recording(std::cell::RefCell::new(Vec::new()));
+        let (_dir, state) = state_scratch("o1-norecord");
         let session = format!("o1-norecord-{}-{}", std::process::id(), line!());
         let payload = |command: &str| {
             serde_json::json!({ "session_id": session, "tool_name": "Bash", "tool_input": { "command": command } })
@@ -3953,13 +3960,12 @@ mod tests {
             "# jawata-author: d\nls",
             "# jawata-author: e\nls", // script-habit
         ] {
-            let out = run(Role::Guard, &cfg, &payload(command), &store);
+            let out = guard_in(Some(state.clone()), Client::ClaudeCode, &payload(command));
             if denial_reason(&out).is_some() {
                 denied += 1;
             }
         }
         assert!(denied >= 3, "the rules really fired in this run ({denied} refusals), or the assertions below are empty");
-        forget_observer_session(&session);
         assert!(store.0.borrow().is_empty(), "the observer's first tier asked the store: {:?}", store.0.borrow());
         match listener.accept() {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -3975,7 +3981,7 @@ mod tests {
     #[test]
     fn a_long_main_chat_turn_starts_no_observer_hire() {
         let session = format!("d57d-main-{}-{}", std::process::id(), line!());
-        let home = home_dir().expect("a home directory");
+        let (_dir, state) = state_scratch("d57d-main");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let seats = TestDir::new("d57d-seats");
@@ -3988,19 +3994,16 @@ mod tests {
                 .to_string()
         };
 
-        let refused = run(Role::Guard, &cfg, &payload("gh run watch 1"), &Stub(Ok(Answer::Nothing)));
+        let refused = guard_in(Some(state.clone()), Client::ClaudeCode, &payload("gh run watch 1"));
         for _ in 0..20 {
-            run(Role::Guard, &cfg, &payload("echo more"), &Stub(Ok(Answer::Nothing)));
+            guard_in(Some(state.clone()), Client::ClaudeCode, &payload("echo more"));
         }
 
-        let studio = home.join(".claude").join("jawata-studio");
         let key = sanitize_session(&session);
-        let brief = studio.join("watch").join(format!("{key}.brief"));
-        let marker = studio.join("editgate").join(format!("{key}.observer-judging"));
+        let brief = state.join("watch").join(format!("{key}.brief"));
+        let marker = state.join("editgate").join(format!("{key}.observer-judging"));
         let (brief_written, marker_written) = (brief.exists(), marker.exists());
         let reached = listener.accept();
-        forget_observer_session(&session);
-        let _ = std::fs::remove_dir_all(&seats);
         assert!(denial_reason(&refused).is_some(), "the rule checks still refuse: {refused:?}");
         assert!(!brief_written, "a window was handed to an observer for the main chat");
         assert!(!marker_written, "an observer judge was started for the main chat");
@@ -4338,35 +4341,20 @@ mod tests {
         }
     }
 
-    /// Takes every file the gate keeps for `session` out of the studio directory, so a test that grants a
-    /// session leaves none behind.
-    fn scrub_session(session: &str) {
-        let Some(dir) = studio_dir() else { return };
-        let stem = sanitize_session(session);
-        for sub in ["autonomy", "bounces"] {
-            if let Ok(entries) = std::fs::read_dir(dir.join(sub)) {
-                for entry in entries.flatten() {
-                    if entry.file_name().to_string_lossy().starts_with(&stem) {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
-            }
-        }
-    }
-
-    /// A payload for a session whose grant is THIS HOOK'S OWN FILE (written in the studio directory, which the gate
-    /// reads), over a transcript whose last turn armed nothing. Returns the payload and the transcript's folder.
-    fn a_granted_stop_payload(label: &str) -> (String, String, TestDir) {
+    /// A payload for a session whose grant is THIS HOOK'S OWN FILE (written in a state folder of the test's own, which the
+    /// gate reads through `stop_gate_in`), over a transcript whose last turn armed nothing. Returns the payload, the state
+    /// folder and the two TestDirs that remove themselves.
+    fn a_granted_stop_payload(label: &str) -> (String, crate::state::StateDir, (TestDir, TestDir)) {
         let session = format!("{label}-{}-{}", std::process::id(), line!());
-        scrub_session(&session);
-        let dir = studio_dir().expect("a home directory");
-        std::fs::create_dir_all(dir.join("autonomy")).unwrap();
-        std::fs::write(dir.join("autonomy").join(sanitize_session(&session)), "0").unwrap();
+        let state_folder = TestDir::new(&format!("jawata-pipeline-{label}"));
+        let state = crate::state::StateDir::new(state_folder.to_path_buf());
+        std::fs::create_dir_all(state.join("autonomy")).unwrap();
+        std::fs::write(state.join("autonomy").join(sanitize_session(&session)), "0").unwrap();
         let d = TestDir::new("jawata-hire-gate");
         let p = d.join("t.jsonl");
         std::fs::write(&p, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}}\n").unwrap();
         let payload = serde_json::json!({"session_id": session, "transcript_path": p, "stop_hook_active": false}).to_string();
-        (payload, session, d)
+        (payload, state, (state_folder, d))
     }
 
     /// 28hb-12 coverage lost with the judge: THE ENGINE'S HIRE COUNT REACHES THE GATE. Under this hook's own grant file a
@@ -4374,18 +4362,15 @@ mod tests {
     /// same stop with no hire running is allowed.
     #[test]
     fn the_stop_gate_waits_for_a_hire_the_engine_has_running() {
-        let (payload, session, _folder) = a_granted_stop_payload("hire-gate");
-        let held = stop_gate(Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(1));
+        let (payload, state, _folder) = a_granted_stop_payload("hire-gate");
+        let held = stop_gate_in(Some(state), Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(1));
         let Outcome::Emitted(rendered) = &held else {
-            scrub_session(&session);
             panic!("a running hire must hold the stop: {held:?}");
         };
         assert!(rendered.contains("RULE B") && rendered.contains("hire_wait"), "the block says to collect the report: {rendered}");
-        scrub_session(&session);
 
-        let (payload, session, _folder) = a_granted_stop_payload("hire-gate-none");
-        let free = stop_gate(Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(0));
-        scrub_session(&session);
+        let (payload, state, _folder) = a_granted_stop_payload("hire-gate-none");
+        let free = stop_gate_in(Some(state), Client::ClaudeCode, &payload, crate::stop::Autonomy::Granted, &HiresRunning(0));
         assert!(!matches!(free, Outcome::Emitted(_)), "CONTROL: no hire running, nothing armed: the stop is allowed: {free:?}");
     }
 
@@ -4393,19 +4378,17 @@ mod tests {
     /// that did not move is served once; the second identical stop passes, and a changed state (a second hire) is served again.
     #[test]
     fn the_stop_gate_lets_the_same_rule_b_block_through_the_second_time_on_an_unmoved_state() {
-        let (payload, session, _folder) = a_granted_stop_payload("hire-repeat");
+        let (payload, state, _folder) = a_granted_stop_payload("hire-repeat");
         let granted = crate::stop::Autonomy::Granted;
-        let first = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(1));
-        let second = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(1));
-        scrub_session(&session);
+        let first = stop_gate_in(Some(state.clone()), Client::ClaudeCode, &payload, granted, &HiresRunning(1));
+        let second = stop_gate_in(Some(state), Client::ClaudeCode, &payload, granted, &HiresRunning(1));
         assert!(matches!(first, Outcome::Emitted(_)), "the first stop is held: {first:?}");
         assert!(!matches!(second, Outcome::Emitted(_)), "the second identical stop passes: {second:?}");
 
         // CONTROL, in a session of its own (a third empty stop would meet the ceiling): a state that moved is served again.
-        let (payload, session, _folder) = a_granted_stop_payload("hire-moved");
-        let first = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(1));
-        let moved = stop_gate(Client::ClaudeCode, &payload, granted, &HiresRunning(2));
-        scrub_session(&session);
+        let (payload, state, _folder) = a_granted_stop_payload("hire-moved");
+        let first = stop_gate_in(Some(state.clone()), Client::ClaudeCode, &payload, granted, &HiresRunning(1));
+        let moved = stop_gate_in(Some(state), Client::ClaudeCode, &payload, granted, &HiresRunning(2));
         assert!(matches!(first, Outcome::Emitted(_)), "the first stop is held: {first:?}");
         assert!(matches!(moved, Outcome::Emitted(_)), "a second hire changes the state, so the block is served again: {moved:?}");
     }
@@ -4562,10 +4545,8 @@ mod payload_parsing_tests {
     /// over a measurement. This pins the rule the code now follows.
     #[test]
     fn a_recall_skip_is_recorded_and_never_blocks_the_stop() {
-        let home = TestDir::new("jawata-skip");
-        let dir = home.join(".claude").join("jawata-studio");
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&dir).unwrap();
+        let (home, state) = state_scratch("skip");
+        let dir = state.path().to_path_buf();
 
         // A session that took knowledge and said nothing.
         crate::recallledger::record_injected(&dir, "s-skip");
@@ -4582,24 +4563,19 @@ mod payload_parsing_tests {
             !log.contains("\"decision\"") && !log.to_lowercase().contains("block"),
             "the skip signal must not carry a stop decision: {log}"
         );
-
-        let _ = std::fs::remove_dir_all(&home);
+        assert!(!home.join(".claude").exists(), "nothing named .claude is made under the state folder");
     }
 
     /// The false-accusation guard, at the level that matters: a session which
     /// disposed of what it was given is not a skip, so nothing is recorded.
     #[test]
     fn a_session_that_answered_leaves_no_skip() {
-        let home = TestDir::new("jawata-noskip");
-        let dir = home.join(".claude").join("jawata-studio");
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&dir).unwrap();
+        let (_home, state) = state_scratch("noskip");
+        let dir = state.path().to_path_buf();
 
         crate::recallledger::record_injected(&dir, "s-ok");
         crate::recallledger::record_disposition(&dir, "s-ok", "recall-applied");
         assert!(!crate::recallledger::verdict(&dir, "s-ok").is_skip());
-
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     // ---- Stage 4: the recall gate, WIRED ---------------------------------
@@ -4636,7 +4612,7 @@ mod payload_parsing_tests {
             timeout_ms: Some(50),
             field_dir: None,
             recall_gate: None,   // absent = Observe, the shipping default
-            dup_gate: None, seats_dir: None, routes_file: None, // absent = Block, the signed default; left at the real
+            dup_gate: None, seats_dir: None, routes_file: None, state_dir: None, // absent = Block, the signed default; left at the real
                                  // default on purpose, so this test would notice the duplicate
                                  // gate answering on a payload the recall gate owns
         }
@@ -4846,7 +4822,7 @@ mod payload_parsing_tests {
             "echo 'jawata-duplicate: the shared reader cannot see this format'",
             "echo 'jawata-distinct: that job reads files and this one reads a string'",
         ] {
-            let home = TestDir::new("jawata-dup-g");
+            let (_dir, home) = state_scratch("dup-g");
             let write = sessioned_write("s-g");
             let store = Recording::new(Ok(Answer::Nothing)).answering_duplicate_check_with(nominee_answer());
             let ask = || dup_gate_in(Some(&home), Client::ClaudeCode, &gate_config("claude-code"), &write, &store);
@@ -4855,7 +4831,6 @@ mod payload_parsing_tests {
             assert!(refused(&ask()), "PROOF OF LIFE: refused first");
             note_duplicate_declaration(Some(&home), &shell_payload("s-g", declaration));
             assert!(!refused(&ask()), "{declaration}: the repeated write proceeds");
-            let _ = std::fs::remove_dir_all(&home);
         }
     }
 
@@ -4881,7 +4856,7 @@ mod payload_parsing_tests {
     /// a command that merely mentions the token, it is not a judgement about anything.
     #[test]
     fn a_declaration_before_any_refusal_or_a_mere_mention_opens_nothing() {
-        let home = TestDir::new("jawata-dup-pre");
+        let (_dir, home) = state_scratch("dup-pre");
         let write = sessioned_write("s-pre");
         let store = Recording::new(Ok(Answer::Nothing)).answering_duplicate_check_with(nominee_answer());
         let ask = || dup_gate_in(Some(&home), Client::ClaudeCode, &gate_config("claude-code"), &write, &store);
@@ -4894,7 +4869,6 @@ mod payload_parsing_tests {
         // A command that merely mentions the token.
         note_duplicate_declaration(Some(&home), &shell_payload("s-pre", "grep -rn \"jawata-distinct:\" src"));
         assert!(refused(&ask()), "a grep that names the token is not a declaration");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// (h) WITH THE ENGINE UNAVAILABLE THE WRITE PROCEEDS — an outage is not a work stoppage.
@@ -4918,7 +4892,7 @@ mod payload_parsing_tests {
     /// a shell command; the guard records it; the repeated write proceeds — ONCE.
     #[test]
     fn a_shell_declaration_lets_the_repeated_write_through_once() {
-        let home = TestDir::new("jawata-dup-pipe");
+        let (_dir, home) = state_scratch("dup-pipe");
         let write = serde_json::json!({
             "session_id": "s-dup",
             "tool_name": "Write",
@@ -4947,7 +4921,37 @@ mod payload_parsing_tests {
 
         assert!(!refused(&ask(&store)), "the repeated write proceeds");
         assert!(refused(&ask(&store)), "and the same line covers no second write");
-        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A state folder of a test's own, over a TestDir that removes itself: no test here touches a real home.
+    fn state_scratch(name: &str) -> (TestDir, crate::state::StateDir) {
+        let dir = TestDir::new(&format!("jawata-pipeline-{name}"));
+        let state = crate::state::StateDir::new(dir.to_path_buf());
+        (dir, state)
+    }
+
+    #[test]
+    fn the_bounce_counter_is_kept_under_the_state_folder() {
+        let (dir, state) = state_scratch("bounce");
+        assert_eq!(
+            Some(dir.join("bounces").join("s-bounce")),
+            bounce_file_in(Some(&state), "s-bounce"),
+            "the counter is bounces/<session> under the state folder"
+        );
+        assert_eq!(None, bounce_file_in(None, "s-bounce"), "no state folder, no counter");
+        assert_eq!(None, bounce_file_in(Some(&state), ""), "no session, no counter");
+        assert_eq!(Some(dir.join("bounces")), bounce_dir_in(Some(&state), "s-bounce"));
+        assert!(!dir.join(".claude").exists(), "nothing named .claude is made under the state folder");
+    }
+
+    #[test]
+    fn gate_signals_land_in_the_state_folders_outcomes_log() {
+        let (dir, state) = state_scratch("signal");
+        emit_gate_signal_in(Some(&state), "duplicate-held", "a.b.C#d");
+        let log = std::fs::read_to_string(dir.join("outcomes.log")).expect("outcomes.log sits directly under the state folder");
+        assert!(log.contains("duplicate-held") && log.contains("a.b.C#d"), "the signal is in it: {log}");
+        assert!(!dir.join(".claude").exists(), "nothing named .claude is made under the state folder");
+        emit_gate_signal_in(None, "duplicate-held", "nowhere");
     }
 
     fn author_payload(tool: &str, session: &str, command: &str) -> String {
@@ -4966,10 +4970,11 @@ mod payload_parsing_tests {
     /// clause did not" clear the hold).
     #[test]
     fn one_command_with_both_declarations_records_the_duplicate_one_too() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("both");
         let session = format!("both-declarations-{}-{}", std::process::id(), line!());
         crate::dupgate::note_refusal(&home, &session, "pkg.Type#job", "Type.java:1");
-        let out = guard_rules(
+        let out = guard_rules_in(
+            Some(home.clone()),
             Client::ClaudeCode,
             &author_payload(
                 "mcp__jawata__shell",
@@ -4979,7 +4984,6 @@ mod payload_parsing_tests {
         );
         let taken = crate::dupgate::take_declaration(&home, &session);
         let window_opened = crate::editgate::window_is_open(&home, &session);
-        let _ = std::fs::remove_file(crate::editgate::window_path(&home, &session));
         assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
         assert!(window_opened, "CONTROL: the authoring window did not open");
         assert!(
@@ -4992,43 +4996,35 @@ mod payload_parsing_tests {
     /// declaration made in Cursor's shell opens the authoring window exactly as Claude's does.
     #[test]
     fn a_declaration_in_the_shell_named_shell_opens_the_window_as_bash_does() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("shell-open");
         let session = format!("shell-author-open-{}-{}", std::process::id(), line!());
-        let path = crate::editgate::window_path(&home, &session);
-        let _ = std::fs::remove_file(&path);
-        let out = guard_rules(Client::ClaudeCode, &author_payload("Shell", &session, "echo jawata-author: adding a new class"));
+        let out = guard_rules_in(Some(home.clone()), Client::ClaudeCode, &author_payload("Shell", &session, "echo jawata-author: adding a new class"));
         assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
         assert!(crate::editgate::window_is_open(&home, &session), "Shell opens the authoring window");
-        let _ = std::fs::remove_file(&path);
     }
 
     /// P1: jawata's own shell tool, in the spelling Claude Code gives it, opens the authoring window.
     #[test]
     fn a_declaration_in_jawatas_shell_tool_opens_the_window() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("jawata-shell-open");
         let session = format!("jawata-shell-open-{}-{}", std::process::id(), line!());
-        let path = crate::editgate::window_path(&home, &session);
-        let _ = std::fs::remove_file(&path);
-        let out = guard_rules(
+        let out = guard_rules_in(
+            Some(home.clone()),
             Client::ClaudeCode,
             &author_payload("mcp__jawata-javata-dev__shell", &session, "echo jawata-author: adding a new class"),
         );
         assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
         assert!(crate::editgate::window_is_open(&home, &session), "jawata's shell tool opens the authoring window");
-        let _ = std::fs::remove_file(&path);
     }
 
     /// P2: the bare `shell` name Cursor passes opens the authoring window (passes before the change; pins Cursor's spelling).
     #[test]
     fn a_declaration_in_the_bare_shell_tool_opens_the_window() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("bare-shell-open");
         let session = format!("bare-shell-open-{}-{}", std::process::id(), line!());
-        let path = crate::editgate::window_path(&home, &session);
-        let _ = std::fs::remove_file(&path);
-        let out = guard_rules(Client::ClaudeCode, &author_payload("shell", &session, "echo jawata-author: adding a new class"));
+        let out = guard_rules_in(Some(home.clone()), Client::ClaudeCode, &author_payload("shell", &session, "echo jawata-author: adding a new class"));
         assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
         assert!(crate::editgate::window_is_open(&home, &session), "the bare shell name opens the authoring window");
-        let _ = std::fs::remove_file(&path);
     }
 
     /// MEASURED 2026-12-02 against cursor-agent 2026.11.19: Cursor sends jawata's own shell tool to a
@@ -5036,21 +5032,15 @@ mod payload_parsing_tests {
     /// declaration arrives in. It opens the authoring window as `Bash` does; `MCP:` + another tool does not.
     #[test]
     fn a_declaration_in_the_tool_cursor_names_mcp_shell_opens_the_window() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("mcp-colon-shell");
         let session = format!("mcp-colon-shell-open-{}-{}", std::process::id(), line!());
-        let path = crate::editgate::window_path(&home, &session);
-        let _ = std::fs::remove_file(&path);
-        let out = guard_rules(Client::ClaudeCode, &author_payload("MCP:shell", &session, "echo jawata-author: adding a new class"));
+        let out = guard_rules_in(Some(home.clone()), Client::ClaudeCode, &author_payload("MCP:shell", &session, "echo jawata-author: adding a new class"));
         assert!(!is_denial(&out), "a declaration is allowed: {out:?}");
         assert!(crate::editgate::window_is_open(&home, &session), "MCP:shell opens the authoring window");
-        let _ = std::fs::remove_file(&path);
         for (i, tool) in ["MCP:shellfish", "MCP:read_file", "MCP:"].iter().enumerate() {
             let other = format!("mcp-colon-other-{}-{}-{}", std::process::id(), line!(), i);
-            let other_path = crate::editgate::window_path(&home, &other);
-            let _ = std::fs::remove_file(&other_path);
-            let _ = guard_rules(Client::ClaudeCode, &author_payload(tool, &other, "echo jawata-author: adding a new class"));
+            let _ = guard_rules_in(Some(home.clone()), Client::ClaudeCode, &author_payload(tool, &other, "echo jawata-author: adding a new class"));
             assert!(!crate::editgate::window_is_open(&home, &other), "{tool} opens no authoring window");
-            let _ = std::fs::remove_file(&other_path);
         }
     }
 
@@ -5061,16 +5051,15 @@ mod payload_parsing_tests {
     /// green while the live declaration was dropped.
     #[test]
     fn a_duplicate_declaration_in_the_tool_cursor_names_mcp_shell_is_recorded() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("mcp-colon-dup");
         let session = format!("mcp-colon-shell-dup-{}-{}", std::process::id(), line!());
         crate::dupgate::note_refusal(&home, &session, "Nominee#method", "/p/src/Nominee.java");
-        let _ = guard_rules(
+        let _ = guard_rules_in(
+            Some(home.clone()),
             Client::ClaudeCode,
             &author_payload("MCP:shell", &session, "echo 'jawata-distinct: the nominee reads files, this one reads a string'"),
         );
         let taken = crate::dupgate::take_declaration(&home, &session);
-        crate::oneshot::discard(&home, &session, "dup-pending");
-        crate::oneshot::discard(&home, &session, "dup-said");
         assert!(taken.is_some(), "the declaration made in MCP:shell is recorded for the held write");
     }
 
@@ -5080,50 +5069,42 @@ mod payload_parsing_tests {
     /// shell; a server whose name merely starts with `jawata` is not.
     #[test]
     fn a_declaration_in_the_shell_of_the_server_named_plain_jawata_is_recorded() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("plain-jawata-dup");
         let session = format!("plain-jawata-dup-{}-{}", std::process::id(), line!());
         crate::dupgate::note_refusal(&home, &session, "Nominee#method", "/p/src/Nominee.java");
-        let _ = guard_rules(
+        let _ = guard_rules_in(
+            Some(home.clone()),
             Client::ClaudeCode,
             &author_payload("mcp__jawata__shell", &session, "echo 'jawata-distinct: the nominee reads files, this one reads a string'"),
         );
         let taken = crate::dupgate::take_declaration(&home, &session);
-        crate::oneshot::discard(&home, &session, "dup-pending");
-        crate::oneshot::discard(&home, &session, "dup-said");
         assert!(taken.is_some(), "the declaration made in mcp__jawata__shell is recorded for the held write");
 
         for (i, tool) in ["mcp__jawatax__shell", "mcp__jawata__shellfish", "mcp__other__shell", "mcp__jawata__"].iter().enumerate() {
             let other = format!("plain-jawata-foreign-{}-{}-{}", std::process::id(), line!(), i);
-            let path = crate::editgate::window_path(&home, &other);
-            let _ = std::fs::remove_file(&path);
-            let _ = guard_rules(Client::ClaudeCode, &author_payload(tool, &other, "echo jawata-author: adding a new class"));
+            let _ = guard_rules_in(Some(home.clone()), Client::ClaudeCode, &author_payload(tool, &other, "echo jawata-author: adding a new class"));
             assert!(!crate::editgate::window_is_open(&home, &other), "{tool} opens no authoring window");
-            let _ = std::fs::remove_file(&path);
         }
     }
 
     /// P3: another server's shell tool, and a name that only looks like jawata's shell, open no window.
     #[test]
     fn a_declaration_in_another_servers_shell_tool_does_not_open_the_window() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("foreign-shell");
         for (i, tool) in ["mcp__other-server__shell", "mcp__jawata-x__shellfish"].iter().enumerate() {
             let session = format!("foreign-shell-{}-{}-{}", std::process::id(), line!(), i);
-            let path = crate::editgate::window_path(&home, &session);
-            let _ = std::fs::remove_file(&path);
-            let _ = guard_rules(Client::ClaudeCode, &author_payload(tool, &session, "echo jawata-author: adding a new class"));
+            let _ = guard_rules_in(Some(home.clone()), Client::ClaudeCode, &author_payload(tool, &session, "echo jawata-author: adding a new class"));
             assert!(!crate::editgate::window_is_open(&home, &session), "{tool} opens no authoring window");
-            let _ = std::fs::remove_file(&path);
         }
     }
 
     /// A declaration in Cursor's shell that names a tool and no failure is refused by the same rule as Bash's.
     #[test]
     fn a_declaration_in_the_shell_named_shell_that_names_no_failure_is_refused() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("shell-refuse");
         let session = format!("shell-author-refuse-{}-{}", std::process::id(), line!());
-        let path = crate::editgate::window_path(&home, &session);
-        let _ = std::fs::remove_file(&path);
-        let out = guard_rules(
+        let out = guard_rules_in(
+            Some(home.clone()),
             Client::ClaudeCode,
             &author_payload("Shell", &session, "echo jawata-author: change_method_signature: broken"),
         );
@@ -5131,19 +5112,15 @@ mod payload_parsing_tests {
             matches!(&out, Outcome::Emitted(s) if s.contains("DECLARATION THAT NAMES NO FAILURE")),
             "Shell names no failure is refused: {out:?}"
         );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// CONTROL: the same declaration text in a Read call is not a shell command and opens no window.
     #[test]
     fn the_same_declaration_text_in_a_read_call_opens_no_window() {
-        let home = home_dir().expect("a home directory");
+        let (_dir, home) = state_scratch("read-call");
         let session = format!("shell-author-read-{}-{}", std::process::id(), line!());
-        let path = crate::editgate::window_path(&home, &session);
-        let _ = std::fs::remove_file(&path);
-        let _ = guard_rules(Client::ClaudeCode, &author_payload("Read", &session, "echo jawata-author: adding a new class"));
+        let _ = guard_rules_in(Some(home.clone()), Client::ClaudeCode, &author_payload("Read", &session, "echo jawata-author: adding a new class"));
         assert!(!crate::editgate::window_is_open(&home, &session), "a Read call opens no authoring window");
-        let _ = std::fs::remove_file(&path);
     }
 
     fn nominee_answer() -> serde_json::Value {

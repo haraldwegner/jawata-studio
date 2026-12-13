@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::pipeline::{self, Store, TRANSCRIPT_TAIL_BYTES};
 use crate::roles::Client;
+use crate::state::StateDir;
 use crate::stop::{self, WindowCapture};
 
 /// The most often a running session is captured on the observer's clock.
@@ -85,12 +86,24 @@ const ATTRIBUTION_CUES: &[&str] = &[
     "you said", "you told", "your words", "harald said", "harald wrote", "harald's words",
 ];
 
+/// The capture's own folder, under the process's state folder; None when the hook keeps no state.
 fn state_dir() -> Option<PathBuf> {
-    pipeline::home_dir().map(|h| h.join(".claude").join("jawata-studio").join("transcript"))
+    state_dir_in(crate::state::current().as_ref())
 }
 
+/// Where the outcomes log is, under the process's state folder; None when the hook keeps no state.
 fn signal_dir() -> Option<PathBuf> {
-    pipeline::home_dir().map(|h| h.join(".claude").join("jawata-studio"))
+    signal_dir_in(crate::state::current().as_ref())
+}
+
+/// The capture's own folder under the state folder named.
+fn state_dir_in(state: Option<&StateDir>) -> Option<PathBuf> {
+    state.map(|s| s.join("transcript"))
+}
+
+/// The folder the outcomes log sits in: the state folder itself.
+fn signal_dir_in(state: Option<&StateDir>) -> Option<PathBuf> {
+    state.map(|s| s.path().to_path_buf())
 }
 
 /// One line in the outcomes log, when there is a directory to write it in. Tests pass `None` or a
@@ -233,8 +246,13 @@ struct Capture {
 /// only the last window loses the first for good, so the stamp of the last window stored (a file
 /// per session) says where to resume.
 pub fn capture_current(client: Client, payload: &str, store: &dyn Store) {
-    let Some(state) = state_dir() else { return };
-    capture_current_in(&state, signal_dir().as_deref(), client, payload, store);
+    capture_current_with(crate::state::current().as_ref(), client, payload, store);
+}
+
+/// A turn's capture with the state folder named: production passes the process's, a test passes its own.
+fn capture_current_with(state: Option<&StateDir>, client: Client, payload: &str, store: &dyn Store) {
+    let Some(folder) = state_dir_in(state) else { return };
+    capture_current_in(&folder, signal_dir_in(state).as_deref(), client, payload, store);
 }
 
 /// How many already-closed windows are stored when the stamp does not say where to resume.
@@ -910,6 +928,27 @@ mod tests {
     }
 
     // ---- capture ---------------------------------------------------------------------------
+
+    /// F5 (R-G6a): a turn's capture keeps its state under the state folder the deploy names, nothing is built under `.claude`, and with
+    /// no state folder the hook keeps nothing and asks the engine nothing.
+    #[test]
+    fn the_capture_state_is_kept_under_the_state_folder() {
+        let dir = scratch("state-folder");
+        let path = transcript_file(&dir, "Understood.");
+        let folder = scratch("state-folder-state");
+        let state = StateDir::new(folder.to_path_buf());
+        let store = Stub::quiet();
+        capture_current_with(Some(&state), Client::ClaudeCode, &payload(&path, json!({})), &store);
+
+        assert!(folder.join("transcript").join("s-1.last").is_file(), "the stamp sits in `transcript` under the state folder");
+        assert!(!folder.join(".claude").exists(), "no `.claude` folder is made");
+        assert_eq!(Some(folder.join("transcript")), state_dir_in(Some(&state)));
+        assert_eq!(Some(folder.to_path_buf()), signal_dir_in(Some(&state)));
+
+        let none = Stub::quiet();
+        capture_current_with(None, Client::ClaudeCode, &payload(&path, json!({})), &none);
+        assert!(none.seen.borrow().is_empty(), "no state folder: the hook keeps no state and stores nothing");
+    }
 
     #[test]
     fn a_turn_end_stores_every_unsaved_window_and_then_only_from_the_last_one_stored() {

@@ -121,6 +121,7 @@ impl Drop for Scratch {
 }
 
 /// The stop role of the built hook, on a scratch HOME, aimed at `url` with the engine's token.
+/// The state folder is the config's `state_dir`, `state` inside the scratch home.
 fn run_stop_role(home: &std::path::Path, url: &str, payload: &str) -> String {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -128,9 +129,10 @@ fn run_stop_role(home: &std::path::Path, url: &str, payload: &str) -> String {
     if !exe.exists() {
         std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
     }
+    let state = home.join("state");
     std::fs::write(
         bin.join("hook_config.json"),
-        json!({"url": url, "token": TOKEN, "client": "claude-code"}).to_string(),
+        json!({"url": url, "token": TOKEN, "client": "claude-code", "state_dir": state.display().to_string()}).to_string(),
     )
     .unwrap();
     let mut child = Command::new(&exe)
@@ -142,7 +144,9 @@ fn run_stop_role(home: &std::path::Path, url: &str, payload: &str) -> String {
         .spawn()
         .expect("run the hook");
     child.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
-    String::from_utf8_lossy(&child.wait_with_output().expect("the hook terminates").stdout).to_string()
+    let out = child.wait_with_output().expect("the hook terminates");
+    assert!(!home.join(".claude").exists(), "the hook must keep its state in the config's state_dir, not under HOME/.claude");
+    String::from_utf8_lossy(&out.stdout).to_string()
 }
 
 #[test]
@@ -162,7 +166,7 @@ fn the_engine_takes_the_story_list_exactly_as_the_hook_sends_it_and_gives_it_bac
         json!({"type": "assistant", "uuid": "a1", "message": {"content": [{"type": "text", "text": "Understood."}]}}),
     ];
     std::fs::write(&transcript, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
-    let stories = home.join(".claude").join("jawata-studio").join("transcript");
+    let stories = home.join("state").join("transcript");
     std::fs::create_dir_all(&stories).unwrap();
     let story_file = stories.join("s-real.stories");
     std::fs::write(&story_file, "the zebrafish quota is per project, not per user\n").unwrap();

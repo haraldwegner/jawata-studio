@@ -23,7 +23,7 @@
 //! # Why this test spawns the binary
 //!
 //! Because a unit test cannot see the join. `autonomy::note_prompt` writes
-//! through `home_dir()`, the stop role reads through `home_dir()`, and a test
+//! into the config's `state_dir`, the stop role reads from the same `state_dir`, and a test
 //! of either half passes while the wire between them does not exist. That is
 //! the shape this project has shipped repeatedly — a decision function green
 //! while the pipeline never calls it. So: two invocations of the real
@@ -46,15 +46,17 @@ fn scratch_home(tag: &str) -> TestDir {
     // same config file the deploy writes. The URL points nowhere on purpose:
     // nothing in this test needs the store, and a gate that cannot reach it
     // must still rule on autonomy.
-    let studio = d.join(".claude").join("jawata-studio");
-    std::fs::create_dir_all(&studio).unwrap();
+    let state = d.join("state");
+    std::fs::create_dir_all(&state).unwrap();
     // BESIDE THE EXECUTABLE — `config_path_for` is `exe.parent().join(...)`,
-    // not a HOME lookup. The state the gate writes still goes under HOME.
+    // not a HOME lookup. The state the gate writes lives in the config's
+    // `state_dir`; a config without one keeps no state at all.
     std::fs::write(
         d.join("hook_config.json"),
         serde_json::json!({
             "client": "claude-code",
-            "field_dir": studio.join("field").to_string_lossy(),
+            "field_dir": state.join("field").to_string_lossy(),
+            "state_dir": state.to_string_lossy(),
             "token": "test-token",
             "url": "http://127.0.0.1:9/mcp",
         })
@@ -187,7 +189,9 @@ fn prompt_payload(session: &str, prompt: &str) -> String {
 /// What the gate recorded at the last stop. Under a grant with nothing armed and no hire running a stop is allowed (28hb-12), so the
 /// record is what shows the grant reached the gate.
 fn last_stop(home: &std::path::Path) -> String {
-    let log = home.join(".claude").join("jawata-studio").join("outcomes.log");
+    let log = home.join("state").join("outcomes.log");
+    // The state lives in the config's `state_dir`, never in `$HOME/.claude`.
+    assert!(!home.join(".claude").exists(), "the hook made a .claude folder under HOME");
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()

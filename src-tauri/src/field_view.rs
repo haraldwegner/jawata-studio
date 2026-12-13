@@ -1702,10 +1702,14 @@ pub fn silence_log_paths() -> Vec<PathBuf> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
     };
+    silence_log_paths_in(&home, crate::config::os_state_base())
+}
+
+/// [`silence_log_paths`] under a given home folder and OS state base. The Claude
+/// hook's silence log is read from the Claude hooks home.
+pub fn silence_log_paths_in(home: &Path, os_base: Option<PathBuf>) -> Vec<PathBuf> {
     vec![
-        home.join(".claude")
-            .join("jawata-studio")
-            .join("hook_silence.log"),
+        crate::config::claude_hooks_home(home, os_base).join("hook_silence.log"),
         home.join(".cursor").join("hooks").join("hook_silence.log"),
         // Antigravity's hooks run from the folder the deploy puts beside its MCP configuration (review 2026-11-26).
         home.join(".gemini").join("config").join("jawata-antigravity").join("hook_silence.log"),
@@ -1714,11 +1718,13 @@ pub fn silence_log_paths() -> Vec<PathBuf> {
 
 /// The observer's log — one per machine, written by whichever client observed.
 pub fn outcomes_log_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_default()
-        .join(".claude")
-        .join("jawata-studio")
-        .join("outcomes.log")
+    outcomes_log_path_in(&dirs::home_dir().unwrap_or_default(), crate::config::os_state_base())
+}
+
+/// [`outcomes_log_path`] under a given home folder and OS state base: the observer's log is read from the
+/// Claude hooks home, where the hooks write it.
+pub fn outcomes_log_path_in(home: &Path, os_base: Option<PathBuf>) -> PathBuf {
+    crate::config::claude_hooks_home(home, os_base).join("outcomes.log")
 }
 
 pub fn now_millis() -> u64 {
@@ -1746,6 +1752,32 @@ fn number_field(line: &str, key: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outcomes_log_is_read_from_the_hooks_home() {
+        let path = outcomes_log_path_in(Path::new("/tmp/standin-home"), None);
+        assert_eq!(
+            path,
+            PathBuf::from("/tmp/standin-home/.local/state/jawata-studio/hooks/outcomes.log"),
+            "the observer's log must be read from the hooks home"
+        );
+        assert!(!path.to_string_lossy().contains(".claude"), "no outcomes log may be read from .claude: {path:?}");
+    }
+
+    #[test]
+    fn the_claude_silence_log_is_read_from_the_hooks_home() {
+        let paths = silence_log_paths_in(Path::new("/tmp/standin-home"), None);
+        assert_eq!(
+            paths[0],
+            PathBuf::from("/tmp/standin-home/.local/state/jawata-studio/hooks/hook_silence.log"),
+            "the Claude silence log must be read from the hooks home"
+        );
+        assert_eq!(paths[1], PathBuf::from("/tmp/standin-home/.cursor/hooks/hook_silence.log"));
+        assert!(
+            paths.iter().all(|p| !p.to_string_lossy().contains(".claude")),
+            "no silence log may be read from .claude: {paths:?}"
+        );
+    }
 
     fn scratch(name: &str) -> TestDir {
         TestDir::new(&format!("jawata-field-view-{name}"))

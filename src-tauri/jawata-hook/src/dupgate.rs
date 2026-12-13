@@ -57,8 +57,8 @@
 #[cfg(test)]
 use crate::testdir::TestDir;
 
+use crate::state::StateDir;
 use serde_json::Value;
-use std::path::Path;
 
 /// How much authority the gate has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,26 +186,26 @@ const SAID: &str = "dup-said";
 
 /// A write was refused (or shown) because of this nominee: remember it, so the declaration that
 /// answers it can be bound to it.
-pub fn note_refusal(home: &Path, session_id: &str, method: &str, location: &str) {
-    crate::oneshot::open(home, session_id, PENDING, &[method, location]);
+pub fn note_refusal(state: &StateDir, session_id: &str, method: &str, location: &str) {
+    crate::oneshot::open(state, session_id, PENDING, &[method, location]);
 }
 
 /// Record a declaration for the refusal that is pending. Returns false — and records nothing — when
 /// none is: the agent has not been shown a nominee, so it has nothing to answer.
-pub fn open_declaration(home: &Path, session_id: &str, declaration: &Declaration) -> bool {
-    let Some(pending) = crate::oneshot::peek(home, session_id, PENDING) else {
+pub fn open_declaration(state: &StateDir, session_id: &str, declaration: &Declaration) -> bool {
+    let Some(pending) = crate::oneshot::peek(state, session_id, PENDING) else {
         return false;
     };
     let location = pending.get(1).map(String::as_str).unwrap_or("");
-    crate::oneshot::open(home, session_id, SAID, &[declaration.kind(), declaration.reason(), location]);
+    crate::oneshot::open(state, session_id, SAID, &[declaration.kind(), declaration.reason(), location]);
     true
 }
 
 /// Consume the session's declaration, with the location of the job it was made about. TAKING it is
 /// the point: the same line cannot cover a second write.
-pub fn take_declaration(home: &Path, session_id: &str) -> Option<(Declaration, String)> {
-    let fields = crate::oneshot::take(home, session_id, SAID, |_| true)?;
-    crate::oneshot::discard(home, session_id, PENDING);
+pub fn take_declaration(state: &StateDir, session_id: &str) -> Option<(Declaration, String)> {
+    let fields = crate::oneshot::take(state, session_id, SAID, |_| true)?;
+    crate::oneshot::discard(state, session_id, PENDING);
     let reason = fields.get(1)?.clone();
     let location = fields.get(2).cloned().unwrap_or_default();
     match fields.first()?.as_str() {
@@ -740,7 +740,8 @@ mod tests {
     /// carries the refused job's location, and it covers exactly one write.
     #[test]
     fn a_declaration_is_bound_to_the_refusal_it_answers_and_covers_one_write() {
-        let home = scratch("bound");
+        let dir = scratch("bound");
+        let home = StateDir::new(dir.to_path_buf());
         let said = Declaration::Distinct("that job reads files, this one reads a string".into());
 
         assert!(!open_declaration(&home, "s", &said), "nothing is pending, so there is nothing to answer");
@@ -760,6 +761,5 @@ mod tests {
         note_refusal(&home, "other", "parse", "x#y");
         assert!(open_declaration(&home, "other", &said));
         assert_eq!(None, take_declaration(&home, "s"));
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -702,13 +702,31 @@ fn migrate_dir_if_needed(old: &Path, new: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// The operating system's state folder base (XDG, macOS, Windows), or None when it has none.
+pub(crate) fn os_state_base() -> Option<PathBuf> {
+    dirs::state_dir().or_else(dirs::data_local_dir)
+}
+
+/// The state folder base: the operating system's when it has one, else `home/.local/state`.
+fn state_base_in(home: &Path, os_base: Option<PathBuf>) -> PathBuf {
+    os_base.unwrap_or_else(|| home.join(".local").join("state"))
+}
+
+/// The studio's own state folder under the state base for a home and an operating-system base.
+pub(crate) fn studio_state_dir(home: &Path, os_base: Option<PathBuf>) -> PathBuf {
+    state_base_in(home, os_base).join(APP_NAME)
+}
+
+/// The folder under the studio's state folder that holds the hook programs.
+pub(crate) fn claude_hooks_home(home: &Path, os_base: Option<PathBuf>) -> PathBuf {
+    studio_state_dir(home, os_base).join("hooks")
+}
+
 impl AppPaths {
     pub fn detect() -> Result<Self, String> {
         let home_dir = dirs::home_dir().ok_or("Could not determine user home directory")?;
         let config_base = dirs::config_dir().unwrap_or_else(|| home_dir.join(".config"));
-        let state_base = dirs::state_dir()
-            .or_else(dirs::data_local_dir)
-            .unwrap_or_else(|| home_dir.join(".local").join("state"));
+        let state_base = state_base_in(&home_dir, os_state_base());
         let cache_base = dirs::cache_dir().unwrap_or_else(|| home_dir.join(".cache"));
 
         // Sprint 16a rebrand: one-time dir migration BEFORE the new dirs are
@@ -718,7 +736,7 @@ impl AppPaths {
         migrate_legacy_app_dir(&cache_base, "cache");
 
         let config_dir = config_base.join(APP_NAME);
-        let state_dir = state_base.join(APP_NAME);
+        let state_dir = studio_state_dir(&home_dir, os_state_base());
         let cache_dir = cache_base.join(APP_NAME);
 
         Ok(Self {
@@ -2041,6 +2059,35 @@ mod deploy_resolves_here {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_state_dir_for_a_stand_in_home_is_under_local_state() {
+        let home = Path::new("/tmp/standin-home");
+        assert_eq!(
+            studio_state_dir(home, None),
+            PathBuf::from("/tmp/standin-home/.local/state/jawata-studio")
+        );
+    }
+
+    #[test]
+    fn studio_state_dir_keeps_the_operating_system_base_when_given() {
+        let home = Path::new("/tmp/standin-home");
+        assert_eq!(
+            studio_state_dir(home, Some(PathBuf::from("/tmp/xdg-state"))),
+            PathBuf::from("/tmp/xdg-state/jawata-studio")
+        );
+    }
+
+    #[test]
+    fn claude_hooks_home_is_hooks_under_the_state_dir_and_names_no_claude() {
+        let home = Path::new("/tmp/standin-home");
+        let hooks = claude_hooks_home(home, None);
+        assert_eq!(
+            hooks,
+            PathBuf::from("/tmp/standin-home/.local/state/jawata-studio/hooks")
+        );
+        assert!(!hooks.to_string_lossy().contains(".claude"));
+    }
 
     #[test]
     fn settings_json_with_removed_sprint21a_keys_still_loads() {

@@ -83,9 +83,12 @@ fn userprompt_says_spawn(
     // Claude Code dialect — the client this line ships to first — and a DEAD
     // resident address, which is the point: the grant's state must not depend
     // on the store answering.
+    // The state folder is the config's `state_dir`, `state` inside the scratch home; a program whose
+    // config has no `state_dir` keeps no state at all, so the grant would never be written.
+    let state = serde_json::to_string(&home.join("state").display().to_string()).expect("the state path as JSON");
     std::fs::write(
         dir.join("hook_config.json"),
-        format!(r#"{{"url":"{url}","token":"t","client":"claude-code"}}"#),
+        format!(r#"{{"url":"{url}","token":"t","client":"claude-code","state_dir":{state}}}"#),
     )
     .expect("write the hook config");
 
@@ -117,6 +120,7 @@ fn userprompt_says_spawn(
     child.stdin.take().expect("piped").write_all(payload.as_bytes()).expect("write");
     let status = child.wait().expect("must terminate");
     assert_eq!(Some(0), status.code(), "a hook must never fail the client");
+    assert!(!home.join(".claude").exists(), "the hook must keep its state in the config's state_dir, not under HOME/.claude");
     let mut out = String::new();
     if let Some(mut o) = child.stdout.take() {
         let _ = o.read_to_string(&mut out);

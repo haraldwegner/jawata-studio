@@ -114,6 +114,8 @@ fn read_arguments(stream: &mut std::net::TcpStream) -> Option<Value> {
 }
 
 /// Run the binary under a deployed role name, with a scratch HOME, and return its stdout.
+/// The state folder is the config's `state_dir`, inside the scratch home; a program whose config
+/// has no `state_dir` keeps no state at all.
 fn run_as(role: &str, home: &std::path::Path, url: &str, payload: &str) -> String {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("scratch bin");
@@ -121,9 +123,10 @@ fn run_as(role: &str, home: &std::path::Path, url: &str, payload: &str) -> Strin
     if !exe.exists() {
         std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
     }
+    let state = state_folder(home);
     std::fs::write(
         bin.join("hook_config.json"),
-        json!({"url": url, "token": "t", "client": "claude-code"}).to_string(),
+        json!({"url": url, "token": "t", "client": "claude-code", "state_dir": state.display().to_string()}).to_string(),
     )
     .expect("write the hook config");
     let mut attempt = 0;
@@ -149,7 +152,13 @@ fn run_as(role: &str, home: &std::path::Path, url: &str, payload: &str) -> Strin
     };
     child.stdin.take().unwrap().write_all(payload.as_bytes()).expect("feed stdin");
     let out = child.wait_with_output().expect("the hook must terminate");
+    assert!(!home.join(".claude").exists(), "the hook must keep its state in the config's state_dir, not under HOME/.claude");
     String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+/// The state folder the hook is given in its config: `state` inside the scratch home.
+fn state_folder(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("state")
 }
 
 fn scratch(tag: &str) -> TestDir {
@@ -157,7 +166,7 @@ fn scratch(tag: &str) -> TestDir {
 }
 
 fn outcomes(home: &std::path::Path) -> String {
-    std::fs::read_to_string(home.join(".claude").join("jawata-studio").join("outcomes.log")).unwrap_or_default()
+    std::fs::read_to_string(state_folder(home).join("outcomes.log")).unwrap_or_default()
 }
 
 /// A transcript with two windows of his and a final answer.
@@ -269,7 +278,7 @@ fn a_compaction_is_preceded_by_the_save_and_the_stop_gate_judges_nothing() {
     // PreCompact that ran the turn-end rules would block, and one that stores and goes ahead does not.
     let path = write_transcript(&home, "He said \"we should rewrite everything in Rust tonight\" earlier.");
     let resident = Resident::start(json!({"checked": true, "found": false}));
-    let stories = home.join(".claude").join("jawata-studio").join("transcript");
+    let stories = state_folder(&home).join("transcript");
     std::fs::create_dir_all(&stories).unwrap();
     std::fs::write(stories.join("s-e2e.stories"), "the switch for the works council is per project\n").unwrap();
     let out = run_as("stop", &home, &resident.url, &pre_compact(&path));

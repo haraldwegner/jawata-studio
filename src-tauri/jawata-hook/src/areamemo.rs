@@ -18,18 +18,17 @@
 #[cfg(test)]
 use crate::testdir::TestDir;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Where a session's shown-areas live: `$HOME/.claude/jawata-studio/areamemo/<session>`.
+use crate::state::StateDir;
+
+/// Where a session's shown-areas live: `<state folder>/areamemo/<session>`.
 ///
 /// The same shape as the editgate's window path, deliberately — one place under
-/// `jawata-studio` holds per-session hook state, and a reader who has found one has found
+/// the state folder holds per-session hook state, and a reader who has found one has found
 /// the other.
-pub fn memo_dir(home: &Path, session_id: &str) -> PathBuf {
-    home.join(".claude")
-        .join("jawata-studio")
-        .join("areamemo")
-        .join(session_id)
+pub fn memo_dir(state: &StateDir, session_id: &str) -> PathBuf {
+    state.join("areamemo").join(session_id)
 }
 
 /// A package name as a single safe file name.
@@ -48,16 +47,16 @@ fn file_name_for(package: &str) -> String {
 /// Has this session already been shown this package?
 ///
 /// A read error is NO — see the module note on failing open.
-pub fn already_shown(home: &Path, session_id: &str, package: &str) -> bool {
-    memo_dir(home, session_id)
+pub fn already_shown(state: &StateDir, session_id: &str, package: &str) -> bool {
+    memo_dir(state, session_id)
         .join(file_name_for(package))
         .try_exists()
         .unwrap_or(false)
 }
 
 /// Record that it has been. Best effort; a failure means it is shown again.
-pub fn mark_shown(home: &Path, session_id: &str, package: &str) {
-    let dir = memo_dir(home, session_id);
+pub fn mark_shown(state: &StateDir, session_id: &str, package: &str) {
+    let dir = memo_dir(state, session_id);
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join(file_name_for(package)), "1");
 }
@@ -70,9 +69,27 @@ mod tests {
         TestDir::new("jawata-areamemo")
     }
 
+    fn state(dir: &TestDir) -> StateDir {
+        StateDir::new(dir.to_path_buf())
+    }
+
+    /// F5 (R-G6a): the memo sits under the state folder the deploy names, and nothing here builds `.claude`.
+    #[test]
+    fn shown_areas_are_kept_under_the_state_folder() {
+        let dir = temp();
+        let home = state(&dir);
+        mark_shown(&home, "s1", "com.example");
+
+        assert!(dir.join("areamemo").join("s1").join("com.example").is_file(), "the memo sits under the state folder");
+        assert!(!dir.join(".claude").exists(), "no `.claude` folder is made");
+        assert_eq!(dir.join("areamemo").join("s1"), memo_dir(&home, "s1"));
+        assert!(already_shown(&home, "s1", "com.example"));
+    }
+
     #[test]
     fn a_package_is_unshown_until_it_is_marked() {
-        let home = temp();
+        let dir = temp();
+        let home = state(&dir);
         assert!(
             !already_shown(&home, "s1", "com.example"),
             "a fresh session has been shown nothing — without this the mark below proves \
@@ -84,7 +101,8 @@ mod tests {
 
     #[test]
     fn the_memo_is_per_session_and_per_package() {
-        let home = temp();
+        let dir = temp();
+        let home = state(&dir);
         mark_shown(&home, "s1", "com.example");
 
         assert!(
@@ -100,13 +118,14 @@ mod tests {
 
     #[test]
     fn a_package_name_cannot_walk_out_of_the_memo_directory() {
-        let home = temp();
+        let dir = temp();
+        let home = state(&dir);
         // Not a package a compiler would produce — but this name arrives in a RESPONSE,
         // and a path assembled from one is exactly where a traversal would live.
         mark_shown(&home, "s1", "../../escaped");
 
         assert!(
-            !home.join("escaped").try_exists().unwrap_or(false),
+            !dir.join("escaped").try_exists().unwrap_or(false),
             "nothing was written outside the memo directory"
         );
         assert!(
@@ -123,7 +142,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&missing);
 
         assert!(
-            !already_shown(&missing, "s1", "com.example"),
+            !already_shown(&StateDir::new(missing), "s1", "com.example"),
             "an unreadable memo must not suppress the injection"
         );
     }

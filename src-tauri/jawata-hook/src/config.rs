@@ -74,6 +74,11 @@ pub struct HookConfig {
     /// older deploy) means the hook's own engine only.
     #[serde(default)]
     pub routes_file: Option<String>,
+    /// 28i R1.1 F5: the folder the hook keeps ALL its own state in (the studio's hooks home, written by the deploy beside every hook
+    /// program). The hook holds no path of its own: absent (an older deploy) means it keeps no state. Read it as a folder with
+    /// `HookConfig::state_dir` in [`crate::state`].
+    #[serde(default)]
+    pub state_dir: Option<String>,
 }
 
 impl HookConfig {
@@ -235,7 +240,7 @@ mod tests {
             other => panic!("an unknown client must not resolve: {other:?}"),
         }
         assert_eq!(Ok(crate::roles::Client::Cursor),
-            HookConfig { url: "u".into(), token: "t".into(), client: "cursor".into(), timeout_ms: None, field_dir: None, recall_gate: None, dup_gate: None, seats_dir: None, routes_file: None }.client());
+            HookConfig { url: "u".into(), token: "t".into(), client: "cursor".into(), timeout_ms: None, field_dir: None, recall_gate: None, dup_gate: None, seats_dir: None, routes_file: None, state_dir: None }.client());
     }
 
     #[test]

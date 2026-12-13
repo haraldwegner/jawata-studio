@@ -25,13 +25,15 @@ const HOOK: &str = env!("CARGO_BIN_EXE_jawata-hook");
 
 fn scratch_home(tag: &str) -> TestDir {
     let d = TestDir::new(&format!("jawata-loopreset-{tag}"));
-    let studio = d.join(".claude").join("jawata-studio");
-    std::fs::create_dir_all(&studio).unwrap();
+    // The state lives in the config's `state_dir`; a config without one keeps none.
+    let state = d.join("state");
+    std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         d.join("hook_config.json"),
         serde_json::json!({
             "client": "claude-code",
-            "field_dir": studio.join("field").to_string_lossy(),
+            "field_dir": state.join("field").to_string_lossy(),
+            "state_dir": state.to_string_lossy(),
             "token": "test-token",
             "url": "http://127.0.0.1:9/mcp",
         })
@@ -103,6 +105,8 @@ fn run(role: &str, home: &std::path::Path, payload: &str) -> String {
     let mut child = child.expect("the hook binary runs");
     child.stdin.as_mut().unwrap().write_all(payload.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
+    // The state lives in the config's `state_dir`, never in `$HOME/.claude`.
+    assert!(!home.join(".claude").exists(), "the hook made a .claude folder under HOME");
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 

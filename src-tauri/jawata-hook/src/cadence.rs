@@ -21,6 +21,8 @@
 
 use std::path::PathBuf;
 
+use crate::state::StateDir;
+
 /// The outcomes-log signal a full-suite attempt writes.
 pub const SIGNAL: &str = "suite-run";
 
@@ -131,8 +133,12 @@ pub fn read(log: &str, since: Option<&str>) -> Report {
 }
 
 fn default_log() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".claude").join("jawata-studio").join("outcomes.log"))
+    default_log_in(crate::state::current().as_ref())
+}
+
+/// The outcomes log of the state folder named; None when there is no state folder.
+fn default_log_in(state: Option<&StateDir>) -> Option<PathBuf> {
+    state.map(|s| s.join("outcomes.log"))
 }
 
 /// The whole subcommand. Returns the exit status.
@@ -156,7 +162,7 @@ pub fn report_main(name: &str, args: &[String], render: &dyn Fn(&str, Option<&st
         }
     }
     let Some(path) = log.or_else(default_log) else {
-        eprintln!("{name}: no home directory, and no --log given");
+        eprintln!("{name}: the hook keeps no state folder, and no --log given");
         return 2;
     };
     let text = match std::fs::read_to_string(&path) {
@@ -194,6 +200,14 @@ mod tests {
         s += &line("2026-10-10T11:05:00Z", "recall-skipped", "injected=2 disposed=0");
         s += "garbage without tabs\n";
         s
+    }
+
+    /// F5 (R-G6a): the outcomes log is the state folder's own file; with no state folder there is no default log.
+    #[test]
+    fn the_default_log_is_the_state_folders_outcomes_log() {
+        let state = StateDir::new("/tmp/a-state-folder");
+        assert_eq!(Some(PathBuf::from("/tmp/a-state-folder/outcomes.log")), default_log_in(Some(&state)));
+        assert_eq!(None, default_log_in(None));
     }
 
     #[test]

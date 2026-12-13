@@ -43,6 +43,7 @@ pub mod roles;
 pub mod safety;
 pub mod shownmemo;
 pub mod silence;
+pub mod state;
 pub mod stop;
 pub mod surface;
 pub mod transcript;

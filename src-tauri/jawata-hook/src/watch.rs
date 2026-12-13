@@ -42,6 +42,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::guard::AUTHOR_DECLARATION;
+use crate::state::StateDir;
 
 /// How many calls make one window: the call being judged and the nineteen before it.
 pub const WINDOW: usize = 20;
@@ -232,9 +233,8 @@ fn script_habit(recent: &[CallView], call: &CallView) -> Option<Finding> {
 // ---- the per-session ledger, kept between hook processes ----------------------------------
 
 /// Where a session's ledger lives.
-fn ledger_path(home: &Path, session: &str) -> PathBuf {
-    home.join(".claude")
-        .join("jawata-studio")
+fn ledger_path(state: &StateDir, session: &str) -> PathBuf {
+    state
         .join("watch")
         .join(format!("{}.ledger", crate::pipeline::sanitize_session(session)))
 }
@@ -323,11 +323,11 @@ fn unescape(s: &str) -> String {
 }
 
 /// Read a session's window; a missing or unreadable ledger is an empty window.
-pub fn load(home: &Path, session: &str) -> Window {
+pub fn load(state: &StateDir, session: &str) -> Window {
     if session.is_empty() {
         return Window::default();
     }
-    match crate::pipeline::read_tail(&ledger_path(home, session).to_string_lossy(), TAIL_BYTES) {
+    match crate::pipeline::read_tail(&ledger_path(state, session).to_string_lossy(), TAIL_BYTES) {
         Ok(text) => {
             // A tail that starts mid-line has a partial first line; it does not parse and is skipped.
             Window::fold(&text)
@@ -337,11 +337,11 @@ pub fn load(home: &Path, session: &str) -> Window {
 }
 
 /// Append lines to a session's ledger in one write, so lines from parallel hooks do not interleave.
-fn append(home: &Path, session: &str, lines: &str) {
+fn append(state: &StateDir, session: &str, lines: &str) {
     if session.is_empty() {
         return;
     }
-    let path = ledger_path(home, session);
+    let path = ledger_path(state, session);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -371,7 +371,7 @@ fn rotate(path: &Path) {
 /// The call being watched, so the guard's decision can be recorded against it afterwards.
 #[derive(Debug)]
 pub struct Ticket {
-    home: PathBuf,
+    state: StateDir,
     session: String,
     pub number: u64,
 }
@@ -390,8 +390,8 @@ pub enum Watched {
 /// A finding halts only the FIRST time its class appears in a window; the same class again
 /// within the window passes, and the reminder rides on the next call instead. A session with
 /// no id has no ledger to keep: it is judged against nothing and never halted twice.
-pub fn begin(home: &Path, session: &str, mut call: CallView) -> (Ticket, Watched) {
-    let window = load(home, session);
+pub fn begin(state: &StateDir, session: &str, mut call: CallView) -> (Ticket, Watched) {
+    let window = load(state, session);
     let finding = judge(&window.calls, &call);
     let number = window.number + 1;
     call.n = number;
@@ -404,33 +404,33 @@ pub fn begin(home: &Path, session: &str, mut call: CallView) -> (Ticket, Watched
     let watched = match finding {
         Some(f) if !window.recently_halted(f.class) => {
             lines.push_str(&format!("h\t{number}\t{}\n", f.class.name()));
-            set_reminder(home, session, f.class.reminder());
+            set_reminder(state, session, f.class.reminder());
             Watched::Halt(f)
         }
         _ => Watched::Pass,
     };
-    append(home, session, &lines);
-    (Ticket { home: home.to_path_buf(), session: session.to_string(), number }, watched)
+    append(state, session, &lines);
+    (Ticket { state: state.clone(), session: session.to_string(), number }, watched)
 }
 
 /// Record whether the guard refused the call. Called after the guard has decided.
 pub fn end(ticket: &Ticket, refused: bool) {
-    append(&ticket.home, &ticket.session, &format!("o\t{}\t{}\n", ticket.number, if refused { "deny" } else { "allow" }));
+    append(&ticket.state, &ticket.session, &format!("o\t{}\t{}\n", ticket.number, if refused { "deny" } else { "allow" }));
 }
 
 /// Leave a reminder for the next call to carry. One use, and it expires with the one-use records.
-pub fn set_reminder(home: &Path, session: &str, text: &str) {
+pub fn set_reminder(state: &StateDir, session: &str, text: &str) {
     if !session.is_empty() {
-        crate::oneshot::open(home, session, REMINDER_SUFFIX, &[text]);
+        crate::oneshot::open(state, session, REMINDER_SUFFIX, &[text]);
     }
 }
 
 /// Take the reminder waiting for this session, if any. It is delivered once.
-pub fn take_reminder(home: &Path, session: &str) -> Option<String> {
+pub fn take_reminder(state: &StateDir, session: &str) -> Option<String> {
     if session.is_empty() {
         return None;
     }
-    crate::oneshot::take(home, session, REMINDER_SUFFIX, |_| true)?.into_iter().next()
+    crate::oneshot::take(state, session, REMINDER_SUFFIX, |_| true)?.into_iter().next()
 }
 
 // ---- the KPI (O3): counted, gating nothing ------------------------------------------------
@@ -535,11 +535,16 @@ pub fn label_main(args: &[String]) -> i32 {
         eprintln!("observer-label: say `catch` or `false`");
         return 2;
     };
-    let Some(home) = crate::pipeline::home_dir() else {
-        eprintln!("observer-label: no home directory");
+    label_with(crate::state::current().as_ref(), label)
+}
+
+/// The label written under the state folder named; no state folder means nowhere to write it, which is an error and not a silent zero.
+fn label_with(state: Option<&StateDir>, label: &str) -> i32 {
+    let Some(state) = state else {
+        eprintln!("observer-label: the hook keeps no state folder");
         return 2;
     };
-    label_in(&home.join(".claude").join("jawata-studio"), label);
+    label_in(state.path(), label);
     0
 }
 
@@ -565,12 +570,39 @@ mod tests {
         bash("python3 -I - <<'EOF'\n# jawata-author: editing a file\nEOF")
     }
 
-    fn home() -> TestDir {
-        TestDir::new("watch-test")
+    /// A scratch folder and the state folder over it; it dereferences to the state folder.
+    struct Scratch {
+        dir: TestDir,
+        state: StateDir,
     }
 
-    fn watch(home: &Path, session: &str, call: CallView) -> Watched {
+    impl std::ops::Deref for Scratch {
+        type Target = StateDir;
+
+        fn deref(&self) -> &StateDir {
+            &self.state
+        }
+    }
+
+    fn home() -> Scratch {
+        let dir = TestDir::new("watch-test");
+        let state = StateDir::new(dir.to_path_buf());
+        Scratch { dir, state }
+    }
+
+    fn watch(home: &StateDir, session: &str, call: CallView) -> Watched {
         begin(home, session, call).1
+    }
+
+    /// F5 (R-G6a): the call ledger sits under the state folder the deploy names, and nothing here builds `.claude`.
+    #[test]
+    fn the_call_ledger_is_kept_under_the_state_folder() {
+        let home = home();
+        begin(&home, "s1", bash("ls"));
+
+        assert!(home.dir.join("watch").join("s1.ledger").is_file(), "the ledger sits under the state folder");
+        assert!(!home.dir.join(".claude").exists(), "no `.claude` folder is made");
+        assert_eq!(home.dir.join("watch").join("s1.ledger"), ledger_path(&home, "s1"));
     }
 
     #[test]
@@ -609,13 +641,24 @@ mod tests {
         assert_eq!(label_main(&[]), 2);
     }
 
+    /// F5 (R-G6a): the label the subcommand writes lands in the state folder's own `outcomes.log`, and with no state folder it is refused.
+    #[test]
+    fn the_observer_label_is_written_under_the_state_folder() {
+        let home = home();
+        assert_eq!(0, label_with(Some(&home), "catch"));
+        let log = std::fs::read_to_string(home.dir.join("outcomes.log")).expect("the label sits in outcomes.log under the state folder");
+        assert!(log.contains("\tobserver-label\tcatch"), "{log}");
+        assert!(!home.dir.join(".claude").exists(), "no `.claude` folder is made");
+        assert_eq!(2, label_with(None, "catch"), "no state folder, no label");
+    }
+
     #[test]
     fn a_label_is_written_and_the_count_reads_it_back() {
         let dir = home();
-        assert!(label_in(&dir, "catch"));
-        assert!(label_in(&dir, "false"));
-        assert!(label_in(&dir, "false"));
-        assert!(!label_in(&dir, "maybe"), "anything else writes nothing");
+        assert!(label_in(dir.path(), "catch"));
+        assert!(label_in(dir.path(), "false"));
+        assert!(label_in(dir.path(), "false"));
+        assert!(!label_in(dir.path(), "maybe"), "anything else writes nothing");
         let kpi = read_kpi(&std::fs::read_to_string(dir.join("outcomes.log")).unwrap(), None);
         assert_eq!((kpi.catches, kpi.false_refusals), (1, 2));
     }
@@ -790,6 +833,6 @@ mod tests {
         let home = home();
         assert!(matches!(watch(&home, "", bash("sleep 600")), Watched::Halt(_)));
         assert!(matches!(watch(&home, "", bash("sleep 600")), Watched::Halt(_)));
-        assert!(!home.join(".claude").exists());
+        assert!(!home.join("watch").exists());
     }
 }

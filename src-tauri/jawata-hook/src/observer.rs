@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use crate::config::HookConfig;
 use crate::roles::Client;
 use crate::safety::{Outcome, SilenceReason};
+use crate::state::StateDir;
 
 /// studio#43: record every `.java` file this command changed outside a declared
 /// authoring window.
@@ -48,11 +49,11 @@ use crate::safety::{Outcome, SilenceReason};
 /// hook. A command that `cd`s elsewhere writes outside it and is not seen; that
 /// is a bound on the detector rather than a defect in it, and it is written
 /// here rather than discovered later.
-fn record_java_writes(home: &Path, session: &str, doc: &serde_json::Value) {
+fn record_java_writes(state: &StateDir, session: &str, doc: &serde_json::Value) {
     if session.is_empty() {
         return;
     }
-    let Some(started) = crate::javawatch::command_started_at(home, session) else {
+    let Some(started) = crate::javawatch::command_started_at(state, session) else {
         return;
     };
     let root = doc
@@ -70,25 +71,24 @@ fn record_java_writes(home: &Path, session: &str, doc: &serde_json::Value) {
         .pointer("/tool_input/command")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    let open = crate::editgate::window_is_open(home, session);
-    crate::javawatch::record(home, &crate::javawatch::misses(&changed, open, command));
+    // The window is read from the folder the guard opens it in.
+    let open = crate::editgate::window_is_open(state, session);
+    crate::javawatch::record(state, &crate::javawatch::misses(&changed, open, command));
 }
 
 /// The slip steering payload — byte-identical to the script's, because the
 /// selftest and the real path share it and agents have learned its wording.
 pub const SLIP_CONTEXT: &str = "jawata-fallback recorded. Next: verify with compile_workspace + get_diagnostics. A declared fallback is a JAWATA feature request — if a newer JAWATA version can do it, prefer JAWATA next time.";
 
-/// Entry point from the pipeline. `home` is the user's home directory —
-/// parameterized (like the edit gate) so tests drive the real path.
+/// Entry point from the pipeline. The state folder is the loaded config's: no config, or a config that names none, means the observer
+/// keeps no state (it still answers a slip's steering).
 pub fn observe(client: Client, payload: &str, config: Option<&HookConfig>) -> Outcome {
-    let Some(home) = crate::pipeline::home_dir() else {
-        return Outcome::Silent(SilenceReason::NothingToObserve);
-    };
-    observe_in(&home, client, payload, config)
+    let state = config.and_then(HookConfig::state_dir);
+    observe_in(state.as_ref(), client, payload, config)
 }
 
 pub fn observe_in(
-    home: &Path,
+    state: Option<&StateDir>,
     client: Client,
     payload: &str,
     config: Option<&HookConfig>,
@@ -112,7 +112,7 @@ pub fn observe_in(
         d.as_object_mut().map(|o| o.remove("tool_response"));
         d.to_string()
     };
-    let dir = home.join(".claude").join("jawata-studio");
+    let dir = state;
 
     // EVERY ARM YIELDS WHAT IT OWES; the function has ONE exit.
     //
@@ -128,23 +128,23 @@ pub fn observe_in(
     // effects (the trail) have already happened.
     let owed: Option<Outcome> = if tool == "Read" {
         if let Some(path) = crate::pipeline::edit_path_in(payload) {
-            if is_java(&path) && !read_is_grounded(&dir, session, &path) {
-                emit(&dir, "read-ungrounded", &path);
+            if is_java(&path) && !read_is_grounded(dir, session, &path) {
+                emit(dir, "read-ungrounded", &path);
             }
         }
         None
     } else if ends_with_any(tool, &["compile_workspace", "get_diagnostics", "run_tests"]) {
-        emit(&dir, "verify", tool);
+        emit(dir, "verify", tool);
         None
     } else if ends_with_any(tool, &["find_tests"]) {
-        emit(&dir, "verify", tool);
+        emit(dir, "verify", tool);
         None
     } else if matches!(tool, "Edit" | "Write" | "MultiEdit") {
         let path = crate::pipeline::edit_path_in(payload).unwrap_or_default();
         let mut slipped = None;
         if is_java(&path) {
             if request_only.to_lowercase().contains("jawata-fallback:") {
-                slipped = Some(slip(&dir, client, session, tool, &request_only, config));
+                slipped = Some(slip(dir, client, session, tool, &request_only, config));
             }
         }
         slipped
@@ -159,7 +159,9 @@ pub fn observe_in(
         // detector presented as a gate would be the over-claim that made the
         // tripwire look patchable three times.
         if tool == "Bash" {
-            record_java_writes(home, session, &doc);
+            if let Some(state) = state {
+                record_java_writes(state, session, &doc);
+            }
         }
         let flat = request_only
             .replace("\\n", " ")
@@ -170,7 +172,7 @@ pub fn observe_in(
             && flat.to_lowercase().contains(".java")
             && flat.to_lowercase().contains("jawata-fallback:")
         {
-            Some(slip(&dir, client, session, tool, &request_only, config))
+            Some(slip(dir, client, session, tool, &request_only, config))
         } else {
             None
         }
@@ -256,7 +258,7 @@ fn slip_record_args(tool: &str, reason: &str) -> serde_json::Value {
 }
 
 /// A slip: log it, bridge it to the store (fail-safe), answer the steering.
-fn slip(dir: &Path, client: Client, session: &str, tool: &str, request: &str, config: Option<&HookConfig>) -> Outcome {
+fn slip(dir: Option<&StateDir>, client: Client, session: &str, tool: &str, request: &str, config: Option<&HookConfig>) -> Outcome {
     let reason = reason_after_marker(request);
     // D22: the session rides on the line, AFTER the two columns every older reader takes, so a rate
     // PER SESSION can be read back (`fallback-rate`). Lines written before this carry no session.
@@ -324,10 +326,17 @@ fn names_a_search_tool(command: &str) -> bool {
 /// The gate (pipeline.rs) writes its counters through this too — one writer for
 /// the outcomes log, so a second signal source cannot invent a second format.
 pub(crate) fn emit_signal(dir: &Path, signal: &str, detail: &str) {
-    emit(dir, signal, detail);
+    write_signal(dir, signal, detail);
 }
 
-fn emit(dir: &Path, signal: &str, detail: &str) {
+/// The observer's own signals: with no state folder there is nowhere to write, and nothing is.
+fn emit(state: Option<&StateDir>, signal: &str, detail: &str) {
+    if let Some(state) = state {
+        write_signal(state.path(), signal, detail);
+    }
+}
+
+fn write_signal(dir: &Path, signal: &str, detail: &str) {
     let _ = std::fs::create_dir_all(dir);
     let ts = chrono_free_iso();
     // THE HOOK'S OWN VERSION, baked in at compile time — not the engine's.
@@ -384,7 +393,10 @@ fn chrono_free_iso() -> String {
 // about who wrote the line. `env!("CARGO_PKG_VERSION")` is, and it cannot be
 // wrong. See `emit` for what the stale column cost across five failed repairs.
 
-fn read_is_grounded(dir: &Path, session: &str, java_path: &str) -> bool {
+fn read_is_grounded(state: Option<&StateDir>, session: &str, java_path: &str) -> bool {
+    let Some(state) = state else {
+        return true; // no state folder, no state — never accuse blindly
+    };
     if session.is_empty() {
         return true; // no session, no state — never accuse blindly
     }
@@ -394,7 +406,7 @@ fn read_is_grounded(dir: &Path, session: &str, java_path: &str) -> bool {
         .unwrap_or(java_path)
         .trim_end_matches(".java")
         .to_lowercase();
-    let Ok(state) = std::fs::read_to_string(dir.join("trygate").join(session)) else {
+    let Ok(state) = std::fs::read_to_string(state.join("trygate").join(session)) else {
         return false;
     };
     state
@@ -414,8 +426,19 @@ mod tests {
         TestDir::new(&format!("jawata-observer-{name}"))
     }
 
+    /// The state folder over a scratch folder.
+    fn state_of(home: &TestDir) -> StateDir {
+        StateDir::new(home.to_path_buf())
+    }
+
+    /// Where the observer's own files sit: the state folder itself.
     fn dir(home: &Path) -> PathBuf {
-        home.join(".claude").join("jawata-studio")
+        home.to_path_buf()
+    }
+
+    /// `observe_in` over the scratch folder's state folder.
+    fn obs(home: &TestDir, client: Client, payload: &str, config: Option<&HookConfig>) -> Outcome {
+        observe_in(Some(&state_of(home)), client, payload, config)
     }
 
     /// Sprint 28c D9 moved the slip to the TOOL lane. This hook discards the
@@ -465,7 +488,8 @@ mod tests {
         // The PRE side stamps, then the command changes a file. The route is
         // one the text tripwire's own header names as passing it: the path
         // arrives from a variable.
-        crate::javawatch::stamp_command_start(&home, "s1");
+        let state = state_of(&home);
+        crate::javawatch::stamp_command_start(&state, "s1");
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(work.join("Touched.java"), "class Touched {}").unwrap();
 
@@ -477,9 +501,9 @@ mod tests {
             "tool_response": {"stdout": ""}
         })
         .to_string();
-        let _ = observe_in(&home, Client::ClaudeCode, &p, None);
+        let _ = obs(&home,Client::ClaudeCode, &p, None);
 
-        let ledger = std::fs::read_to_string(crate::javawatch::ledger_path(&home))
+        let ledger = std::fs::read_to_string(crate::javawatch::ledger_path(&state))
             .expect("a miss the tripwire could not see is recorded");
         assert!(ledger.contains("Touched.java"), "the FILE: {ledger}");
         assert!(ledger.contains("printf"), "and the ROUTE: {ledger}");
@@ -488,19 +512,53 @@ mod tests {
         // write is expected, so nothing new is recorded — without this the
         // ledger is a list of every Java edit and a real miss is unfindable.
         let before = ledger.lines().count();
-        crate::editgate::open_window(&home, "s1", "authoring");
-        crate::javawatch::stamp_command_start(&home, "s1");
+        crate::editgate::open_window(&state, "s1", "authoring");
+        crate::javawatch::stamp_command_start(&state, "s1");
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(work.join("Touched.java"), "class Touched { int x; }").unwrap();
-        let _ = observe_in(&home, Client::ClaudeCode, &p, None);
+        let _ = obs(&home,Client::ClaudeCode, &p, None);
         assert_eq!(
             before,
-            std::fs::read_to_string(crate::javawatch::ledger_path(&home))
+            std::fs::read_to_string(crate::javawatch::ledger_path(&state))
                 .unwrap()
                 .lines()
                 .count(),
             "a declared write is not a miss"
         );
+    }
+
+    /// F5 (R-G6a): the observer reads the authoring window from the SAME folder the guard opens it in. Two sessions run one shell
+    /// command that changes a `.java` file; only the one with a window opened through `editgate::open_window` on the state folder
+    /// is excused, and nothing is written under a `.claude` folder.
+    #[test]
+    fn the_observer_sees_a_window_the_guard_opened_in_the_state_folder() {
+        let home = scratch("window-folder");
+        let state = state_of(&home);
+        let work = home.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+
+        crate::javawatch::stamp_command_start(&state, "with-window");
+        crate::javawatch::stamp_command_start(&state, "no-window");
+        crate::editgate::open_window(&state, "with-window", "authoring");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(work.join("Touched.java"), "class Touched {}").unwrap();
+
+        let doc = |session: &str, command: &str| {
+            serde_json::json!({
+                "session_id": session,
+                "cwd": work.display().to_string(),
+                "tool_input": {"command": command},
+            })
+        };
+        record_java_writes(&state, "with-window", &doc("with-window", "ran-inside"));
+        let ledger = crate::javawatch::ledger_path(&state);
+        assert!(!ledger.exists(), "a write inside a window the guard opened in the state folder is not a miss");
+
+        record_java_writes(&state, "no-window", &doc("no-window", "ran-outside"));
+        let body = std::fs::read_to_string(&ledger).expect("a write with no window is a miss");
+        assert_eq!(1, body.lines().count(), "one miss: {body}");
+        assert!(body.contains("ran-outside") && !body.contains("ran-inside"), "{body}");
+        assert!(!home.join(".claude").exists(), "no `.claude` folder is made");
     }
 
     /// A field pile carrying one shape at the nudge threshold — the state in
@@ -525,7 +583,7 @@ mod tests {
             timeout_ms: None,
             field_dir: Some(field_dir.to_string_lossy().into_owned()),
             recall_gate: None,
-            dup_gate: None, seats_dir: None, routes_file: None,
+            dup_gate: None, seats_dir: None, routes_file: None, state_dir: None,
         }
     }
 
@@ -552,7 +610,7 @@ mod tests {
         let field = home.join("field");
         let cfg = seed_field(&field);
 
-        let out = observe_in(&home, Client::ClaudeCode, &gate_payload(), Some(&cfg));
+        let out = obs(&home,Client::ClaudeCode, &gate_payload(), Some(&cfg));
 
         match out {
             Outcome::Emitted(s) => assert!(
@@ -588,7 +646,7 @@ mod tests {
             }),
         );
 
-        let out = observe_in(&home, Client::ClaudeCode, &p, Some(&cfg));
+        let out = obs(&home,Client::ClaudeCode, &p, Some(&cfg));
 
         match out {
             Outcome::Emitted(s) => {
@@ -613,7 +671,7 @@ mod tests {
         let cfg = seed_field(&field);
         let p = payload("mcp__jawata__search_symbols", serde_json::json!({"query": "Foo*"}));
 
-        let out = observe_in(&home, Client::ClaudeCode, &p, Some(&cfg));
+        let out = obs(&home,Client::ClaudeCode, &p, Some(&cfg));
 
         match out {
             Outcome::Emitted(s) => assert!(s.contains("/report"), "names /report: {s}"),
@@ -631,7 +689,7 @@ mod tests {
             "old_string": "x",
             "new_string": "y // jawata-fallback: one narrow reason"
         }));
-        let out = observe_in(&home, Client::ClaudeCode, &p, None);
+        let out = obs(&home,Client::ClaudeCode, &p, None);
         match out {
             Outcome::Emitted(s) => assert!(s.contains("jawata-fallback recorded"), "{s}"),
             other => panic!("a slip answers the steering, got {other:?}"),
@@ -650,7 +708,7 @@ mod tests {
             "old_string": "x",
             "new_string": "y // jawata-fallback: one narrow reason"
         }));
-        let _ = observe_in(&home, Client::ClaudeCode, &p, None);
+        let _ = obs(&home,Client::ClaudeCode, &p, None);
         let log = std::fs::read_to_string(dir(&home).join("outcomes.log")).unwrap();
         assert!(log.contains("\tslip\tEdit\tone narrow reason\tsession=s1\n"), "{log}");
         let report = crate::fallback_rate::read(&log, None, None);
@@ -666,7 +724,7 @@ mod tests {
             "tool_response": {"content": [{"text": "cat of a script: jawata-fallback: not a slip"}]}
         })
         .to_string();
-        let out = observe_in(&home, Client::ClaudeCode, &p, None);
+        let out = obs(&home,Client::ClaudeCode, &p, None);
         assert!(matches!(out, Outcome::Silent(SilenceReason::NothingToObserve)), "{out:?}");
         assert!(!dir(&home).join("outcomes.log").exists());
     }
@@ -678,12 +736,12 @@ mod tests {
             "command": "# jawata-fallback: why\ngrep -rn foo src/A.java"
         }));
         assert!(matches!(
-            observe_in(&home, Client::ClaudeCode, &hit, None),
+            obs(&home,Client::ClaudeCode, &hit, None),
             Outcome::Emitted(_)
         ));
         let no_marker = payload("Bash", serde_json::json!({"command": "grep foo src/A.java"}));
         assert!(matches!(
-            observe_in(&home, Client::ClaudeCode, &no_marker, None),
+            obs(&home,Client::ClaudeCode, &no_marker, None),
             Outcome::Silent(SilenceReason::NothingToObserve)
         ));
     }
@@ -703,7 +761,7 @@ mod tests {
             let p = payload("Bash", serde_json::json!({ "command": command }));
             assert!(
                 matches!(
-                    observe_in(&home, Client::ClaudeCode, &p, None),
+                    obs(&home,Client::ClaudeCode, &p, None),
                     Outcome::Silent(SilenceReason::NothingToObserve)
                 ),
                 "not a search tool, so not a slip: {command}"
@@ -717,7 +775,7 @@ mod tests {
         let real = payload("Bash", serde_json::json!({
             "command": "rg -n Foo src/Thing.java # jawata-fallback: a genuine reason"
         }));
-        assert!(matches!(observe_in(&home, Client::ClaudeCode, &real, None), Outcome::Emitted(_)));
+        assert!(matches!(obs(&home,Client::ClaudeCode, &real, None), Outcome::Emitted(_)));
     }
 
     /// C2 audit F4: the role table declares this live on Cursor, so a
@@ -736,7 +794,7 @@ mod tests {
             }
         })
         .to_string();
-        let out = observe_in(&home, Client::Cursor, &p, None);
+        let out = obs(&home,Client::Cursor, &p, None);
         assert!(
             matches!(out, Outcome::Silent(SilenceReason::RecordedNotInjected)),
             "Cursor records but cannot inject: {out:?}"
@@ -752,9 +810,9 @@ mod tests {
         std::fs::create_dir_all(d.join("trygate")).unwrap();
         std::fs::write(d.join("trygate").join("s1"), "fieldrecorder\n").unwrap();
         let grounded = payload("Read", serde_json::json!({"file_path": "/w/FieldRecorder.java"}));
-        observe_in(&home, Client::ClaudeCode, &grounded, None);
+        obs(&home,Client::ClaudeCode, &grounded, None);
         let ungrounded = payload("Read", serde_json::json!({"file_path": "/w/Elsewhere.java"}));
-        observe_in(&home, Client::ClaudeCode, &ungrounded, None);
+        obs(&home,Client::ClaudeCode, &ungrounded, None);
         let log = std::fs::read_to_string(d.join("outcomes.log")).unwrap();
         assert!(!log.contains("FieldRecorder.java"), "{log}");
         assert!(log.contains("\tread-ungrounded\t/w/Elsewhere.java"), "{log}");
@@ -767,7 +825,7 @@ mod tests {
         let edit = payload("Edit", serde_json::json!({
             "file_path": "/w/A.java", "old_string": "a", "new_string": "b"
         }));
-        observe_in(&home, Client::ClaudeCode, &edit, None);
+        obs(&home,Client::ClaudeCode, &edit, None);
         let inner = serde_json::json!({"success": true, "data": {"errorCount": 0}}).to_string();
         let gate = serde_json::json!({
             "tool_name": "mcp__jawata__compile_workspace", "session_id": "s1",
@@ -775,9 +833,9 @@ mod tests {
             "tool_response": {"content": [{"text": inner}]}
         })
         .to_string();
-        observe_in(&home, Client::ClaudeCode, &gate, None);
+        obs(&home,Client::ClaudeCode, &gate, None);
         let undo = payload("mcp__jawata__refactoring", serde_json::json!({"action": "undo"}));
-        observe_in(&home, Client::ClaudeCode, &undo, None);
+        obs(&home,Client::ClaudeCode, &undo, None);
         // S19-66: the edit feed is gone. The engine retired the kind it posted to (observe_edit, v3.3.1), so holding a
         // .java edit for a label was work whose every post was refused; nothing is held and the folder it used is never made.
         assert!(!d.join("editfeed").exists(), "an edit is held for a label that nobody reads");
@@ -793,7 +851,7 @@ mod tests {
             "old_string": "x",
             "new_string": "y // jawata-fallback: reason"
         }));
-        let out = observe_in(&home, Client::Cursor, &p, None);
+        let out = obs(&home,Client::Cursor, &p, None);
         assert!(
             matches!(out, Outcome::Silent(SilenceReason::RecordedNotInjected)),
             "Cursor cannot inject PostToolUse context — quiet by design, never dead: {out:?}"

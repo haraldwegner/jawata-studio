@@ -54,6 +54,7 @@
 #[cfg(test)]
 use crate::testdir::TestDir;
 
+use crate::state::StateDir;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -96,14 +97,10 @@ pub fn is_java_source(path: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Where a session's authoring window lives.
-///
-/// Mirrors the script generation exactly (`$HOME/.claude/jawata-studio/editgate/<session>`)
-/// so a window opened under either generation is honoured by the other — the
-/// cutover must not silently close a window the user already declared.
-pub fn window_path(home: &Path, session_id: &str) -> PathBuf {
-    home.join(".claude")
-        .join("jawata-studio")
+/// Where a session's authoring window lives: `editgate/<session>` under the hooks' state folder (28i R1.1 F5: the hook holds no
+/// path of its own, the deploy names the folder in `hook_config.json`).
+pub fn window_path(state: &StateDir, session_id: &str) -> PathBuf {
+    state.path()
         .join("editgate")
         .join(window_key(session_id, std::env::var("JAWATA_HIRE_PLAN").ok().as_deref()))
 }
@@ -124,8 +121,8 @@ pub fn window_key(session_id: &str, hire_plan: Option<&str>) -> String {
 /// Best effort by design: a window that cannot be recorded must not fail the
 /// user's command. The cost of not writing it is one more declaration later,
 /// which is an inconvenience; the cost of failing here is a blocked command.
-pub fn open_window(home: &Path, session_id: &str, reason: &str) {
-    let path = window_path(home, session_id);
+pub fn open_window(state: &StateDir, session_id: &str, reason: &str) {
+    let path = window_path(state, session_id);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -142,8 +139,8 @@ pub fn open_window(home: &Path, session_id: &str, reason: &str) {
 /// WINDOW — the gate then applies. Failing closed is right *here* and wrong in
 /// the guard as a whole: this decides whether to relax a rule, so an unreadable
 /// state must not relax it.
-pub fn window_is_open(home: &Path, session_id: &str) -> bool {
-    let path = window_path(home, session_id);
+pub fn window_is_open(state: &StateDir, session_id: &str) -> bool {
+    let path = window_path(state, session_id);
     let Ok(body) = std::fs::read_to_string(&path) else {
         return false;
     };
@@ -352,14 +349,14 @@ pub fn parse_declaration(reason: &str) -> Declaration {
 /// Record a one-use exception. Best effort, like the window: an exception that cannot be recorded
 /// simply does not open, which is the safe direction. The limits (one use, bounded time) live in
 /// [`crate::oneshot`], shared with every other record of this kind.
-pub fn open_exception(home: &Path, session_id: &str, tool: &str, failure: &str) {
-    crate::oneshot::open(home, session_id, "once", &[tool, failure]);
+pub fn open_exception(state: &StateDir, session_id: &str, tool: &str, failure: &str) {
+    crate::oneshot::open(state, session_id, "once", &[tool, failure]);
 }
 
 /// Consume the exception if it is fresh and names this tool. TAKING it is the point: the same
 /// declaration cannot cover a second edit.
-pub fn take_exception(home: &Path, session_id: &str, tool: &str) -> Option<String> {
-    crate::oneshot::take(home, session_id, "once", |f| f.first().is_some_and(|t| t == tool))
+pub fn take_exception(state: &StateDir, session_id: &str, tool: &str) -> Option<String> {
+    crate::oneshot::take(state, session_id, "once", |f| f.first().is_some_and(|t| t == tool))
         .and_then(|f| f.get(1).cloned())
 }
 
@@ -382,15 +379,15 @@ pub fn shaped_refusal(shape: &crate::editshape::Shape, edit_path: &str) -> Strin
 pub fn judge_shaped(
     shape: &crate::editshape::Shape,
     edit_path: &str,
-    home: Option<&Path>,
+    state: Option<&StateDir>,
     session_id: Option<&str>,
     enabled: bool,
 ) -> EditVerdict {
     if !enabled {
         return EditVerdict::Allowed("shape check switched off");
     }
-    if let (Some(home), Some(session)) = (home, session_id) {
-        if take_exception(home, session, shape.tool).is_some() {
+    if let (Some(state), Some(session)) = (state, session_id) {
+        if take_exception(state, session, shape.tool).is_some() {
             return EditVerdict::Allowed("a declared tool failure, used once");
         }
     }
@@ -609,26 +606,27 @@ mod tests {
     #[test]
     fn one_exception_covers_one_edit_of_its_own_tool_and_no_other() {
         let dir = TestDir::new("jawata-exception");
+        let state = StateDir::new(dir.to_path_buf());
         let shape = visibility_shape();
 
         // No exception: refused, by name.
-        match judge_shaped(&shape, "A.java", Some(&dir), Some("s"), true) {
+        match judge_shaped(&shape, "A.java", Some(&state), Some("s"), true) {
             EditVerdict::Denied(r) => assert!(r.contains(shape.tool) && r.contains(shape.call), "{r}"),
             other => panic!("{other:?}"),
         }
         // An exception for a DIFFERENT tool does not cover it, and is not spent by trying.
-        open_exception(&dir, "s", "rename_symbol", "refused to rename across two bundles");
-        assert!(matches!(judge_shaped(&shape, "A.java", Some(&dir), Some("s"), true), EditVerdict::Denied(_)));
-        assert!(take_exception(&dir, "s", "rename_symbol").is_some(), "still there for its own tool");
+        open_exception(&state, "s", "rename_symbol", "refused to rename across two bundles");
+        assert!(matches!(judge_shaped(&shape, "A.java", Some(&state), Some("s"), true), EditVerdict::Denied(_)));
+        assert!(take_exception(&state, "s", "rename_symbol").is_some(), "still there for its own tool");
         // The right tool: covered once, then refused.
-        open_exception(&dir, "s", shape.tool, "the visibility change was refused with no reason");
-        assert!(matches!(judge_shaped(&shape, "A.java", Some(&dir), Some("s"), true), EditVerdict::Allowed(_)));
-        assert!(matches!(judge_shaped(&shape, "A.java", Some(&dir), Some("s"), true), EditVerdict::Denied(_)));
+        open_exception(&state, "s", shape.tool, "the visibility change was refused with no reason");
+        assert!(matches!(judge_shaped(&shape, "A.java", Some(&state), Some("s"), true), EditVerdict::Allowed(_)));
+        assert!(matches!(judge_shaped(&shape, "A.java", Some(&state), Some("s"), true), EditVerdict::Denied(_)));
         // Another session never inherits it.
-        open_exception(&dir, "s", shape.tool, "the visibility change was refused with no reason");
-        assert!(matches!(judge_shaped(&shape, "A.java", Some(&dir), Some("other"), true), EditVerdict::Denied(_)));
+        open_exception(&state, "s", shape.tool, "the visibility change was refused with no reason");
+        assert!(matches!(judge_shaped(&shape, "A.java", Some(&state), Some("other"), true), EditVerdict::Denied(_)));
         // The control: the check switched off lets the same edit through.
-        assert!(matches!(judge_shaped(&shape, "A.java", Some(&dir), Some("other"), false), EditVerdict::Allowed(_)));
+        assert!(matches!(judge_shaped(&shape, "A.java", Some(&state), Some("other"), false), EditVerdict::Allowed(_)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -647,24 +645,38 @@ mod tests {
     #[test]
     fn a_window_expires_and_a_missing_or_torn_one_never_opens() {
         let dir = TestDir::new("jawata-editgate");
+        let state = StateDir::new(dir.to_path_buf());
 
-        assert!(!window_is_open(&dir, "no-such-session"), "a missing window is closed");
+        assert!(!window_is_open(&state, "no-such-session"), "a missing window is closed");
 
-        open_window(&dir, "s1", "adding a new class");
-        assert!(window_is_open(&dir, "s1"), "a fresh window is open");
+        open_window(&state, "s1", "adding a new class");
+        assert!(window_is_open(&state, "s1"), "a fresh window is open");
 
         // Expired: stamp it well past the TTL.
         let stale = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
             - WINDOW_TTL_SECS
             - 60;
-        std::fs::write(window_path(&dir, "s2"), format!("{stale}\told\n")).unwrap();
-        assert!(!window_is_open(&dir, "s2"), "an expired window is closed");
+        std::fs::write(window_path(&state, "s2"), format!("{stale}\told\n")).unwrap();
+        assert!(!window_is_open(&state, "s2"), "an expired window is closed");
 
         // Torn: unparseable stamp must NOT relax the gate.
-        std::fs::write(window_path(&dir, "s3"), "not-a-timestamp\tx\n").unwrap();
-        assert!(!window_is_open(&dir, "s3"), "a torn window is closed");
+        std::fs::write(window_path(&state, "s3"), "not-a-timestamp\tx\n").unwrap();
+        assert!(!window_is_open(&state, "s3"), "a torn window is closed");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_authoring_window_is_kept_under_the_state_folder() {
+        let dir = TestDir::new("jawata-editgate-state");
+        let state = StateDir::new(dir.to_path_buf());
+
+        open_window(&state, "s-state", "adding a new class");
+
+        let key = window_key("s-state", std::env::var("JAWATA_HIRE_PLAN").ok().as_deref());
+        assert!(dir.join("editgate").join(key).is_file(), "the window file is editgate/<session> under the state folder");
+        assert!(window_is_open(&state, "s-state"), "and it counts as open");
+        assert!(!dir.join(".claude").exists(), "nothing named .claude is made under the state folder");
     }
 }
 

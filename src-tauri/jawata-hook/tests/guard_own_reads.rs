@@ -24,11 +24,15 @@ fn guard_says(payload: &str, home: &std::path::Path) -> String {
     if !exe.exists() {
         std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
     }
-    std::fs::write(
-        dir.join("hook_config.json"),
-        r#"{"url":"http://127.0.0.1:1/mcp","token":"t","client":"cursor"}"#,
-    )
-    .expect("write the hook config");
+    // The state folder is the config's `state_dir`, inside the scratch home (a program with no `state_dir` keeps no state).
+    let state = home.join("state");
+    let config = serde_json::json!({
+        "url": "http://127.0.0.1:1/mcp",
+        "token": "t",
+        "client": "cursor",
+        "state_dir": state.display().to_string(),
+    });
+    std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
 
     let mut attempt = 0;
     let mut child = loop {
@@ -55,6 +59,7 @@ fn guard_says(payload: &str, home: &std::path::Path) -> String {
         .write_all(payload.as_bytes())
         .expect("write the payload");
     let status = child.wait().expect("the guard must terminate");
+    assert!(!home.join(".claude").exists(), "the guard must keep its state in the config's state_dir, not under HOME/.claude");
     assert_eq!(Some(0), status.code(), "a guard must never fail the client");
     let mut out = String::new();
     if let Some(mut o) = child.stdout.take() {

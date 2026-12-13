@@ -3474,6 +3474,8 @@ impl ManagerService {
         let rule_path = derive_rule_path(client, &path);
         // Sprint 16b/C: also target the client's always-loaded global file.
         let global_rule_path = derive_global_rule_path(client);
+        // Claude Code's presence is read here, before this deploy writes the rule files that create the folder.
+        let settings_path_at_start = derive_hook_settings_path(client);
 
         let mut validation_errors = Vec::new();
         if servers.is_empty() && !matches!(mode, DeployMode::Delete) {
@@ -3606,7 +3608,7 @@ impl ManagerService {
 
             // Sprint 18 Track 2 / Stage 9: strip the enforcement hook (Claude Code).
             if let (Some(settings_path), Some(guard_path)) =
-                (derive_hook_settings_path(client), managed_guard_script_path())
+                (settings_path_at_start.clone(), managed_guard_script_path())
             {
                 match remove_managed_hook(&settings_path, &guard_path, backup_before_write) {
                     Ok(true) => changed_sections.push("hook".into()),
@@ -3617,7 +3619,7 @@ impl ManagerService {
 
             // Sprint 22 (POST layer): strip the PostToolUse observer too.
             if let (Some(settings_path), Some(observer_path)) =
-                (derive_hook_settings_path(client), managed_observer_script_path())
+                (settings_path_at_start.clone(), managed_observer_script_path())
             {
                 match remove_managed_posthook(&settings_path, &observer_path, backup_before_write) {
                     Ok(true) => changed_sections.push("posthook".into()),
@@ -3629,7 +3631,7 @@ impl ManagerService {
             // Sprint 21 (v2.0): strip the knowledge PUSH hooks (SessionStart primer +
             // PreToolUse recall).
             if let (Some(settings_path), Some(primer_path)) =
-                (derive_hook_settings_path(client), managed_primer_script_path())
+                (settings_path_at_start.clone(), managed_primer_script_path())
             {
                 match remove_managed_primer(&settings_path, &primer_path, backup_before_write) {
                     Ok(true) => changed_sections.push("primer".into()),
@@ -3638,7 +3640,7 @@ impl ManagerService {
                 }
             }
             if let (Some(settings_path), Some(recall_path)) =
-                (derive_hook_settings_path(client), managed_recall_script_path())
+                (settings_path_at_start.clone(), managed_recall_script_path())
             {
                 match remove_managed_recall(&settings_path, &recall_path, backup_before_write) {
                     Ok(true) => changed_sections.push("recall".into()),
@@ -3648,7 +3650,7 @@ impl ManagerService {
             }
             // Sprint 21c (item D): strip the UserPromptSubmit recall too.
             if let (Some(settings_path), Some(userprompt_path)) =
-                (derive_hook_settings_path(client), managed_userprompt_script_path())
+                (settings_path_at_start.clone(), managed_userprompt_script_path())
             {
                 match remove_managed_userprompt(&settings_path, &userprompt_path, backup_before_write) {
                     Ok(true) => changed_sections.push("userprompt".into()),
@@ -3659,7 +3661,7 @@ impl ManagerService {
 
             // Sprint 26: strip the Stop gate.
             if let (Some(settings_path), Some(stop_path)) =
-                (derive_hook_settings_path(client), managed_stop_script_path())
+                (settings_path_at_start.clone(), managed_stop_script_path())
             {
                 match remove_managed_stop(&settings_path, &stop_path, backup_before_write) {
                     Ok(true) => changed_sections.push("stopGate".into()),
@@ -3885,10 +3887,11 @@ impl ManagerService {
                     // BECAUSE of the mirror of this bug: the Claude deploy used to be the
                     // only writer, so Cursor's binaries loaded NotConfigured and went
                     // silent. The same defect, pointing the other way, fixed on one side.
-                    match write_hook_config(hooks_dir, &server.url, &server.token,
+                    match write_hook_config_with_state(hooks_dir, &server.url, &server.token,
                         Some(server.field_dir.as_str()).filter(|d| !d.is_empty()),
                         Some(self.seats_dir().to_string_lossy().as_ref()),
-                        Some(server.routes_file.as_str())) {
+                        Some(server.routes_file.as_str()),
+                        Some(hooks_dir)) {
                         Ok(true) => changed_sections.push("hook_config".into()),
                         Ok(false) => {}
                         Err(error) => errors.push(error),
@@ -3916,6 +3919,13 @@ impl ManagerService {
                                     // install the Cursor lane already forbids.
                                     if retire_claude_script_generation(hooks_dir, HostPlatform::host()) {
                                         changed_sections.push("hook_scripts_retired".into());
+                                    }
+                                    if let Some(home) = agent_home() {
+                                        match migrate_old_claude_hooks_home(&home, hooks_dir, HostPlatform::host()) {
+                                            Ok(true) => changed_sections.push("hooks_migrated".into()),
+                                            Ok(false) => {}
+                                            Err(error) => errors.push(error),
+                                        }
                                     }
                                 }
                                 Err(error) => errors.push(error),
@@ -3947,7 +3957,7 @@ impl ManagerService {
         // (Claude Code only). Health URL = the deployed gateway `/mcp` URL so the
         // guard's liveness probe needs no config lookup.
         if let (Some(settings_path), Some(guard_path)) =
-            (derive_hook_settings_path(client), managed_guard_script_path())
+            (settings_path_at_start.clone(), managed_guard_script_path())
         {
             let health_url = servers
                 .first()
@@ -3971,7 +3981,7 @@ impl ManagerService {
         // Sprint 21a (item J): the observer now also bridges slips into the experience
         // store, so it bakes the resident URL + token like the push hooks.
         if let (Some(settings_path), Some(observer_path)) =
-            (derive_hook_settings_path(client), managed_observer_script_path())
+            (settings_path_at_start.clone(), managed_observer_script_path())
         {
             let (observer_url, observer_token) = servers
                 .first()
@@ -4028,7 +4038,7 @@ impl ManagerService {
             let regenerate = matches!(mode, DeployMode::Regenerate);
 
             if let (Some(settings_path), Some(primer_path)) =
-                (derive_hook_settings_path(client), managed_primer_script_path())
+                (settings_path_at_start.clone(), managed_primer_script_path())
             {
                 match write_managed_primer(
                     &settings_path,
@@ -4047,7 +4057,7 @@ impl ManagerService {
                 }
             }
             if let (Some(settings_path), Some(recall_path)) =
-                (derive_hook_settings_path(client), managed_recall_script_path())
+                (settings_path_at_start.clone(), managed_recall_script_path())
             {
                 match write_managed_recall(
                     &settings_path,
@@ -4069,7 +4079,7 @@ impl ManagerService {
             // deterministic keyword pass against the store; a single fitting fact is
             // injected as context, absence stays silent.
             if let (Some(settings_path), Some(userprompt_path)) =
-                (derive_hook_settings_path(client), managed_userprompt_script_path())
+                (settings_path_at_start.clone(), managed_userprompt_script_path())
             {
                 match write_managed_userprompt(
                     &settings_path,
@@ -4090,7 +4100,7 @@ impl ManagerService {
             // Sprint 26 (D5/D4): the Stop gate — the communication bounce +
             // the seat-gate block (Claude Code only; platform fact).
             if let (Some(settings_path), Some(stop_path)) =
-                (derive_hook_settings_path(client), managed_stop_script_path())
+                (settings_path_at_start.clone(), managed_stop_script_path())
             {
                 match write_managed_stop(
                     &settings_path,
@@ -5489,6 +5499,9 @@ fn derive_rule_path(client: &str, mcp_target_path: &str) -> Option<String> {
 ///   always loaded.
 /// - others → `None`: no confirmed always-loaded global file; don't guess a path.
 fn derive_global_rule_path(client: &str) -> Option<String> {
+    #[cfg(test)]
+    let home = test_home();
+    #[cfg(not(test))]
     let home = dirs::home_dir()?;
     match client {
         "claude" => Some(display_path(&home.join(".claude").join("CLAUDE.md"))),
@@ -6895,13 +6908,18 @@ fn build_client_mcp_json(client: &str, servers: &[ManagedDeployServer]) -> serde
 const FORWARDER_ROUTES_FILE: &str = "routes.json";
 const FORWARDER_PROGRAM: &str = if cfg!(windows) { "jawata-forwarder.exe" } else { "jawata-forwarder" };
 
+/// The folder under the studio's state folder that holds the forwarder program.
+fn forwarder_bin_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("bin")
+}
+
 /// Copies the one server's program, which ships beside the hook program, to a fixed place the agents' configs name. Unlinked first: a
 /// running session may be executing it.
 fn install_forwarder(state_dir: &Path) -> Result<PathBuf, String> {
     let source = forwarder_source()?;
-    let target = state_dir.join("bin").join(FORWARDER_PROGRAM);
+    let target = forwarder_bin_dir(state_dir).join(FORWARDER_PROGRAM);
     let copy = || -> std::io::Result<()> {
-        std::fs::create_dir_all(state_dir.join("bin"))?;
+        std::fs::create_dir_all(forwarder_bin_dir(state_dir))?;
         if target.exists() && std::fs::read(&target)? == std::fs::read(&source)? {
             return Ok(());
         }
@@ -7183,6 +7201,8 @@ fn legacy_sentinels(current: &str) -> Vec<String> {
     // Generation 2 — the `.sh` script this binary replaces, and its goja twin.
     if let Some(script) = SCRIPT_GENERATION.iter().find(|(binary, _)| *binary == current) {
         out.push(script.1.to_string());
+        // The hooks home: the same script written under <state>/jawata-studio/hooks/.
+        out.push(script.1.replacen("jawata-studio/", "jawata-studio/hooks/", 1));
         out.push(legacy_sentinel(script.1));
     }
     // Generation 1 — the pre-rebrand twin of the current name itself.
@@ -7340,6 +7360,9 @@ fn files_a_deploy_writes(client: &str, target_path: &str) -> Vec<String> {
     files
 }
 
+/// The Claude settings file, named only when Claude Code is installed here: the `.claude` folder of the home exists.
+/// "Installed" is read as that folder existing at the moment this is called, so a folder made later is seen by the next call.
+/// None for every other client, and for a Claude home with no `.claude` folder, so nothing is written under a home that has no Claude Code.
 fn derive_hook_settings_path(client: &str) -> Option<String> {
     if client != "claude" {
         return None;
@@ -7348,14 +7371,118 @@ fn derive_hook_settings_path(client: &str) -> Option<String> {
     let home = test_home();
     #[cfg(not(test))]
     let home = dirs::home_dir()?;
-    Some(display_path(&home.join(".claude").join("settings.json")))
+    let agent = home.join(".claude");
+    if !agent.is_dir() {
+        return None;
+    }
+    Some(display_path(&agent.join("settings.json")))
 }
 
-/// The managed Claude-side scripts dir `~/.claude/jawata-studio/`, with the Sprint-22b
-/// one-time legacy move: an existing `~/.claude/goja-studio/` (pre-rebrand deploys —
-/// scripts, trygate/editgate state, outcomes.log) is RENAMED to the new dir on first
-/// touch, never clobbered (if the new dir already exists, the old one is left alone).
-/// The redeploy then overwrites the scripts; the state/logs carry over.
+/// The folder of the Claude hook programs before the move to the studio's state folder (`<home>/.claude/jawata-studio`).
+/// Used only by [`migrate_old_claude_hooks_home`]; nothing else builds this path.
+const OLD_CLAUDE_HOOKS_HOME: &str = ".claude/jawata-studio";
+
+/// The home a Claude deploy reads (the stand-in home in test builds): the same home [`derive_hook_settings_path`] reads.
+fn agent_home() -> Option<PathBuf> {
+    #[cfg(test)]
+    let home = test_home();
+    #[cfg(not(test))]
+    let home = dirs::home_dir()?;
+    Some(home)
+}
+
+/// Moves a machine deployed before the hooks home existed onto the new folder (G4). The old programs and config are
+/// removed only when the new copy exists; the compaction note is moved (a new note keeps its value); nothing else in the
+/// old folder is touched, and the old folder itself stays. Answers whether anything was removed or moved.
+fn migrate_old_claude_hooks_home(home: &Path, new_hooks_home: &Path, platform: HostPlatform) -> Result<bool, String> {
+    let old = home.join(OLD_CLAUDE_HOOKS_HOME);
+    if !old.is_dir() {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for role in BINARY_LIVE_ROLES {
+        let name = role_binary_file_name_on(platform, role);
+        let old_program = old.join(&name);
+        if old_program.is_file() && new_hooks_home.join(&name).exists() {
+            fs::remove_file(&old_program)
+                .map_err(|error| format!("could not remove the old hook program {}: {error}", display_path(&old_program)))?;
+            changed = true;
+        }
+    }
+    let old_config = old.join("hook_config.json");
+    if old_config.is_file() && new_hooks_home.join("hook_config.json").exists() {
+        fs::remove_file(&old_config)
+            .map_err(|error| format!("could not remove the old hook config {}: {error}", display_path(&old_config)))?;
+        changed = true;
+    }
+    let old_note = old.join("autocompact-window");
+    if old_note.is_file() {
+        let new_note = new_hooks_home.join("autocompact-window");
+        if !new_note.exists() {
+            fs::copy(&old_note, &new_note)
+                .map_err(|error| format!("could not move the compaction note {}: {error}", display_path(&old_note)))?;
+        }
+        fs::remove_file(&old_note)
+            .map_err(|error| format!("could not remove the old compaction note {}: {error}", display_path(&old_note)))?;
+        changed = true;
+    }
+    // Generation-2 scripts are jawata's own retired files; nothing points at them any more.
+    for retired in [GUARD_SCRIPT_FILE, OBSERVER_SCRIPT_FILE, PRIMER_SCRIPT_FILE, RECALL_SCRIPT_FILE, USERPROMPT_SCRIPT_FILE, STOP_SCRIPT_FILE] {
+        let retired_path = old.join(retired);
+        if retired_path.is_file() {
+            fs::remove_file(&retired_path)
+                .map_err(|error| format!("could not remove the retired script {}: {error}", display_path(&retired_path)))?;
+            changed = true;
+        }
+    }
+    // Every other entry is hook state: copied when the new folder lacks it (the new one wins otherwise), then removed.
+    // Hook programs and the config keep their own rule above, so they are not copied here.
+    let entries = fs::read_dir(&old)
+        .map_err(|error| format!("could not read the old hooks folder {}: {error}", display_path(&old)))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("could not read the old hooks folder {}: {error}", display_path(&old)))?;
+        let name = entry.file_name();
+        let is_program = BINARY_LIVE_ROLES
+            .iter()
+            .any(|role| name.to_string_lossy() == role_binary_file_name_on(platform, role));
+        if is_program || name.to_string_lossy() == "hook_config.json" {
+            continue;
+        }
+        move_hook_state_entry(&entry.path(), &new_hooks_home.join(&name))?;
+        changed = true;
+    }
+    if fs::remove_dir(&old).is_ok() {
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// Moves one entry of the old hooks folder onto the new one (G6b). A folder is walked recursively; a file is copied
+/// only when the new folder lacks it (the new one wins), and the old entry is removed either way.
+fn move_hook_state_entry(from: &Path, to: &Path) -> Result<(), String> {
+    if from.is_dir() {
+        if !to.exists() {
+            fs::create_dir_all(to).map_err(|error| format!("could not create the state folder {}: {error}", display_path(to)))?;
+        }
+        let children = fs::read_dir(from).map_err(|error| format!("could not read the state folder {}: {error}", display_path(from)))?;
+        for child in children {
+            let child = child.map_err(|error| format!("could not read the state folder {}: {error}", display_path(from)))?;
+            move_hook_state_entry(&child.path(), &to.join(child.file_name()))?;
+        }
+        fs::remove_dir(from).map_err(|error| format!("could not remove the old state folder {}: {error}", display_path(from)))?;
+    } else {
+        if !to.exists() {
+            fs::copy(from, to).map_err(|error| format!("could not copy the state file {}: {error}", display_path(from)))?;
+        }
+        fs::remove_file(from).map_err(|error| format!("could not remove the old state file {}: {error}", display_path(from)))?;
+    }
+    Ok(())
+}
+
+/// The Claude hook folder: the hooks home of the studio's state folder
+/// (`config::claude_hooks_home`), where the six hook programs and `hook_config.json`
+/// are written. It is not under `~/.claude`, so a Claude deploy creates no agent folder.
+/// A pre-rebrand `~/.claude/goja-studio` is no longer moved (decision D3 of the chief engineer).
 /// The managed-scripts directory NAME, derived from a home dir. Pure.
 ///
 /// C6 audit round 3, N5: `claude_scripts_dir()` is not a path getter — it
@@ -7365,10 +7492,6 @@ fn derive_hook_settings_path(client: &str) -> Option<String> {
 /// install. It was a no-op here, which is why it passed unnoticed. A getter a
 /// test may call must not move the user's files, so the derivation is split out
 /// and the test uses THIS.
-fn claude_scripts_dir_under(home: &Path) -> PathBuf {
-    home.join(".claude").join("jawata-studio")
-}
-
 fn claude_scripts_dir() -> Option<PathBuf> {
     // A test run must never reach the person's real `~/.claude`: a deploy there writes
     // `hook_config.json` (endpoint, token, field folder) and the `settings.json` hook entries
@@ -7377,35 +7500,19 @@ fn claude_scripts_dir() -> Option<PathBuf> {
     // ONE fixed scratch folder (no per-run name, so runs cannot pile up), created on first use.
     #[cfg(test)]
     {
-        let dir = claude_scripts_dir_under(&test_home());
+        let dir = crate::config::claude_hooks_home(&test_home(), None);
         let _ = fs::create_dir_all(&dir);
         return Some(dir);
     }
     #[cfg(not(test))]
     {
-    let home = dirs::home_dir()?;
-    let new = claude_scripts_dir_under(&home);
-    let old = home.join(".claude").join("goja-studio"); // migration literal (exception class 3)
-    if old.exists() && !new.exists() {
-        match fs::rename(&old, &new) {
-            Ok(()) => eprintln!(
-                "[jawata-studio] migrated claude scripts dir: {} -> {}",
-                old.display(),
-                new.display()
-            ),
-            Err(e) => eprintln!(
-                "[jawata-studio] WARN: could not migrate claude scripts dir {} -> {}: {e}",
-                old.display(),
-                new.display()
-            ),
-        }
-    }
-    Some(new)
+        let home = dirs::home_dir()?;
+        Some(crate::config::claude_hooks_home(&home, crate::config::os_state_base()))
     }
 }
 
-/// Absolute path of the managed guard script jawata-studio writes + owns. Lives under
-/// `~/.claude/jawata-studio/` so the settings.json entry is a stable one-liner and all
+/// Absolute path of the managed guard script jawata-studio writes + owns. Lives in the
+/// Claude hooks home (the studio's state folder) so the settings.json entry is a stable one-liner and all
 /// the branching logic lives in a shell file we overwrite on every deploy.
 /// The managed script filenames, named ONCE. The production path functions and
 /// the linkage test both use these, so a rename cannot land in one and not the
@@ -7621,10 +7728,12 @@ HEALTH_URL="{health_url}"
 # version (derived from the install path). A "jawata vX can't do Y" entry is then a
 # versioned signal — scoring substrate + feature backlog. Rare (only on an explicit
 # fallback), so the version lookup cost is paid only then.
+# The folder this script sits in (the Claude hooks home, which is also the state folder).
+jawata_here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 jawata_log_fallback() {{
   ver="$(ls -1d "${{XDG_CACHE_HOME:-$HOME/.cache}}/jawata-studio/tools/jawata/current"/jawata-* 2>/dev/null | head -n1 | sed 's#.*/jawata-##')"
   [ -n "$ver" ] || ver="unknown"
-  dir="$HOME/.claude/jawata-studio"; mkdir -p "$dir" 2>/dev/null
+  dir="$jawata_here"; mkdir -p "$dir" 2>/dev/null
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
   printf '%s\t%s\tdeclared-fallback\t%s\n' "$ts" "$ver" "$1" >> "$dir/fallback.log" 2>/dev/null
 }}
@@ -7639,7 +7748,7 @@ tool_name="$(printf '%s' "$flat" | sed -n 's/.*"tool_name"[[:space:]]*:[[:space:
 # session_id. Later stages log jawata calls here and consult it to gate grep. Derived
 # once. An empty session_id (older clients) leaves the file empty → gates degrade open.
 session_id="$(printf '%s' "$flat" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
-jawata_state_dir="$HOME/.claude/jawata-studio/trygate"
+jawata_state_dir="$jawata_here/trygate"
 if [ -n "$session_id" ]; then jawata_state_file="$jawata_state_dir/$session_id"; else jawata_state_file=""; fi
 
 # v1.5.1 (Sprint 22 refinement): AUTHORING permit. Adding NEW Java code is authoring,
@@ -7648,7 +7757,7 @@ if [ -n "$session_id" ]; then jawata_state_file="$jawata_state_dir/$session_id";
 # So the clean escape for a structured Edit/Write — with no marker polluting the source —
 # is a SEPARATE declaration: run a Bash command containing 'jawata-author: <reason>' to open
 # a short, session-scoped authoring window; subsequent .java edits then pass and are logged.
-jawata_editgate_dir="$HOME/.claude/jawata-studio/editgate"
+jawata_editgate_dir="$jawata_here/editgate"
 if [ -n "$session_id" ]; then jawata_editgate="$jawata_editgate_dir/$session_id"; else jawata_editgate=""; fi
 if [ "$tool_name" = "Bash" ] && printf '%s' "$flat" | grep -qiE 'jawata-author:'; then
   ar="$(printf '%s' "$input" | sed -n 's/.*jawata-author:[[:space:]]*//p' | head -n1 | sed 's/\\.*//' | sed 's/".*//' | sed 's/[[:space:]]*$//' | head -c 200)"
@@ -8054,7 +8163,7 @@ fn remove_managed_hook(
 }
 
 /// Sprint 22 (POST layer): the PostToolUse observer. Reactive — PostToolUse cannot
-/// block — it appends three signals to `~/.claude/jawata-studio/outcomes.log` (the
+/// block — it appends three signals to `outcomes.log` in the Claude hooks home (the
 /// scoring substrate) and steers after a declared-fallback slip. Deterministic so a
 /// re-deploy is a byte-stable no-op.
 fn build_observer_script(mcp_url: &str, token: &str) -> String {
@@ -8068,7 +8177,9 @@ const OBSERVER_TEMPLATE: &str = r#"#!/usr/bin/env bash
 #   read-ungrounded a Read of a .java file not preceded by a JAWATA lookup this session
 #   verify          a compile/diagnostics/test event (correlates a preceding change)
 # Sprint 21a (item J): slips are also BRIDGED into the experience store as candidates.
-dir="$HOME/.claude/jawata-studio"; mkdir -p "$dir" 2>/dev/null
+# The folder this script sits in (the Claude hooks home, which is also the state folder).
+jawata_here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+dir="$jawata_here"; mkdir -p "$dir" 2>/dev/null
 log="$dir/outcomes.log"
 MCP_URL="__MCP_URL__"
 TOKEN="__TOKEN__"
@@ -8264,6 +8375,9 @@ fn seed_moved_seat_choices(file: &std::path::Path) -> Result<(), String> {
 }
 
 fn seats_brains_file() -> std::path::PathBuf {
+    #[cfg(test)]
+    let home = test_home();
+    #[cfg(not(test))]
     let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     home.join(".local").join("share").join("jawata").join("seats-brains")
 }
@@ -9887,6 +10001,7 @@ fn client_for_hooks_dir(hooks_dir: &Path) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn write_hook_config(
     hooks_dir: &Path,
     mcp_url: &str,
@@ -9894,6 +10009,20 @@ fn write_hook_config(
     field_dir: Option<&str>,
     seats_dir: Option<&str>,
     routes_file: Option<&str>,
+) -> Result<bool, String> {
+    write_hook_config_with_state(hooks_dir, mcp_url, token, field_dir, seats_dir, routes_file, None)
+}
+
+/// [`write_hook_config`] with the hook's state folder. `state_dir` names where
+/// the hook keeps its own state; when given it is written as the config's last field.
+fn write_hook_config_with_state(
+    hooks_dir: &Path,
+    mcp_url: &str,
+    token: &str,
+    field_dir: Option<&str>,
+    seats_dir: Option<&str>,
+    routes_file: Option<&str>,
+    state_dir: Option<&Path>,
 ) -> Result<bool, String> {
     let client = client_for_hooks_dir(hooks_dir);
     fs::create_dir_all(hooks_dir)
@@ -9922,7 +10051,16 @@ fn write_hook_config(
     if let (Some(file), Some(map)) = (routes_file.filter(|f| !f.is_empty()), body.as_object_mut()) {
         map.insert("routes_file".into(), serde_json::json!(file));
     }
-    let body = body.to_string();
+    let body = {
+        let mut text = body.to_string();
+        // The state folder goes LAST. serde_json writes its keys sorted, so the
+        // field is appended to the text rather than inserted into the map.
+        if let Some(dir) = state_dir {
+            text.pop(); // the closing brace
+            text.push_str(&format!(",\"state_dir\":{}}}", serde_json::json!(display_path(dir))));
+        }
+        text
+    };
 
     let target = hooks_dir.join("hook_config.json");
     if fs::read_to_string(&target).map(|existing| existing == body).unwrap_or(false) {
@@ -10451,7 +10589,7 @@ fn write_managed_stop(
         is_managed_stop_entry,
         backup_before_write,
     )?;
-    let window_changed = set_auto_compact_window(settings_path, backup_before_write)?;
+    let window_changed = set_auto_compact_window(settings_path, stop_path.parent().unwrap_or_else(|| Path::new(".")), backup_before_write)?;
     Ok(stop_changed || pre_changed || window_changed)
 }
 
@@ -10459,9 +10597,10 @@ fn write_managed_stop(
 /// which left too little room for one large step or a few pasted pictures; Claude Code caps the value at a smaller model's window.
 const AUTO_COMPACT_WINDOW: u64 = 900_000;
 
-/// The note beside the settings file that this studio set the window, and to what, so an undeploy takes back only its own.
-fn auto_compact_note(settings_path: &str) -> PathBuf {
-    Path::new(settings_path).parent().unwrap_or_else(|| Path::new(".")).join("jawata-studio").join("autocompact-window")
+/// The note in the hooks folder (the stop program's folder) that this studio set the window, and to what, so an undeploy takes back only its own.
+/// It is not beside the settings file, so a Claude deploy leaves nothing under `~/.claude`.
+fn auto_compact_note(hooks_dir: &Path) -> PathBuf {
+    hooks_dir.join("autocompact-window")
 }
 
 /// The settings file as an object; `None` when there is none to read or it does not parse, and then it is left alone.
@@ -10475,11 +10614,11 @@ fn write_settings(settings_path: &str, root: &serde_json::Value, backup_before_w
         crate::backups::backup_before_write(Path::new(settings_path))?;
     }
     let next = serde_json::to_string_pretty(root).map_err(|error| format!("failed serializing settings json: {error}"))?;
-    fs::write(settings_path, next).map_err(|error| format!("failed writing {settings_path}: {error}"))
+    fs::write(settings_path, format!("{next}\n")).map_err(|error| format!("failed writing {settings_path}: {error}"))
 }
 
 /// Sets the window where the person has set none of their own, by either name Claude Code reads.
-fn set_auto_compact_window(settings_path: &str, backup_before_write: bool) -> Result<bool, String> {
+fn set_auto_compact_window(settings_path: &str, hooks_dir: &Path, backup_before_write: bool) -> Result<bool, String> {
     let Some(mut root) = settings_object(settings_path) else {
         return Ok(false);
     };
@@ -10488,15 +10627,15 @@ fn set_auto_compact_window(settings_path: &str, backup_before_write: bool) -> Re
     }
     root["autoCompactWindow"] = serde_json::json!(AUTO_COMPACT_WINDOW);
     write_settings(settings_path, &root, backup_before_write)?;
-    let note = auto_compact_note(settings_path);
+    let note = auto_compact_note(hooks_dir);
     let _ = note.parent().map(fs::create_dir_all);
     fs::write(&note, AUTO_COMPACT_WINDOW.to_string()).map_err(|error| format!("failed writing {}: {error}", note.display()))?;
     Ok(true)
 }
 
 /// Takes the window back where the note says this studio set it and it still holds that value.
-fn remove_auto_compact_window(settings_path: &str, backup_before_write: bool) -> Result<bool, String> {
-    let note = auto_compact_note(settings_path);
+fn remove_auto_compact_window(settings_path: &str, hooks_dir: &Path, backup_before_write: bool) -> Result<bool, String> {
+    let note = auto_compact_note(hooks_dir);
     let Some(set) = fs::read_to_string(&note).ok().and_then(|text| text.trim().parse::<u64>().ok()) else {
         return Ok(false);
     };
@@ -10580,7 +10719,7 @@ fn remove_managed_stop(settings_path: &str, stop_path: &Path, backup_before_writ
         set_managed_hook_entry(settings_path, PRE_COMPACT_SECTION, None, is_managed_stop_entry, backup_before_write)?;
     let stop_changed =
         remove_managed_hook_section(settings_path, stop_path, "Stop", is_managed_stop_entry, backup_before_write)?;
-    let window_changed = remove_auto_compact_window(settings_path, backup_before_write)?;
+    let window_changed = remove_auto_compact_window(settings_path, stop_path.parent().unwrap_or_else(|| Path::new(".")), backup_before_write)?;
     Ok(pre_changed || stop_changed || window_changed)
 }
 
@@ -11281,7 +11420,7 @@ fn write_managed_cursor_hooks(
     //    URL and token baked into its text. The cutover to binaries moved the
     //    configuration mechanism and left the configuration behind — the same
     //    half-finished shape as the cutover itself.
-    if let Err(e) = write_hook_config(hooks_dir, mcp_url, token, field_dir, None, routes_file) {
+    if let Err(e) = write_hook_config_with_state(hooks_dir, mcp_url, token, field_dir, None, routes_file, claude_scripts_dir().as_deref()) {
         return Err(format!("failed writing the cursor hook config: {e}"));
     }
 
@@ -11668,7 +11807,7 @@ fn write_managed_antigravity_hooks(
     let mut object = read_antigravity_hooks(hooks_json)?.unwrap_or_default();
     let platform = HostPlatform::host();
     let field_dir = Some(server.field_dir.as_str()).filter(|d| !d.is_empty());
-    let config_changed = write_hook_config(hooks_dir, &server.url, &server.token, field_dir, seats_dir, Some(server.routes_file.as_str()))?;
+    let config_changed = write_hook_config_with_state(hooks_dir, &server.url, &server.token, field_dir, seats_dir, Some(server.routes_file.as_str()), claude_scripts_dir().as_deref())?;
     let binaries_changed = !deploy_hook_binaries(source, hooks_dir, BINARY_LIVE_ROLES, platform, &[])?.is_empty();
 
     let entry = antigravity_hook_entry(platform, hooks_dir);
@@ -11874,6 +12013,16 @@ fn aggregate_workspace_phase(phases: &[RuntimePhase]) -> RuntimePhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forwarder_target_for_a_stand_in_home_is_unchanged() {
+        let stand_in = Path::new("/tmp/standin-home");
+        let target = forwarder_bin_dir(&crate::config::studio_state_dir(stand_in, None)).join(FORWARDER_PROGRAM);
+        assert_eq!(
+            target,
+            Path::new("/tmp/standin-home/.local/state/jawata-studio/bin").join(FORWARDER_PROGRAM)
+        );
+    }
 
     /// z202: the value `Command::get_envs` lists for a variable that was removed is `None`.
     fn z202_removed(command: &std::process::Command, name: &str) -> bool {
@@ -12512,6 +12661,550 @@ mod tests {
             "Cursor's own hooks dir must say cursor, or its binaries load NotConfigured \
              and go silent: {body}"
         );
+    }
+
+    #[test]
+    fn write_hook_config_is_the_state_less_form_of_write_hook_config_with_state() {
+        // Pin of the extraction (green at once): with no state folder, the two
+        // functions write byte-identical hook_config.json.
+        let ta = unique_tempdir("hookcfg-pin-a");
+        let tb = unique_tempdir("hookcfg-pin-b");
+        let a = ta.child("hooks");
+        let b = tb.child("hooks");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+
+        write_hook_config(&a, "http://127.0.0.1:1/mcp", "t", Some("/f"), Some("/s"), Some("/r")).unwrap();
+        write_hook_config_with_state(
+            &b, "http://127.0.0.1:1/mcp", "t", Some("/f"), Some("/s"), Some("/r"), None,
+        ).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(a.join("hook_config.json")).unwrap(),
+            fs::read_to_string(b.join("hook_config.json")).unwrap(),
+            "write_hook_config must be write_hook_config_with_state with no state folder"
+        );
+    }
+
+    #[test]
+    fn the_global_rule_path_of_a_test_build_is_under_the_stand_in_home() {
+        assert_eq!(
+            derive_global_rule_path("claude"),
+            Some(display_path(&test_home().join(".claude").join("CLAUDE.md"))),
+            "a test build must never name the real home's CLAUDE.md"
+        );
+    }
+
+    #[test]
+    fn hook_config_carries_state_dir_when_given_and_is_unchanged_when_not() {
+        let ta = unique_tempdir("hookcfg-state-some");
+        let tb = unique_tempdir("hookcfg-state-none");
+        let a = ta.child("hooks");
+        let b = tb.child("hooks");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let state = Path::new("/tmp/standin-state");
+
+        write_hook_config_with_state(&a, "http://127.0.0.1:1/mcp", "t", None, None, None, Some(state)).unwrap();
+        let with = fs::read_to_string(a.join("hook_config.json")).unwrap();
+        assert!(
+            with.contains("\"state_dir\":\"/tmp/standin-state\"") && with.ends_with("\"state_dir\":\"/tmp/standin-state\"}"),
+            "with a state folder the config must carry it as its last field: {with}"
+        );
+
+        write_hook_config_with_state(&b, "http://127.0.0.1:1/mcp", "t", None, None, None, None).unwrap();
+        let without = fs::read_to_string(b.join("hook_config.json")).unwrap();
+        let plain = {
+            let tc = unique_tempdir("hookcfg-state-plain");
+            let c = tc.child("hooks");
+            fs::create_dir_all(&c).unwrap();
+            write_hook_config(&c, "http://127.0.0.1:1/mcp", "t", None, None, None).unwrap();
+            fs::read_to_string(c.join("hook_config.json")).unwrap()
+        };
+        assert_eq!(without, plain, "with no state folder the config must be the write_hook_config text");
+        assert!(!without.contains("state_dir"), "no state folder, no state_dir field: {without}");
+    }
+
+    #[test]
+    fn the_claude_deploy_lays_the_six_programs_and_the_config_in_the_hooks_home() {
+        let dir = unique_tempdir("claude-hooks-home");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        // The hook step runs only for a deploy that has a workspace server, so a project is registered.
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let config = dir.join("client-claude.json");
+        fs::write(&config, "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        let hooks_home = crate::config::claude_hooks_home(&test_home(), None);
+        for role in BINARY_LIVE_ROLES {
+            let program = hooks_home.join(role_binary_file_name_on(HostPlatform::host(), role));
+            assert!(program.exists(), "the {role} program is not in the hooks home: {program:?}");
+        }
+        let body = fs::read_to_string(hooks_home.join("hook_config.json")).unwrap();
+        assert!(
+            body.contains(&format!("\"state_dir\":\"{}\"", display_path(&hooks_home))),
+            "the Claude hook config must name the hooks home as its state folder: {body}"
+        );
+        assert!(
+            !test_home().join(".claude").join("jawata-studio").exists(),
+            "the Claude deploy must not lay anything in the old .claude/jawata-studio folder"
+        );
+    }
+
+    #[test]
+    fn the_claude_settings_file_is_named_only_when_the_agent_folder_exists() {
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        assert_eq!(None, derive_hook_settings_path("claude"), "no .claude folder, so no settings file is named");
+        fs::create_dir_all(&agent).unwrap();
+        let named = derive_hook_settings_path("claude").expect("the .claude folder exists, so the settings file is named");
+        assert!(Path::new(&named).ends_with(Path::new(".claude").join("settings.json")), "{named}");
+        let _ = fs::remove_dir_all(&agent);
+    }
+
+    /// Claude Code installed (its `.claude` folder exists): every jawata entry in the settings file names a program in the hooks home, and the six roles each have one.
+    #[test]
+    fn the_claude_settings_entries_name_the_hooks_home_and_no_entry_names_the_old_folder() {
+        let dir = unique_tempdir("claude-settings-hooks-home");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        // Claude Code is installed here, so its settings file is named; the hook step runs only for a deploy that has a workspace server.
+        fs::create_dir_all(test_home().join(".claude")).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let config = dir.join("client-claude.json");
+        fs::write(&config, "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        let settings_path = derive_hook_settings_path("claude").expect("Claude Code is installed, so its settings file is named");
+        let text = fs::read_to_string(&settings_path).unwrap();
+        let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let hooks_home = display_path(&crate::config::claude_hooks_home(&test_home(), None));
+        let mut commands: Vec<String> = Vec::new();
+        for entries in root["hooks"].as_object().expect("the settings file holds hooks").values() {
+            commands.extend(commands_of(entries.as_array().cloned().unwrap_or_default().as_slice()));
+        }
+        for command in commands.iter().filter(|c| c.contains("jawata-hook-")) {
+            assert!(command.starts_with(&hooks_home), "a jawata entry names a program outside the hooks home: {command}");
+        }
+        assert!(!text.contains("/.claude/jawata-studio"), "no entry names the old folder: {text}");
+        for role in ["guard", "observer", "primer", "recall", "userprompt", "stop"] {
+            let name = format!("jawata-hook-{role}");
+            assert!(commands.iter().any(|c| c.contains(&name)), "no entry for {role}: {commands:?}");
+        }
+        fs::remove_dir_all(test_home().join(".claude")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A test build keeps its seat-choices file under the stand-in home, never the machine's real home.
+    #[test]
+    fn the_seat_choices_file_of_a_test_build_is_under_the_stand_in_home() {
+        let expected = test_home().join(".local").join("share").join("jawata").join("seats-brains");
+        assert!(seats_brains_file() == expected, "the seat choices file is under the stand-in home");
+    }
+
+    /// A client that keeps nothing under the agent folder (codex keeps its own TOML): its deploy creates no `.claude` folder
+    /// under the stand-in home, and still lays the hook programs and their config in the hooks home.
+    #[test]
+    fn a_deploy_for_a_client_that_keeps_nothing_under_the_agent_folder_creates_no_agent_folder() {
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        let dir = unique_tempdir("codex-no-agent-folder");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets = crate::config::DeployTargetFlags {
+            cursor: false,
+            claude: false,
+            codex: true,
+            copilot_cli: false,
+            vscode: false,
+            antigravity: false,
+        };
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        // codex's own config file, in the scratch folder (config.rs names it client-codex.toml under a test store).
+        fs::write(dir.join("client-codex.toml"), "").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["codex".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        assert!(!agent.exists(), "a codex deploy must not create a .claude folder under the stand-in home");
+        let hooks_home = crate::config::claude_hooks_home(&test_home(), None);
+        for role in BINARY_LIVE_ROLES {
+            let program = hooks_home.join(role_binary_file_name_on(HostPlatform::host(), role));
+            assert!(program.exists(), "the {role} program is not in the hooks home");
+        }
+        let body = fs::read_to_string(hooks_home.join("hook_config.json")).unwrap();
+        assert!(body.contains("\"state_dir\""), "the hook config must name its state folder");
+    }
+
+    /// Claude Code not installed (no `.claude` folder): the deploy writes no settings file and no jawata folder under `.claude`.
+    #[test]
+    fn a_claude_deploy_without_an_agent_folder_writes_no_settings_file_and_no_jawata_folder_under_it() {
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        let dir = unique_tempdir("claude-no-agent-folder");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let config = dir.join("client-claude.json");
+        fs::write(&config, "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        let names: Vec<String> = fs::read_dir(&agent).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+        eprintln!("CLAUDE_FOLDER_AFTER_DEPLOY {names:?}");
+        assert!(!agent.join("settings.json").exists(), "no Claude Code folder, so no settings file");
+        assert!(!agent.join("jawata-studio").exists(), "no jawata folder under the agent folder");
+        let _ = fs::remove_dir_all(&agent);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_claude_deploy_registers_the_hooks_once_the_agent_folder_exists() {
+        // The first deploy on a box without Claude Code creates CLAUDE.md, and so the folder;
+        // the second deploy then finds the folder and registers the hooks.
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        let dir = unique_tempdir("claude-second-deploy");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let config = dir.join("client-claude.json");
+        fs::write(&config, "{}").unwrap();
+
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let first = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        first.expect("first deploy");
+        assert!(!agent.join("settings.json").exists(), "first deploy: no Claude Code folder yet, so no settings file");
+
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let second = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        second.expect("second deploy");
+        let text = fs::read_to_string(agent.join("settings.json")).expect("second deploy: settings file exists");
+        let hooks_home = crate::config::claude_hooks_home(&test_home(), None).display().to_string();
+        assert!(text.contains(&hooks_home), "second deploy: a managed hook entry names the hooks home {hooks_home}");
+
+        let _ = fs::remove_dir_all(&agent);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_migration_removes_the_old_programs_and_config_only_when_the_new_ones_exist() {
+        let home = unique_tempdir("g4-migrate-programs");
+        let old = home.join(".claude").join("jawata-studio");
+        fs::create_dir_all(&old).unwrap();
+        for role in BINARY_LIVE_ROLES {
+            fs::write(old.join(role_binary_file_name_on(HostPlatform::host(), role)), b"old").unwrap();
+        }
+        fs::write(old.join("hook_config.json"), b"{}").unwrap();
+        fs::write(old.join("outcomes.log"), b"keep").unwrap();
+        let new = crate::config::claude_hooks_home(&home, None);
+        fs::create_dir_all(&new).unwrap();
+
+        // The new folder is empty: the programs and config stay, but the state (the log) moves.
+        assert_eq!(Ok(true), migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()));
+        for role in BINARY_LIVE_ROLES {
+            assert!(old.join(role_binary_file_name_on(HostPlatform::host(), role)).exists(), "old {role} kept while the new one is missing");
+        }
+        assert!(old.join("hook_config.json").exists(), "old config kept while the new config is missing");
+
+        // The new programs and config exist: the old ones go, the log stays.
+        for role in BINARY_LIVE_ROLES {
+            fs::write(new.join(role_binary_file_name_on(HostPlatform::host(), role)), b"new").unwrap();
+        }
+        fs::write(new.join("hook_config.json"), b"{}").unwrap();
+        assert_eq!(Ok(true), migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()));
+        for role in BINARY_LIVE_ROLES {
+            assert!(!old.join(role_binary_file_name_on(HostPlatform::host(), role)).exists(), "old {role} removed");
+        }
+        assert!(!old.join("hook_config.json").exists(), "old config removed");
+        assert!(new.join("outcomes.log").exists(), "the log is moved to the new folder once the new programs exist");
+
+        // A second call changes nothing.
+        assert_eq!(Ok(false), migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()));
+    }
+
+    #[test]
+    fn the_migration_moves_the_compaction_note_and_every_state_file() {
+        // No new note yet: the old note's value moves across, the old note goes, the transcript moves too.
+        let home = unique_tempdir("g4-migrate-note");
+        let old = home.join(".claude").join("jawata-studio");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("autocompact-window"), b"900000").unwrap();
+        fs::write(old.join("transcript"), b"t").unwrap();
+        let new = crate::config::claude_hooks_home(&home, None);
+        fs::create_dir_all(&new).unwrap();
+        assert_eq!(Ok(true), migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()));
+        assert_eq!(Some("900000".to_string()), fs::read_to_string(new.join("autocompact-window")).ok(), "the new note holds the old value");
+        assert!(!old.join("autocompact-window").exists(), "the old note is gone");
+        assert_eq!(Some("t".to_string()), fs::read_to_string(new.join("transcript")).ok(), "the transcript is moved to the new folder with its bytes");
+
+        // A new note already exists: its value stays, the old note still goes.
+        let home2 = unique_tempdir("g4-migrate-note-existing");
+        let old2 = home2.join(".claude").join("jawata-studio");
+        fs::create_dir_all(&old2).unwrap();
+        fs::write(old2.join("autocompact-window"), b"900000").unwrap();
+        let new2 = crate::config::claude_hooks_home(&home2, None);
+        fs::create_dir_all(&new2).unwrap();
+        fs::write(new2.join("autocompact-window"), b"800000").unwrap();
+        migrate_old_claude_hooks_home(&home2, &new2, HostPlatform::host()).unwrap();
+        assert_eq!(Some("800000".to_string()), fs::read_to_string(new2.join("autocompact-window")).ok(), "the new note keeps its value");
+        assert!(!old2.join("autocompact-window").exists(), "the old note is removed");
+    }
+
+    #[test]
+    fn the_migration_copies_the_state_files_and_folders_and_removes_the_empty_old_folder() {
+        let home = unique_tempdir("g6b-migrate-state");
+        let old = home.join(".claude").join("jawata-studio");
+        fs::create_dir_all(old.join("editgate")).unwrap();
+        fs::create_dir_all(old.join("areamemo").join("s2")).unwrap();
+        fs::write(old.join("outcomes.log"), b"log").unwrap();
+        fs::write(old.join("editgate").join("s1"), b"w").unwrap();
+        fs::write(old.join("areamemo").join("s2").join("p"), b"1").unwrap();
+        fs::write(old.join("pretooluse-guard.sh"), b"#!/bin/sh").unwrap();
+        for role in BINARY_LIVE_ROLES {
+            fs::write(old.join(role_binary_file_name_on(HostPlatform::host(), role)), b"old").unwrap();
+        }
+        fs::write(old.join("hook_config.json"), b"{}").unwrap();
+        let new = crate::config::claude_hooks_home(&home, None);
+        fs::create_dir_all(&new).unwrap();
+        for role in BINARY_LIVE_ROLES {
+            fs::write(new.join(role_binary_file_name_on(HostPlatform::host(), role)), b"new").unwrap();
+        }
+        fs::write(new.join("hook_config.json"), b"{}").unwrap();
+
+        assert_eq!(Ok(true), migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()));
+        assert_eq!(Some("log".to_string()), fs::read_to_string(new.join("outcomes.log")).ok(), "the outcomes log is in the new folder with its bytes");
+        assert_eq!(Some("w".to_string()), fs::read_to_string(new.join("editgate").join("s1")).ok(), "the edit gate state is in the new folder with its bytes");
+        assert_eq!(Some("1".to_string()), fs::read_to_string(new.join("areamemo").join("s2").join("p")).ok(), "the area memo state is in the new folder with its bytes");
+        assert!(!old.exists(), "the old folder is removed once it is empty");
+        assert!(home.join(".claude").exists(), "the .claude folder itself is never touched");
+        assert_eq!(Ok(false), migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()), "a second call changes nothing");
+    }
+
+    #[test]
+    fn a_state_file_that_exists_in_the_new_folder_wins() {
+        let home = unique_tempdir("g6b-migrate-state-wins");
+        let old = home.join(".claude").join("jawata-studio");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("outcomes.log"), b"old").unwrap();
+        let new = crate::config::claude_hooks_home(&home, None);
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("outcomes.log"), b"new").unwrap();
+        migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()).unwrap();
+        assert_eq!(Some("new".to_string()), fs::read_to_string(new.join("outcomes.log")).ok(), "the new state file wins");
+        assert!(!old.join("outcomes.log").exists(), "the old state file is removed");
+    }
+
+    #[test]
+    fn the_fallback_scripts_keep_their_state_beside_themselves() {
+        for (name, text) in [
+            ("the guard script", build_guard_script("http://127.0.0.1:8890/mcp")),
+            ("the observer script", build_observer_script("http://127.0.0.1:8890/mcp", "tok")),
+        ] {
+            assert!(!text.contains(".claude"), "{name} still names the .claude folder");
+            assert!(text.contains("dirname \"$0\""), "{name} takes its own folder from $0");
+        }
+    }
+
+    #[test]
+    fn the_guard_path_in_the_seat_text_is_the_folder_the_deploy_writes_to() {
+        let guard = crate::conductor::guard_path_under(&test_home(), None, false);
+        assert!(guard.starts_with("$HOME/"), "the seat text names the guard with $HOME: {guard}");
+        let in_seat_text = format!("{}/{}", display_path(&test_home()), &guard["$HOME/".len()..]);
+        let deployed = display_path(&claude_scripts_dir().unwrap().join("jawata-hook-guard"));
+        assert_eq!(in_seat_text, deployed, "the seat text and the deploy name the same folder");
+    }
+
+    #[test]
+    fn the_migration_does_nothing_without_an_old_folder() {
+        let home = unique_tempdir("g4-migrate-none");
+        let new = crate::config::claude_hooks_home(&home, None);
+        assert_eq!(Ok(false), migrate_old_claude_hooks_home(&home, &new, HostPlatform::host()));
+        assert!(!home.join(".claude").exists(), "no .claude folder is created by the migration");
+    }
+
+    #[test]
+    fn a_deploy_over_an_old_install_moves_it_rewrites_the_entries_and_a_second_deploy_changes_nothing() {
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        let dir = unique_tempdir("g4-old-install");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let config = dir.join("client-claude.json");
+        fs::write(&config, "{}").unwrap();
+
+        // The old install: six programs, the old config, a log that must stay, an old note, and settings entries that name the old programs.
+        assert_eq!(6, BINARY_LIVE_ROLES.len());
+        let old = agent.join("jawata-studio");
+        fs::create_dir_all(&old).unwrap();
+        for role in BINARY_LIVE_ROLES {
+            fs::write(old.join(role_binary_file_name_on(HostPlatform::host(), role)), b"old").unwrap();
+        }
+        fs::write(old.join("hook_config.json"), b"{}").unwrap();
+        fs::write(old.join("outcomes.log"), b"keep").unwrap();
+        fs::write(old.join("autocompact-window"), b"900000").unwrap();
+        // Each role's entry sits in the section its writer manages: a section writer removes only its own section's managed entries.
+        let event_of = |role: &str| match role {
+            "jawata-hook-primer" => "SessionStart",
+            "jawata-hook-userprompt" => "UserPromptSubmit",
+            "jawata-hook-recall" | "jawata-hook-guard" => "PreToolUse",
+            "jawata-hook-observer" => "PostToolUse",
+            "jawata-hook-stop" => "Stop",
+            other => panic!("no section known for {other}"),
+        };
+        let mut hooks = serde_json::Map::new();
+        for role in BINARY_LIVE_ROLES {
+            let command = display_path(&old.join(role_binary_file_name_on(HostPlatform::host(), role)));
+            let entry = serde_json::json!({"hooks": [{"type": "command", "command": command}]});
+            hooks.entry(event_of(role).to_string()).or_insert_with(|| serde_json::json!([])).as_array_mut().unwrap().push(entry);
+        }
+        fs::write(agent.join("settings.json"), serde_json::json!({"hooks": hooks}).to_string()).unwrap();
+
+        let new = crate::config::claude_hooks_home(&test_home(), None);
+        let deploy = |service: &ManagerService| {
+            TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+            let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+            TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+            result.expect("deployed");
+        };
+        deploy(&service);
+
+        for role in BINARY_LIVE_ROLES {
+            assert!(!old.join(role_binary_file_name_on(HostPlatform::host(), role)).exists(), "old {role} is gone");
+            assert!(new.join(role_binary_file_name_on(HostPlatform::host(), role)).exists(), "new {role} is there");
+        }
+        assert!(!old.join("hook_config.json").exists(), "old config is gone");
+        assert!(new.join("hook_config.json").exists(), "new config is there");
+        assert_eq!(Some("keep".to_string()), fs::read_to_string(new.join("outcomes.log")).ok(), "outcomes.log is in the new folder with its bytes");
+        assert!(!old.exists(), "the old folder is removed once it is empty");
+        assert!(!old.join("autocompact-window").exists(), "old note is gone");
+        assert!(new.join("autocompact-window").exists(), "new note is there");
+        let after_first = fs::read_to_string(agent.join("settings.json")).unwrap();
+        assert!(!after_first.contains("/.claude/jawata-studio/jawata-hook-"), "no settings entry names an old program");
+        for role in BINARY_LIVE_ROLES {
+            let program = display_path(&new.join(role_binary_file_name_on(HostPlatform::host(), role)));
+            // The stop program is registered in two sections, Stop and PreCompact; every other role in one.
+            let expected = if *role == "jawata-hook-stop" { 2 } else { 1 };
+            assert_eq!(expected, after_first.matches(&program).count(), "the managed entries for {role}");
+        }
+
+        let names = |folder: &Path| {
+            let mut names: Vec<String> = fs::read_dir(folder).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+            names.sort();
+            names
+        };
+        let (old_names, new_names) = (names(&old), names(&new));
+        let hook_config = fs::read_to_string(new.join("hook_config.json")).unwrap();
+        deploy(&service);
+        assert_eq!(after_first, fs::read_to_string(agent.join("settings.json")).unwrap(), "a second deploy leaves settings.json unchanged");
+        assert_eq!(hook_config, fs::read_to_string(new.join("hook_config.json")).unwrap(), "a second deploy leaves hook_config.json unchanged");
+        assert_eq!(old_names, names(&old), "a second deploy leaves the old folder's names unchanged");
+        assert_eq!(new_names, names(&new), "a second deploy leaves the new folder's names unchanged");
+
+        let _ = fs::remove_dir_all(&agent);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -14732,6 +15425,7 @@ mod tests {
     /// and says so for a line it did not write (the person's own text), because only the person can change that line.
     #[test]
     fn a_deploy_names_a_line_that_still_names_an_old_workspace_server() {
+        fs::create_dir_all(test_home().join(".claude")).unwrap();
         let dir = unique_tempdir("one-server-old-name");
         let service = service_over(&dir);
         let jar = dir.join("jawata.jar");
@@ -15879,6 +16573,7 @@ mod tests {
 
     #[test]
     fn hook_settings_path_is_claude_only() {
+        fs::create_dir_all(test_home().join(".claude")).unwrap();
         assert!(
             derive_hook_settings_path("claude")
                 .map(|p| p.ends_with("settings.json"))
@@ -16794,6 +17489,41 @@ mod tests {
         assert!(!remove_managed_antigravity_hooks(&hooks_json, &hooks_dir, false).unwrap(), "it never held ours");
     }
 
+    #[test]
+    fn antigravity_hook_config_names_the_claude_hooks_home_as_state_dir() {
+        let (_dir, config, _mcp, source) = antigravity_config("agy-state-dir");
+        let hooks_json = config.join("hooks.json");
+        std::fs::write(&hooks_json, PERSONS_HOOK).unwrap();
+        let td = unique_tempdir("agy-state-dir-hooks");
+        let hooks_dir = td.child("hooks");
+        write_managed_antigravity_hooks(&hooks_json, &hooks_dir, Some(&source), &agy_server(), None, false, false).unwrap();
+
+        let body = std::fs::read_to_string(hooks_dir.join("hook_config.json")).unwrap();
+        let expected = display_path(&crate::config::claude_hooks_home(&test_home(), None));
+        assert!(
+            body.contains(&format!("\"state_dir\":\"{expected}\"")),
+            "the Antigravity hook config must name the Claude hooks home as its state folder: {body}"
+        );
+    }
+
+    #[test]
+    fn cursor_hook_config_names_the_claude_hooks_home_as_state_dir() {
+        let td = unique_tempdir("cursor-state-dir");
+        let cursor = td.child(".cursor");
+        fs::create_dir_all(&cursor).unwrap();
+        let hooks_json = cursor.join("hooks.json");
+        let hooks_path = hooks_json.to_string_lossy().to_string();
+        let hooks_dir = cursor.join("hooks");
+        write_managed_cursor_hooks(&hooks_path, &hooks_dir, "http://127.0.0.1:8899/mcp", "tok", None, None, false, false).unwrap();
+
+        let body = fs::read_to_string(hooks_dir.join("hook_config.json")).unwrap();
+        let expected = display_path(&crate::config::claude_hooks_home(&test_home(), None));
+        assert!(
+            body.contains(&format!("\"state_dir\":\"{expected}\"")),
+            "the Cursor hook config must name the Claude hooks home as its state folder: {body}"
+        );
+    }
+
     /// The wiring: the deploy of the Antigravity client installs the hook, and its undeploy retires it.
     #[test]
     fn the_antigravity_deploy_installs_the_guard_hook_and_the_undeploy_retires_it() {
@@ -17602,6 +18332,30 @@ mod tests {
         assert_eq!(None, window_of(&settings), "what the studio set goes");
         assert!(std::fs::read_to_string(&settings).unwrap().contains("dark"), "and the person's other settings stay");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_compaction_note_is_kept_in_the_stop_programs_folder_not_beside_the_settings_file() {
+        let a = unique_tempdir("compact-note-settings");
+        let b = unique_tempdir("compact-note-stop");
+        let settings = a.join("settings.json");
+        std::fs::write(&settings, r#"{"theme":"dark"}"#).unwrap();
+        let stop = b.join("jawata-hook-stop");
+        std::fs::write(&stop, b"\x7fELF fake role binary").unwrap();
+        let s = settings.to_str().unwrap();
+        write_managed_stop(s, &stop, "http://u/mcp", "t", false, false).unwrap();
+        assert!(!a.join("jawata-studio").exists(), "no note lands beside the settings file");
+        assert_eq!(Some(900_000), window_of(&settings));
+        assert_eq!(
+            "900000",
+            std::fs::read_to_string(b.join("autocompact-window")).unwrap().trim(),
+            "the note is in the stop program's folder"
+        );
+        remove_managed_stop(s, &stop, false).unwrap();
+        assert!(!b.join("autocompact-window").exists(), "the note goes with the undeploy");
+        assert_eq!(None, window_of(&settings), "what the studio set goes");
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     #[test]
@@ -18447,6 +19201,16 @@ mod tests {
     }
 
     #[test]
+    fn claude_scripts_dir_is_the_hooks_home_and_creates_no_agent_folder() {
+        let dir = claude_scripts_dir().expect("a test build resolves a scripts dir");
+        assert_eq!(dir, crate::config::claude_hooks_home(&test_home(), None),
+            "the Claude scripts dir is the hooks home of the studio's state folder");
+        assert!(dir.is_dir(), "the hooks home exists after the call");
+        assert!(!test_home().join(".claude").exists(),
+            "a test build creates no .claude folder under the stand-in home");
+    }
+
+    #[test]
     fn the_production_path_functions_write_what_the_predicates_look_for() {
         // C6 audit round 2, N1 — THE LAST LINK, and the one closest to
         // production. managed_*_script_path() decides the filename that appears
@@ -18465,11 +19229,11 @@ mod tests {
         // here would invoke claude_scripts_dir(), which renames a pre-rebrand
         // directory as a side effect — so `cargo test` would migrate the
         // developer's actual home (C6 audit round 3, N5). The filenames below
-        // are the ones those functions append, and the assertion is that each
-        // contains its predicate's sentinel; a rename in the production
+        // are the ones those functions append, and the assertion is that the
+        // entry naming each one is recognised by its predicate; a rename in the production
         // function still has to be mirrored here, and the control proves it.
         let home = std::path::Path::new("/fake-home");
-        let dir = claude_scripts_dir_under(home);
+        let dir = crate::config::claude_hooks_home(home, None);
         let paths: Vec<(&str, Option<PathBuf>)> = vec![
             ("jawata-hook-guard", Some(dir.join(GUARD_SCRIPT_FILE))),
             ("jawata-hook-observer", Some(dir.join(OBSERVER_SCRIPT_FILE))),
@@ -18493,12 +19257,42 @@ mod tests {
                 .unwrap_or_else(|| panic!("{binary} has no generation-2 row"))
                 .1;
             let shown = display_path(&path);
+            // Behavioural check: the entry the deploy writes for this script,
+            // shaped as the settings file holds it, must be recognised by the
+            // predicate that decides whether a deploy replaces it.
+            let entry = serde_json::json!({"hooks":[{"type":"command","command": shown}]});
             assert!(
-                shown.contains(sentinel),
-                "{binary}: the deploy writes {shown}, which does NOT contain the sentinel \
-                 {sentinel} its own predicate matches on. Every deploy would append another \
+                entry_is_managed_any_generation(&entry, binary),
+                "{binary}: the deploy writes {shown}, which its own predicate does NOT \
+                 recognise (sentinel {sentinel}). Every deploy would append another \
                  entry and undeploy would leave them all."
             );
+        }
+    }
+
+    #[test]
+    fn an_entry_naming_a_script_in_the_old_folder_is_still_managed() {
+        // Characterization (green from the start): an install written before the
+        // hooks home existed names the script under .claude/jawata-studio/, and
+        // that entry must still be recognised so an upgrade replaces it.
+        for (binary, sentinel) in SCRIPT_GENERATION {
+            let file = sentinel.rsplit('/').next().unwrap();
+            let command = format!("/home/x/.claude/jawata-studio/{file}");
+            let entry = serde_json::json!({"hooks":[{"type":"command","command": command}]});
+            assert!(entry_is_managed_any_generation(&entry, binary),
+                "{binary}: the old-folder entry {command} is not recognised");
+        }
+    }
+
+    #[test]
+    fn an_entry_naming_a_role_binary_in_the_old_folder_is_still_managed() {
+        // Characterization (green from the start): a role-named binary written
+        // under the old .claude/jawata-studio/ folder is recognised for its role.
+        for role in BINARY_LIVE_ROLES {
+            let command = format!("/home/x/.claude/jawata-studio/{role}");
+            let entry = serde_json::json!({"hooks":[{"type":"command","command": command}]});
+            assert!(entry_is_managed_any_generation(&entry, role),
+                "{role}: the old-folder entry {command} is not recognised");
         }
     }
 

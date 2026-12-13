@@ -14,14 +14,16 @@ use crate::testdir::TestDir;
 
 use std::path::{Path, PathBuf};
 
+use crate::state::StateDir;
+
 /// How many characters of recalled knowledge one step may add.
 pub const STEP_BUDGET_CHARS: usize = 8_000;
 
 /// The span within which calls count as one step.
 pub const STEP_WINDOW_MILLIS: u128 = 20_000;
 
-fn file(home: &Path, session: &str) -> PathBuf {
-    crate::areamemo::memo_dir(home, &crate::pipeline::sanitize_session(session)).join("shown-items")
+fn file(state: &StateDir, session: &str) -> PathBuf {
+    crate::areamemo::memo_dir(state, &crate::pipeline::sanitize_session(session)).join("shown-items")
 }
 
 fn starts_item(line: &str) -> bool {
@@ -65,7 +67,7 @@ impl Drop for Held {
 
 /// The part of a recall's answer this session has not been shown and this step still has room for; `None` when no item of it is left.
 /// The lines before the first item and the closing search line stay only beside an item. An answer with no item line is passed on as it is.
-pub fn fresh(home: &Path, session: &str, text: &str, now_millis: u128) -> Option<String> {
+pub fn fresh(state: &StateDir, session: &str, text: &str, now_millis: u128) -> Option<String> {
     let mut heading: Vec<&str> = Vec::new();
     let mut items: Vec<String> = Vec::new();
     let mut closing: Vec<&str> = Vec::new();
@@ -84,7 +86,7 @@ pub fn fresh(home: &Path, session: &str, text: &str, now_millis: u128) -> Option
     if items.is_empty() {
         return Some(text.to_string());
     }
-    let memo = file(home, session);
+    let memo = file(state, session);
     let _ = memo.parent().map(std::fs::create_dir_all);
     let _held = Held::take(&memo);
     let seen = std::fs::read_to_string(&memo).unwrap_or_default();
@@ -131,23 +133,25 @@ pub fn fresh(home: &Path, session: &str, text: &str, now_millis: u128) -> Option
 }
 
 /// Drop what a session was shown: after a compaction its context no longer holds it.
-pub fn forget(home: &Path, session: &str) {
-    let _ = std::fs::remove_file(file(home, session));
+pub fn forget(state: &StateDir, session: &str) {
+    let _ = std::fs::remove_file(file(state, session));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn temp() -> TestDir {
-        TestDir::new("jawata-shownmemo")
+    fn temp() -> (TestDir, StateDir) {
+        let dir = TestDir::new("jawata-shownmemo");
+        let state = StateDir::new(dir.to_path_buf());
+        (dir, state)
     }
 
     const ANSWER: &str = "NOTHING IS ANCHORED TO THIS CUE\n[job] what greet is for  · [meaning-near]\nIn a similar situation: do not retry  · worked\nSEARCHED: experience 3 rows.";
 
     #[test]
     fn only_what_was_not_shown_comes_back_and_the_heading_stays_with_it() {
-        let home = temp();
+        let (_dir, home) = temp();
         assert_eq!(ANSWER, fresh(&home, "s1", ANSWER, 1_000).unwrap());
         assert!(fresh(&home, "s1", ANSWER, 2_000).is_none(), "every item was shown");
         let mixed = "[job] what greet is for  · [a different match]\n[job] something new";
@@ -159,7 +163,7 @@ mod tests {
 
     #[test]
     fn one_step_adds_no_more_than_its_budget_and_what_did_not_fit_comes_later() {
-        let home = temp();
+        let (_dir, home) = temp();
         let big = |n: usize| format!("[lesson] {n} {}", "x".repeat(5_000));
         let first = fresh(&home, "s1", &big(1), 1_000).unwrap();
         assert!(first.len() > 5_000);
@@ -169,8 +173,8 @@ mod tests {
 
     #[test]
     fn calls_arriving_at_once_share_one_budget() {
-        let home = temp();
-        let path = home.to_path_buf();
+        let (_dir, home) = temp();
+        let path = home.clone();
         let given: Vec<bool> = std::thread::scope(|s| {
             (0..12)
                 .map(|n| {

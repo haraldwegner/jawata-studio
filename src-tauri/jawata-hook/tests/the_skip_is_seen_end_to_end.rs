@@ -11,8 +11,8 @@
 //! ledger is the half that covers it.
 //!
 //! Both halves of that ledger already had unit tests, and both were green
-//! while the WIRE between them was untested: `note_injection` writes through
-//! `home_dir()`, the stop role reads through `home_dir()`, and nothing drove
+//! while the WIRE between them was untested: `note_injection` writes into the
+//! config's `state_dir`, the stop role reads from the same `state_dir`, and nothing drove
 //! one into the other. That is the shape this project has shipped twice — a
 //! decision function passing its own tests while the pipeline never calls it
 //! (see `edit_gate_runs_the_real_binary.rs`, same reasoning, same cure).
@@ -94,7 +94,13 @@ fn run_as(role: &str, home: &std::path::Path, url: &str, payload: &str) -> Strin
     }
     std::fs::write(
         bin.join("hook_config.json"),
-        serde_json::json!({ "url": url, "token": "t", "client": "claude-code" }).to_string(),
+        serde_json::json!({
+            "url": url,
+            "token": "t",
+            "client": "claude-code",
+            "state_dir": home.join("state").to_string_lossy(),
+        })
+        .to_string(),
     )
     .expect("write the hook config");
 
@@ -133,8 +139,9 @@ fn scratch(tag: &str) -> TestDir {
 }
 
 fn outcomes(home: &std::path::Path) -> String {
-    std::fs::read_to_string(home.join(".claude").join("jawata-studio").join("outcomes.log"))
-        .unwrap_or_default()
+    // The state lives in the config's `state_dir`, never in `$HOME/.claude`.
+    assert!(!home.join(".claude").exists(), "the hook made a .claude folder under HOME");
+    std::fs::read_to_string(home.join("state").join("outcomes.log")).unwrap_or_default()
 }
 
 #[test]
@@ -163,7 +170,7 @@ fn knowledge_injected_and_never_answered_raises_the_skip_at_session_end() {
 
     // The ledger keys on INJECTED, so the emission above is what makes the
     // next step's verdict possible at all.
-    let ledger = home.join(".claude").join("jawata-studio").join("recallledger").join(session);
+    let ledger = home.join("state").join("recallledger").join(session);
     assert!(ledger.exists(), "the injection must have been recorded at {ledger:?}");
 
     // 2. THE SILENCE. The turn ends with no `recall-applied` and no
@@ -282,7 +289,7 @@ fn one_disposition_closes_the_session_and_nothing_is_raised() {
     let home = scratch("answered");
     let url = serve_recalls(PACKAGE_ANCHORED);
     let session = "s-answered";
-    let dir = home.join(".claude").join("jawata-studio");
+    let dir = home.join("state");
 
     let prompt = serde_json::json!({
         "session_id": session,

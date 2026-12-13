@@ -23,7 +23,14 @@ fn guard_says(payload: &str, home: &std::path::Path, env: &[(&str, &str)]) -> St
     if !exe.exists() {
         std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
     }
-    std::fs::write(dir.join("hook_config.json"), r#"{"url":"http://127.0.0.1:1/mcp","token":"t","client":"claude-code"}"#).expect("write the hook config");
+    // The state folder is the config's `state_dir`, inside the scratch home (a program with no `state_dir` keeps no state).
+    let config = serde_json::json!({
+        "url": "http://127.0.0.1:1/mcp",
+        "token": "t",
+        "client": "claude-code",
+        "state_dir": home.join("state").display().to_string(),
+    });
+    std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
 
     let mut attempt = 0;
     let mut command = Command::new(&exe);

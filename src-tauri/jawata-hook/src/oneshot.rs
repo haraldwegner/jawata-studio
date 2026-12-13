@@ -12,11 +12,12 @@
 #[cfg(test)]
 use crate::testdir::TestDir;
 
+use crate::state::StateDir;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn path_of(home: &Path, session_id: &str, suffix: &str) -> PathBuf {
-    crate::editgate::window_path(home, &format!("{session_id}.{suffix}"))
+fn path_of(state: &StateDir, session_id: &str, suffix: &str) -> PathBuf {
+    crate::editgate::window_path(state, &format!("{session_id}.{suffix}"))
 }
 
 fn now() -> u64 {
@@ -24,8 +25,8 @@ fn now() -> u64 {
 }
 
 /// Write the record for this session under `suffix`, replacing any earlier one.
-pub fn open(home: &Path, session_id: &str, suffix: &str, fields: &[&str]) {
-    let path = path_of(home, session_id, suffix);
+pub fn open(state: &StateDir, session_id: &str, suffix: &str, fields: &[&str]) {
+    let path = path_of(state, session_id, suffix);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -44,37 +45,37 @@ fn read_fresh(path: &Path, ttl: u64) -> Option<Vec<String>> {
 }
 
 /// The record's fields if it exists and is fresh, WITHOUT using it up.
-pub fn peek(home: &Path, session_id: &str, suffix: &str) -> Option<Vec<String>> {
-    peek_within(home, session_id, suffix, crate::editgate::WINDOW_TTL_SECS)
+pub fn peek(state: &StateDir, session_id: &str, suffix: &str) -> Option<Vec<String>> {
+    peek_within(state, session_id, suffix, crate::editgate::WINDOW_TTL_SECS)
 }
 
 /// [`peek`] with a lifetime of the caller's choosing, in seconds. The default is the authoring
 /// window's; a record that means something for a shorter or longer time says so here and is not
 /// given a second mechanism.
-pub fn peek_within(home: &Path, session_id: &str, suffix: &str, ttl_secs: u64) -> Option<Vec<String>> {
-    read_fresh(&path_of(home, session_id, suffix), ttl_secs)
+pub fn peek_within(state: &StateDir, session_id: &str, suffix: &str, ttl_secs: u64) -> Option<Vec<String>> {
+    read_fresh(&path_of(state, session_id, suffix), ttl_secs)
 }
 
 /// Use the record up: returns its fields if it is fresh and `accept` agrees, and removes it.
 /// A record `accept` refuses is left in place for the call it was meant for.
 pub fn take(
-    home: &Path,
+    state: &StateDir,
     session_id: &str,
     suffix: &str,
     accept: impl Fn(&[String]) -> bool,
 ) -> Option<Vec<String>> {
-    take_within(home, session_id, suffix, crate::editgate::WINDOW_TTL_SECS, accept)
+    take_within(state, session_id, suffix, crate::editgate::WINDOW_TTL_SECS, accept)
 }
 
 /// [`take`] with a lifetime of the caller's choosing, in seconds.
 pub fn take_within(
-    home: &Path,
+    state: &StateDir,
     session_id: &str,
     suffix: &str,
     ttl_secs: u64,
     accept: impl Fn(&[String]) -> bool,
 ) -> Option<Vec<String>> {
-    let path = path_of(home, session_id, suffix);
+    let path = path_of(state, session_id, suffix);
     let fields = read_fresh(&path, ttl_secs)?;
     if !accept(&fields) {
         return None;
@@ -85,40 +86,41 @@ pub fn take_within(
 }
 
 /// Drop the record if there is one.
-pub fn discard(home: &Path, session_id: &str, suffix: &str) {
-    let _ = std::fs::remove_file(path_of(home, session_id, suffix));
+pub fn discard(state: &StateDir, session_id: &str, suffix: &str) {
+    let _ = std::fs::remove_file(path_of(state, session_id, suffix));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> TestDir {
-        TestDir::new(&format!("jawata-oneshot-{name}"))
+    /// A state folder over a test's own folder: the guard removes it, so no test writes under any real home.
+    fn scratch(name: &str) -> (TestDir, StateDir) {
+        let dir = TestDir::new(&format!("jawata-oneshot-{name}"));
+        let state = StateDir::new(dir.to_path_buf());
+        (dir, state)
     }
 
     #[test]
     fn a_record_is_good_for_one_use() {
-        let home = scratch("once");
+        let (_dir, home) = scratch("once");
         open(&home, "s", "x", &["a", "b c"]);
         assert_eq!(Some(vec!["a".to_string(), "b c".to_string()]), peek(&home, "s", "x"));
         assert_eq!(Some(vec!["a".to_string(), "b c".to_string()]), take(&home, "s", "x", |_| true));
         assert_eq!(None, take(&home, "s", "x", |_| true), "and not a second");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn a_record_the_caller_refuses_stays_for_the_call_it_was_meant_for() {
-        let home = scratch("refused");
+        let (_dir, home) = scratch("refused");
         open(&home, "s", "x", &["rename_symbol"]);
         assert_eq!(None, take(&home, "s", "x", |f| f[0] == "move"), "the wrong tool");
         assert!(take(&home, "s", "x", |f| f[0] == "rename_symbol").is_some(), "still there for its own");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
     fn an_expired_or_torn_record_is_nothing_and_a_session_sees_only_its_own() {
-        let home = scratch("stale");
+        let (_dir, home) = scratch("stale");
         let path = path_of(&home, "old", "x");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let stale = now() - crate::editgate::WINDOW_TTL_SECS - 5;
@@ -130,6 +132,5 @@ mod tests {
         assert_eq!(None, peek(&home, "yours", "x"));
         discard(&home, "mine", "x");
         assert_eq!(None, peek(&home, "mine", "x"));
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

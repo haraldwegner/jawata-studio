@@ -30,20 +30,19 @@ use crate::testdir::TestDir;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::state::StateDir;
+
 /// Where the PRE hook records when the current shell command started.
 ///
 /// Beside the edit gate's own per-session state and keyed the same way, because
 /// it answers about the same session and is thrown away on the same schedule.
-pub fn stamp_path(home: &Path, session_id: &str) -> PathBuf {
-    home.join(".claude")
-        .join("jawata-studio")
-        .join("editgate")
-        .join(format!("{session_id}.bash-start"))
+pub fn stamp_path(state: &StateDir, session_id: &str) -> PathBuf {
+    state.join("editgate").join(format!("{session_id}.bash-start"))
 }
 
 /// The ledger a miss lands in, beside the observer's own `outcomes.log`.
-pub fn ledger_path(home: &Path) -> PathBuf {
-    home.join(".claude").join("jawata-studio").join("java-write-misses.log")
+pub fn ledger_path(state: &StateDir) -> PathBuf {
+    state.join("java-write-misses.log")
 }
 
 fn now_millis() -> u64 {
@@ -53,11 +52,11 @@ fn now_millis() -> u64 {
 /// Record that a shell command is about to run. Best effort: a stamp that
 /// cannot be written costs one unobserved command, and failing the user's
 /// command to record it would be the wrong trade in a role that only watches.
-pub fn stamp_command_start(home: &Path, session_id: &str) {
+pub fn stamp_command_start(state: &StateDir, session_id: &str) {
     if session_id.is_empty() {
         return;
     }
-    let path = stamp_path(home, session_id);
+    let path = stamp_path(state, session_id);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -65,8 +64,8 @@ pub fn stamp_command_start(home: &Path, session_id: &str) {
 }
 
 /// The lower bound for "changed by this command", or `None` when there is none.
-pub fn command_started_at(home: &Path, session_id: &str) -> Option<u64> {
-    std::fs::read_to_string(stamp_path(home, session_id)).ok()?.trim().parse().ok()
+pub fn command_started_at(state: &StateDir, session_id: &str) -> Option<u64> {
+    std::fs::read_to_string(stamp_path(state, session_id)).ok()?.trim().parse().ok()
 }
 
 /// Every `.java` file under `root` modified at or after `since` (millis).
@@ -150,11 +149,11 @@ pub fn misses(changed: &[PathBuf], window_open: bool, command: &str) -> Vec<Miss
 }
 
 /// Append the misses to the ledger. Best effort, for the reason the stamp is.
-pub fn record(home: &Path, misses: &[Miss]) {
+pub fn record(state: &StateDir, misses: &[Miss]) {
     if misses.is_empty() {
         return;
     }
-    let path = ledger_path(home);
+    let path = ledger_path(state);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -218,14 +217,30 @@ mod tests {
     #[test]
     fn no_bound_means_no_claim() {
         let home = scratch("no-bound");
-        assert_eq!(None, command_started_at(&home, "s1"), "nothing was stamped");
-        stamp_command_start(&home, "s1");
-        let at = command_started_at(&home, "s1").expect("stamped now");
+        let state = StateDir::new(home.to_path_buf());
+        assert_eq!(None, command_started_at(&state, "s1"), "nothing was stamped");
+        stamp_command_start(&state, "s1");
+        let at = command_started_at(&state, "s1").expect("stamped now");
         assert!(at > 0);
         // An empty session id is not a session, and stamping under one would
         // hand every session the same bound.
-        stamp_command_start(&home, "");
-        assert_eq!(None, command_started_at(&home, ""));
+        stamp_command_start(&state, "");
+        assert_eq!(None, command_started_at(&state, ""));
+    }
+
+    /// F5 (R-G6a): the stamp and the ledger sit under the state folder the deploy names, and nothing here builds `.claude`.
+    #[test]
+    fn the_bash_start_stamp_and_the_ledger_are_kept_under_the_state_folder() {
+        let home = scratch("state-folder");
+        let state = StateDir::new(home.to_path_buf());
+        stamp_command_start(&state, "s1");
+        record(&state, &[Miss { path: "/w/A.java".into(), route: "printf x".into() }]);
+
+        assert!(home.join("editgate").join("s1.bash-start").is_file(), "the stamp sits under the state folder");
+        assert!(home.join("java-write-misses.log").is_file(), "and the ledger beside it");
+        assert!(!home.join(".claude").exists(), "no `.claude` folder is made");
+        assert_eq!(home.join("editgate").join("s1.bash-start"), stamp_path(&state, "s1"));
+        assert_eq!(home.join("java-write-misses.log"), ledger_path(&state));
     }
 
     #[test]
@@ -260,6 +275,7 @@ mod tests {
     #[test]
     fn the_ledger_keeps_one_line_per_miss_and_never_breaks_it() {
         let home = scratch("ledger");
+        let home = StateDir::new(home.to_path_buf());
         record(
             &home,
             &[Miss {
@@ -276,6 +292,7 @@ mod tests {
 
         // And nothing is written when there is nothing to say.
         let quiet = scratch("ledger-quiet");
+        let quiet = StateDir::new(quiet.to_path_buf());
         record(&quiet, &[]);
         assert!(!ledger_path(&quiet).exists(), "an empty run leaves no file");
     }

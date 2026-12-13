@@ -57,8 +57,10 @@ impl Machine {
         self.home.join("bin").join(format!("jawata-hook-{role}{}", if cfg!(windows) { ".exe" } else { "" }))
     }
 
+    /// The state folder is the config's `state_dir`: `bin/state` inside the scratch home. A program whose
+    /// config has no `state_dir` keeps no state at all.
     fn configure(&self) {
-        let config = json!({ "url": self.url, "token": "t", "client": "antigravity" });
+        let config = json!({ "url": self.url, "token": "t", "client": "antigravity", "state_dir": self.home.join("bin/state").display().to_string() });
         std::fs::write(self.home.join("bin/hook_config.json"), config.to_string()).expect("write the hook config");
     }
 
@@ -102,6 +104,7 @@ impl Machine {
         child.stdin.take().expect("piped").write_all(payload.as_bytes()).expect("write");
         let status = child.wait().expect("the hook must terminate");
         assert_eq!(Some(0), status.code(), "agy refuses the call of a hook that exits non-zero");
+        assert!(!self.home.join(".claude").exists(), "the hook must keep its state in the config's state_dir, not under HOME/.claude");
         let mut out = String::new();
         if let Some(mut o) = child.stdout.take() {
             let _ = o.read_to_string(&mut out);
@@ -379,7 +382,7 @@ fn the_stop_gate_waits_for_background_work_and_leaves_a_subagent_alone() {
     );
 }
 
-/// The restated copy of the conversation lives in the state folder beside the binary (28hb-12: this test found the copy through
+/// The restated copy of the conversation lives in the config's state_dir, `bin/state` (28hb-12: this test found the copy through
 /// the stop block's TRANSCRIPT line until the judge was retired; it now reads the folder).
 #[test]
 fn the_conversation_copy_is_the_persons_alone_and_old_copies_go_when_a_turn_ends() {

@@ -48,11 +48,14 @@ fn guard_says(payload: &str, home: &std::path::Path) -> String {
     if !exe.exists() {
         std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
     }
-    std::fs::write(
-        dir.join("hook_config.json"),
-        r#"{"url":"http://127.0.0.1:1/mcp","token":"t","client":"cursor"}"#,
-    )
-    .expect("write the hook config");
+    // The state folder is the config's `state_dir`, inside the scratch home (a program with no `state_dir` keeps no state).
+    let config = serde_json::json!({
+        "url": "http://127.0.0.1:1/mcp",
+        "token": "t",
+        "client": "cursor",
+        "state_dir": home.join("state").display().to_string(),
+    });
+    std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
 
     // ETXTBSY: Linux refuses to exec a binary still open for writing, and these
     // integration binaries run concurrently. Third copy of this dance in the
