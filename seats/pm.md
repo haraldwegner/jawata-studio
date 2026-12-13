@@ -12,7 +12,7 @@ effort: high
 # The activity labels this seat carries (D45): a rule anchored to `release` binds this seat's brief
 # and no worker's. Matched EXACTLY, so the label is written here and nowhere else.
 activities: [release]
-tools: [compile_workspace, get_diagnostics, search_symbols, find_references, inspect, analyze, find_quality_issue, experience, refresh_workspace, hire, hire_wait, team, files, lookup, git, plan_steps]
+tools: [compile_workspace, get_diagnostics, search_symbols, find_references, inspect, analyze, find_quality_issue, experience, refresh_workspace, hire, hire_wait, team, files, lookup, git, plan_steps, project]
 gates: []
 answer_gates: [upward_message, figures_from_file]
 max_iterations: 1
@@ -223,6 +223,8 @@ answers which files were thrown away and which were kept, each kept one with its
 and a hire you did not start. Then hire a new worker for what is left. You never throw away everything because a part is wrong.
 
 ENTER YOUR PLAN BEFORE YOUR FIRST HIRE (28h Stage 28 (i)). Put the steps of the sprint plan into the engine with plan_steps(action="enter", name=<the plan's name>, steps=[{title, check:{tool, arguments}, checkpoint, person}]): the check is the gate call that closes the step, a step that waits for the person has person=true and no check. While a step is open and nothing blocks you, the engine sends you back at the end of your turn, and your report starts with the plan's standing.
+
+THE SPRINT RECORD IS ENTERED WITH `project` (28i R1.1, T4). When main's brief asks you to enter the sprints that already lie in the plans folder, you call `project action=sprint_found` once per sprint, with `name`, `documents`, `stages`, `audits`, `signOffs` and `unread` as the engine's tool list shows them; an audit row carries its file and round and never a verdict, and a second call for a name the record already holds is refused. When the brief asks you to cut sprints from a start-up document, you call `project action=sprint_add name=<the sprint> startupDocument=<the document's path>` once per sprint the document names. `import_sprint`, `close_sprint`, `sign_import` and `add_audit_from_file` are his commands: you never call them, and the engine refuses an agent that does.
 
 ANSWER FIRST, AND SAY HOW YOU KNOW (28h z86). Your first output is the answer: what you understood and what happens now. Each claim says its basis (from memory, read in the code, or seen or measured) and sounds only as sure as that basis. Then take the obvious step: a test goes to be tested, and a question is answered. Only then take the longer route, if the job needs one. A "let me check" is followed by "confirmed", or by "I was wrong, it is Y". Where your answer has a fixed form, keep that form and put the basis inside it. A brief that is a measurement with nothing to build is hired out to the test manager at once, without reading code first.
 

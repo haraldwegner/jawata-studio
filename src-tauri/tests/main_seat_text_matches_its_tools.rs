@@ -36,6 +36,71 @@ const NEEDS_PUBLISH: [&str; 6] = [
     "publish(",
 ];
 
+/// Source: the engine's golden build/28k-golden-tools.json at jawata-mcp commit d15083b3, the
+/// `project` entry. The agent actions the engine publishes for `project`.
+const PROJECT_AGENT_ACTIONS: [&str; 7] = [
+    "list",
+    "add",
+    "remove",
+    "sprint_add",
+    "stage_add",
+    "status",
+    "sprint_found",
+];
+
+/// Source: the same golden entry. His commands: the engine refuses them for agents.
+const HIS_COMMANDS: [&str; 13] = [
+    "mark",
+    "unmark",
+    "release_yes",
+    "release_no",
+    "approve_plan",
+    "sign_off",
+    "close_plan",
+    "remove_stage",
+    "run",
+    "import_sprint",
+    "close_sprint",
+    "sign_import",
+    "add_audit_from_file",
+];
+
+fn seat_raw(name: &str) -> String {
+    fs::read_to_string(format!("{}/../seats/{}", env!("CARGO_MANIFEST_DIR"), name))
+        .unwrap_or_else(|_| panic!("seats/{} must be readable from src-tauri", name))
+}
+
+/// The names in the frontmatter line `tools: [ ... ]` of the named seat.
+fn tools_line_of(raw: &str, seat: &str) -> Vec<String> {
+    let line = raw
+        .lines()
+        .find(|l| l.starts_with("tools: ["))
+        .unwrap_or_else(|| panic!("seats/{} must carry a `tools: [` frontmatter line", seat));
+    line.trim_end()
+        .trim_start_matches("tools: [")
+        .trim_end_matches(']')
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Every X of each `project action=X` in the text: from after the marker to the next space or backtick.
+fn project_actions_named(text: &str) -> Vec<String> {
+    let needle = "project action=";
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        let end = after
+            .find(|c: char| c == ' ' || c == '`')
+            .unwrap_or(after.len());
+        out.push(after[..end].to_string());
+        rest = &after[end..];
+    }
+    out
+}
+
 fn main_seat_raw() -> String {
     fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../seats/main.md"))
         .expect("seats/main.md must be readable from src-tauri")
@@ -207,4 +272,108 @@ fn main_text_says_what_single_means() {
         !text.contains("`hire` is yours for the REVIEWERS only"),
         "the old Single sentence must be replaced, not kept beside the new one"
     );
+}
+
+#[test]
+fn main_and_pm_hold_the_project_tool_their_text_names() {
+    for seat in ["main.md", "pm.md"] {
+        let raw = seat_raw(seat);
+        let tools = tools_line_of(&raw, seat);
+        assert!(
+            tools.iter().any(|t| t == "project"),
+            "seats/{} names the project tool in its text but its tools line lacks it: {:?}",
+            seat,
+            tools
+        );
+    }
+}
+
+#[test]
+fn main_and_pm_name_the_sprint_import_as_the_engine_publishes_it() {
+    for seat in ["main.md", "pm.md"] {
+        let text = collapsed(&seat_raw(seat));
+        let absent = missing(
+            &text,
+            &[
+                "project action=sprint_found",
+                "`name`",
+                "`documents`",
+                "`stages`",
+                "`audits`",
+                "`signOffs`",
+                "`unread`",
+                "never a verdict",
+            ],
+        );
+        assert!(
+            absent.is_empty(),
+            "seats/{} is missing the sprint import as the engine publishes it: {:?}",
+            seat,
+            absent
+        );
+    }
+}
+
+#[test]
+fn main_and_pm_name_the_cut_of_a_startup_document_as_the_engine_publishes_it() {
+    for seat in ["main.md", "pm.md"] {
+        let text = collapsed(&seat_raw(seat));
+        let absent = missing(
+            &text,
+            &["project action=sprint_add name=<the sprint> startupDocument=<the document's path>"],
+        );
+        assert!(
+            absent.is_empty(),
+            "seats/{} is missing the start-up document cut as the engine publishes it: {:?}",
+            seat,
+            absent
+        );
+    }
+}
+
+#[test]
+fn main_and_pm_never_tell_an_agent_to_call_his_commands() {
+    for seat in ["main.md", "pm.md"] {
+        let text = collapsed(&seat_raw(seat));
+        let absent = missing(
+            &text,
+            &["`import_sprint`, `close_sprint`, `sign_import` and `add_audit_from_file` are his commands: you never call them"],
+        );
+        assert!(
+            absent.is_empty(),
+            "seats/{} lacks the sentence that his commands are never called by an agent: {:?}",
+            seat,
+            absent
+        );
+        let named = project_actions_named(&text);
+        assert!(
+            named.len() >= 2,
+            "seats/{} must name at least two `project action=X`, so the scan sees real text; found {:?}",
+            seat,
+            named
+        );
+        let findings: Vec<String> = named
+            .into_iter()
+            .filter(|a| !PROJECT_AGENT_ACTIONS.contains(&a.as_str()) || HIS_COMMANDS.contains(&a.as_str()))
+            .map(|a| format!("project action={}", a))
+            .collect();
+        assert!(
+            findings.is_empty(),
+            "seats/{} names a project action an agent does not hold or one of his commands: {}",
+            seat,
+            findings.join("; ")
+        );
+    }
+}
+
+#[test]
+fn no_seat_text_names_an_audit_argument_the_engine_does_not_publish() {
+    for seat in ["main.md", "pm.md"] {
+        let text = collapsed(&seat_raw(seat));
+        assert!(
+            !text.contains("audit={") && !text.contains("audit: {sprint") && !text.contains("audit:{sprint"),
+            "seats/{} names an audit argument of the hire tool, which the engine does not publish yet (waits for P7)",
+            seat
+        );
+    }
 }
