@@ -851,7 +851,11 @@ mod tests {
         let dir = TestDir::new("jw-seat-settings-replace-at");
         crate::conductor::materialize_seats(&dir).unwrap();
         let read = |seat: &str| fs::read_to_string(dir.join(format!("{seat}.md"))).unwrap();
-        let shipped = |seat: &str| crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == format!("{seat}.md")).unwrap().1;
+        // The deploy writes the shipped text with the guard token replaced, so that is the text the file is compared with.
+        let shipped = |seat: &str| {
+            let raw = crate::conductor::EMBEDDED_SEATS.iter().find(|(f, _)| *f == format!("{seat}.md")).unwrap().1;
+            crate::conductor::seat_text_here(raw, crate::conductor::guard_path_here().as_deref())
+        };
         let limit_of = |seat: &str| seats_view(&dir).seats.iter().find(|row| row.name == seat).unwrap().limit.clone();
         assert_eq!(limit_of("spec-auditor").as_deref(), Some("none"));
         assert_eq!(limit_of("developer").as_deref(), Some("256k"));
