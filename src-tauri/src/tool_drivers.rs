@@ -451,6 +451,35 @@ mod tests {
         }
     }
 
+    /// 28h-bugfixes 2e W13 (D13 item 6): each repository's build and test commands come from one table, `jawata-commands.md` at its root.
+    /// The two seats that write an instruction with a command in it, the chief engineer and the test manager, are told to read the table
+    /// and to put the row's command into the instruction word for word; a command written from memory is the shape to refuse.
+    #[test]
+    fn the_seats_that_instruct_take_a_command_from_the_repositorys_table() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        for seat in ["chief-engineer.md", "test-manager.md"] {
+            let line = text_of(seat).lines().find(|l| l.starts_with("A COMMAND COMES FROM THE REPOSITORY'S TABLE (28h-bugfixes 2e W13)."));
+            assert!(
+                line.is_some_and(|l| l.contains("`jawata-commands.md`")
+                    && l.contains("`files(action=\"read\", path=\"<repository root>/jawata-commands.md\")`")
+                    && l.contains("word for word")
+                    && l.contains("a command written from memory")),
+                "{seat} lacks the rule that a build or test command comes from the repository's table, with the file, the call that reads it and the shape to refuse"
+            );
+        }
+        // the studio's own table is there, and its rows are read as a table: a header, a rule line, and rows of five cells
+        let table = include_str!("../../jawata-commands.md");
+        let rows: Vec<&str> = table.lines().filter(|l| l.starts_with('|')).collect();
+        assert!(rows.len() > 2 && rows[0].starts_with("| name | where | command | who | what it is for |"), "the studio's table has no header row: {rows:?}");
+        for row in &rows[2..] {
+            // five cells between six bars: split gives an empty piece before the first bar and after the last
+            assert_eq!(7, row.split('|').count(), "a row of the studio's table does not have five cells: {row}");
+            let command = row.split('|').nth(3).unwrap_or_default().trim();
+            assert!(command.starts_with('`') && command.ends_with('`') && command.len() > 2, "a row's command is not given in backticks: {row}");
+        }
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
