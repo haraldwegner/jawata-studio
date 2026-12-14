@@ -315,6 +315,20 @@ fn the_containment_rule_knows_agys_project_and_its_own_folder() {
     assert!(reason.contains("outside the declared workspace"), "CONTROL: {reason}");
 }
 
+/// 28h-bugfixes 2e W8 (D13 item 4): a Java file read with agy's own reader is refused, as Claude's own Read of one is
+/// (`guard_own_reads.rs`), so a hire on agy cannot read a whole Java file around the engine's refusal; a file that is not Java passes.
+#[test]
+fn an_own_read_of_a_java_file_in_agy_is_refused_and_another_file_passes() {
+    let machine = Machine::new("own-java-read");
+    std::fs::create_dir_all(machine.home.join("project/src")).expect("the project's source folder");
+    std::fs::write(machine.home.join("project/src/Main.java"), "class Main {}\n").expect("a Java file of the project");
+    std::fs::write(machine.home.join("project/A.txt"), "notes\n").expect("a file that is not Java");
+
+    let reason = refusal(&machine.says("read_file", serde_json::json!({ "Path": machine.path("project/src/Main.java") })));
+    assert!(reason.contains("Java") && reason.contains("jawata-fallback"), "THE CLAIM: agy's own read of a Java file is refused by name. Got: {reason}");
+    passes(&machine.says("read_file", serde_json::json!({ "Path": machine.path("project/A.txt") })), "CONTROL: a file of the project that is not Java");
+}
+
 #[test]
 fn a_tool_server_call_an_unknown_tool_and_an_unreadable_payload_pass() {
     let machine = Machine::new("other");

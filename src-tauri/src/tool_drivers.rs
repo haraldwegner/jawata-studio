@@ -342,6 +342,28 @@ mod tests {
         assert!(elsewhere.is_empty(), "these roles hold none of jawata's readers of Java and carry the rule all the same: {}", elsewhere.join(", "));
     }
 
+    /// 28h-bugfixes 2e W8 (D13 item 4): a worker reads only what its instruction needs. The chief engineer's instruction names the code by
+    /// its full name and line range and quotes the plan lines its worker needs, never "read X"; the two developer seats read a member or
+    /// a line range, and a whole type only where the instruction says so.
+    #[test]
+    fn the_chief_engineer_names_the_code_and_the_developers_read_only_that() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        let chief = text_of("chief-engineer.md");
+        let rule = chief.lines().find(|l| l.starts_with("NAME THE CODE AND QUOTE THE PLAN, NEVER \"READ X\" (28h-bugfixes 2e W8)."));
+        assert!(rule.is_some(), "the chief engineer does not carry the rule to name the code and quote the plan");
+        for part in ["by its full name", "line range", "quotes the lines of the plan", "`inspect(kind=source", "THE FAILURE SHAPE TO REFUSE"] {
+            assert!(rule.is_some_and(|l| l.contains(part)), "the chief engineer's rule lacks: {part}");
+        }
+        for seat in ["developer.md", "senior-developer.md"] {
+            let line = text_of(seat).lines().find(|l| l.starts_with("READ ONLY WHAT YOUR INSTRUCTION NAMES (28h-bugfixes 2e W8)."));
+            assert!(
+                line.is_some_and(|l| l.contains("#<member>") && l.contains("`whole=true`") && l.contains("offset, limit")),
+                "{seat} lacks the rule to read a member or a line range, and a whole type only where the instruction says so"
+            );
+        }
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
