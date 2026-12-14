@@ -390,6 +390,29 @@ mod tests {
         assert!(bare.is_empty(), "these seats name inspect(kind=source) and say neither a member nor whole=true: {}", bare.join(", "));
     }
 
+    /// 28h-bugfixes 2e W9 (D13 item 5): a lead's own reading shrinks. The pm and the chief engineer read a plan, a spec or an evidence
+    /// document by its section and not whole, and the pm's brief to the chief engineer quotes the plan and spec lines it rests on, so the
+    /// chief engineer does not read the document to find them. A whole-document read is not refused; the seat texts carry the rule.
+    #[test]
+    fn the_leads_read_a_document_by_its_section_and_the_pms_brief_quotes_its_lines() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        for seat in ["pm.md", "chief-engineer.md"] {
+            let line = text_of(seat).lines().find(|l| l.starts_with("READ A DOCUMENT BY ITS SECTION (28h-bugfixes 2e W9)."));
+            assert!(
+                line.is_some_and(|l| l.contains("not whole")
+                    && l.contains("`files(action=\"search\", folder, pattern)`")
+                    && l.contains("`files(action=\"read\", path, offset, limit)`")),
+                "{seat} lacks the rule to read a document by its section, with the two calls that do it"
+            );
+        }
+        let brief = text_of("pm.md").lines().find(|l| l.starts_with("YOUR BRIEF QUOTES THE LINES IT RESTS ON (28h-bugfixes 2e W9)."));
+        assert!(
+            brief.is_some_and(|l| l.contains("word for word") && l.contains("the file and the section") && l.contains("THE FAILURE SHAPE TO REFUSE")),
+            "the pm lacks the rule that its brief to the chief engineer quotes the plan and spec lines it rests on"
+        );
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
