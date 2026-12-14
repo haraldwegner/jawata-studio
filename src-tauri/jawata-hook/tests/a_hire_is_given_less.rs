@@ -68,6 +68,11 @@ fn run_as(role: &str, home: &std::path::Path, url: &str, payload: &str, hire: bo
 
 /// [`run_as`], and with the folder the failure reminder is read from where one is given (the config's `field_dir`).
 fn run_as_with(role: &str, home: &std::path::Path, url: &str, payload: &str, hire: bool, field: Option<&std::path::Path>) -> String {
+    run_for_client("claude-code", role, home, url, payload, hire, field)
+}
+
+/// The one spawn of this file, for the program the deployed config names (`client`).
+fn run_for_client(client: &str, role: &str, home: &std::path::Path, url: &str, payload: &str, hire: bool, field: Option<&std::path::Path>) -> String {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("scratch bin");
     let exe = bin.join(format!("jawata-hook-{role}{}", if cfg!(windows) { ".exe" } else { "" }));
@@ -75,7 +80,7 @@ fn run_as_with(role: &str, home: &std::path::Path, url: &str, payload: &str, hir
     if !exe.exists() {
         std::fs::copy(HOOK, &exe).expect("copy the built binary to its role name");
     }
-    let mut config = serde_json::json!({ "url": url, "token": "t", "client": "claude-code", "state_dir": home.join("state").to_string_lossy() });
+    let mut config = serde_json::json!({ "url": url, "token": "t", "client": client, "state_dir": home.join("state").to_string_lossy() });
     if let Some(field) = field {
         config["field_dir"] = serde_json::json!(field.to_string_lossy());
     }
@@ -116,7 +121,8 @@ fn context_of(out: &str) -> String {
         return String::new();
     }
     let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not a hook answer ({e}): {out:?}"));
-    v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").to_string()
+    // Claude Code's shape, then Cursor's own
+    v["hookSpecificOutput"]["additionalContext"].as_str().or_else(|| v["additional_context"].as_str()).unwrap_or("").to_string()
 }
 
 fn scratch(tag: &str) -> TestDir {
@@ -208,6 +214,26 @@ fn a_hires_primer_is_at_most_1000_tokens() {
         "THE CLAIM: a hire's primer is {} characters, more than {PRIMER_CHARS} (1,000 tokens)", hired.chars().count());
     assert!(hired.lines().filter(|line| line.starts_with("[domain_fact]")).all(|line| line.ends_with("(accepted)")),
         "a row of the primer was cut in the middle. Got: {hired}");
+}
+
+/// (d) in Cursor's dialect: where Cursor's session-start hook runs in a hire's process, the primer it is given is the same 1,000
+/// tokens at most. (Cursor's prompt hook cannot put text into the context at all, so rule (c) has nothing to cut there.)
+#[test]
+fn a_hires_primer_in_cursor_is_at_most_1000_tokens() {
+    let home = scratch("primer-cursor");
+    let rows: Vec<String> = (1..=30)
+        .map(|n| format!("[domain_fact] fact {n} about the product {} (accepted)", "y".repeat(190)))
+        .collect();
+    let url = engine_answering(&rows.join("\n"));
+    let start = |conversation: &str| serde_json::json!({ "conversation_id": conversation, "hook_event_name": "sessionStart" }).to_string();
+
+    let own = context_of(&run_for_client("cursor", "primer", &home, &url, &start("c-own"), false, None));
+    assert!(own.contains("fact 30 "), "the control: the person's own Cursor session gets the whole primer. Got {} characters", own.chars().count());
+
+    let hired = context_of(&run_for_client("cursor", "primer", &home, &url, &start("c-hire"), true, None));
+    assert!(hired.contains("fact 1 "), "a hire got no primer at all. Got: {hired}");
+    assert!(hired.chars().count() <= PRIMER_CHARS,
+        "THE CLAIM: a hire's primer in Cursor is {} characters, more than {PRIMER_CHARS} (1,000 tokens)", hired.chars().count());
 }
 
 /// (d) The weekly reminder that jawata is failing rides on the primer and is for the person, whom the main agent tells. It is not
