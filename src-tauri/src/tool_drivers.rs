@@ -451,6 +451,27 @@ mod tests {
         }
     }
 
+    /// 28h-bugfixes 2e W14 (D13 item 6): the engine refuses a hire whose brief names, in an instruction, a file, a full name or a build or
+    /// test command that is not there. A lead that meets the refusal can get past it by moving the name into free text, which the check
+    /// does not read; the worker then fails on the very thing the engine named. Each seat that hires is told what the refusal is, what to
+    /// do, and that shape to refuse.
+    #[test]
+    fn the_seats_that_hire_correct_a_brief_the_engine_refused() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        for seat in ["pm.md", "chief-engineer.md", "test-manager.md"] {
+            let line = text_of(seat).lines().find(|l| l.starts_with("A BRIEF IS CHECKED BEFORE THE HIRE STARTS (28h-bugfixes 2e W14)."));
+            assert!(
+                line.is_some_and(|l| l.contains("`BRIEF_NAMES_WHAT_IS_NOT_THERE`")
+                    && l.contains("`jawata-commands.md`")
+                    && l.contains("correct that instruction")
+                    && l.contains("THE FAILURE SHAPE TO REFUSE")
+                    && l.contains("moving the name into free text")),
+                "{seat} lacks the rule for a hire the engine refused for its brief: the code, what is checked, what to do, and the shape to refuse"
+            );
+        }
+    }
+
     /// 28h-bugfixes 2e W13 (D13 item 6): each repository's build and test commands come from one table, `jawata-commands.md` at its root.
     /// The two seats that write an instruction with a command in it, the chief engineer and the test manager, are told to read the table
     /// and to put the row's command into the instruction word for word; a command written from memory is the shape to refuse.
