@@ -413,6 +413,25 @@ mod tests {
         );
     }
 
+    /// 28h-bugfixes 2e W10 (D13 item 6): a correction continues the worker who did the work. The two seats that judge a worker's result
+    /// and order its correction, the pm and the chief engineer, give the correction to the same worker through the team tool, and hire a
+    /// new agent with `fixes` only for a successor at the context limit, a useless return, or where the worker cannot be continued.
+    #[test]
+    fn the_leads_give_a_correction_to_the_worker_who_did_the_work() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        for seat in ["pm.md", "chief-engineer.md"] {
+            let line = text_of(seat).lines().find(|l| l.starts_with("A CORRECTION GOES TO THE WORKER WHO DID THE WORK (28h-bugfixes 2e W10)."));
+            assert!(
+                line.is_some_and(|l| l.contains("`team(action=\"instruct\", hireId=<its hireId>, text=<the correction>)`")
+                    && l.contains("goes on in its own session")
+                    && l.contains("`fixes`")
+                    && l.contains("context limit")),
+                "{seat} lacks the rule that a correction goes to the worker who did the work, with the call that gives it and when a new agent is hired instead"
+            );
+        }
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
