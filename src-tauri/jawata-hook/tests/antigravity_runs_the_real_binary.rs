@@ -27,6 +27,9 @@ struct Machine {
     home: PathBuf,
     /// The engine the deployed config names; nothing listens there unless a test starts one.
     url: String,
+    /// The plan id of a hire, where the hook is run as a hire's program runs it (the engine's `JAWATA_HIRE_PLAN`); none is the
+    /// person's own conversation.
+    hire_plan: Option<String>,
 }
 
 impl Drop for Machine {
@@ -43,7 +46,7 @@ impl Machine {
         for dir in ["project", "private", "bin", ".gemini/config/skills/refactor"] {
             std::fs::create_dir_all(home.join(dir)).expect("scratch home");
         }
-        let machine = Self { home, url: "http://127.0.0.1:1/mcp".into() };
+        let machine = Self { home, url: "http://127.0.0.1:1/mcp".into(), hire_plan: None };
         for role in ["guard", "primer", "userprompt", "recall", "observer", "stop"] {
             std::fs::copy(HOOK, machine.binary(role)).expect("copy the built binary to its role name");
         }
@@ -94,8 +97,11 @@ impl Machine {
         let mut child = loop {
             let mut command = Command::new(&exe);
             command.current_dir(self.home.join("bin")).env("HOME", &self.home).env("USERPROFILE", &self.home);
-            for variable in ["CLAUDE_PROJECT_DIR", "JAWATA_ACCESS_FOLDERS", "JAWATA_ACCESS_FOLDERS_FILE", "JAWATA_EDITOR_FOLDERS_DIR", "JAWATA_ACCESS_FROM_ENGINE", "JAWATA_AUTONOMY_FILE", "JAWATA_MACHINE_SESSION"] {
+            for variable in ["CLAUDE_PROJECT_DIR", "JAWATA_ACCESS_FOLDERS", "JAWATA_ACCESS_FOLDERS_FILE", "JAWATA_EDITOR_FOLDERS_DIR", "JAWATA_ACCESS_FROM_ENGINE", "JAWATA_AUTONOMY_FILE", "JAWATA_MACHINE_SESSION", "JAWATA_HIRE_PLAN"] {
                 command.env_remove(variable);
+            }
+            if let Some(plan) = &self.hire_plan {
+                command.env("JAWATA_HIRE_PLAN", plan);
             }
             match command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
                 Ok(c) => break c,
@@ -342,6 +348,22 @@ fn his_typed_command_reaches_the_prompt_role_once_per_message() {
     machine.transcript("c-m", &[typed("/autocontinue"), says("ARMED"), typed("/autocontinue-off")]);
     let off = injected(&machine.before_the_model("c-m", "/autocontinue-off"));
     assert!(off.contains("AUTOCONTINUE: OFF"), "{off}");
+}
+
+/// 28h-bugfixes 2e W6 (row 28hb-248): the mode line is the person's mode of the main chat, and in a process the engine started
+/// for a hire agy's prompt role puts none into the context. The person's own conversation, same machine, same words, still gets it.
+#[test]
+fn a_hires_prompt_in_agy_carries_no_mode_line() {
+    let mut machine = Machine::new("hire-prompt");
+    let brief = "INSTRUCTION 1 BUILD: the parser's error message";
+    machine.transcript("c-own", &[typed(brief)]);
+    let own = injected(&machine.before_the_model("c-own", brief));
+    assert!(own.contains("AUTOCONTINUE: OFF"), "the person's own conversation lost its mode line: {own}");
+
+    machine.hire_plan = Some("plan-w6-agy".into());
+    machine.transcript("c-hire", &[typed(brief)]);
+    let hired = machine.before_the_model("c-hire", brief);
+    assert!(!hired.contains("AUTOCONTINUE"), "THE CLAIM: a hire's prompt in agy carries no mode line. Got: {hired}");
 }
 
 #[test]

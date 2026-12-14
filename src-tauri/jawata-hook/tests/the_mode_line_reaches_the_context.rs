@@ -38,21 +38,33 @@ fn userprompt_says(payload: &str, home: &std::path::Path) -> String {
 
 /// The binary run with the engine's state file named as the engine names it (`JAWATA_AUTONOMY_FILE`).
 fn userprompt_says_with_engine_file(payload: &str, home: &std::path::Path, path: &std::path::Path) -> String {
-    userprompt_says_spawn(payload, home, "http://127.0.0.1:1/mcp", Some(path))
+    userprompt_says_spawn(payload, home, "http://127.0.0.1:1/mcp", Some(path), None)
 }
 
 fn userprompt_says_at(payload: &str, home: &std::path::Path, url: &str) -> String {
-    userprompt_says_spawn(payload, home, url, None)
+    userprompt_says_spawn(payload, home, url, None, None)
+}
+
+/// The variable the engine puts into the environment of every process it starts for a hire, with the hire's plan id
+/// (jawata-mcp `HireProcesses.VARIABLE`).
+const HIRE_PLAN_VARIABLE: &str = "JAWATA_HIRE_PLAN";
+
+/// The binary run as a hire's program runs it: the engine's mark of a hire in its environment, and, where one is given,
+/// an engine state file named as well.
+fn userprompt_says_in_a_hire(payload: &str, home: &std::path::Path, engine_file: Option<&std::path::Path>) -> String {
+    userprompt_says_spawn(payload, home, "http://127.0.0.1:1/mcp", engine_file, Some("plan-w6-hire"))
 }
 
 /// The one spawn every helper shares. The child never inherits the engine's file from the test process
 /// (a run inside a jawata chat would otherwise be decided by that chat's own switch); only the engine-file
-/// helper names one.
+/// helper names one. The same holds for the mark of a hire: a run of this suite inside a hire would
+/// otherwise be judged as that hire's, so only the hire helper sets it.
 fn userprompt_says_spawn(
     payload: &str,
     home: &std::path::Path,
     url: &str,
     engine_file: Option<&std::path::Path>,
+    hire_plan: Option<&str>,
 ) -> String {
     let dir = home.join("bin");
     std::fs::create_dir_all(&dir).expect("scratch bin");
@@ -101,11 +113,15 @@ fn userprompt_says_spawn(
             .env("HOME", home)
             .env("USERPROFILE", home)
             .env_remove(ENGINE_FILE_VARIABLE)
+            .env_remove(HIRE_PLAN_VARIABLE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(f) = engine_file {
             command.env(ENGINE_FILE_VARIABLE, f);
+        }
+        if let Some(plan) = hire_plan {
+            command.env(HIRE_PLAN_VARIABLE, plan);
         }
         match command.spawn()
         {
@@ -347,4 +363,38 @@ fn a_one_line_engine_file_on_keeps_the_built_in_wording() {
         out.contains("read from the engine's state file"),
         "with no engine line the built-in sentence says where the state was read. Got: {out}"
     );
+}
+
+/// 28h-bugfixes 2e W6 (D13 item 3 (b), row 28hb-248): the mode line is the person's mode of the main chat. A hire's
+/// program runs this same hook on the hire's brief, and the line told hired workers "Do what THIS message asks and
+/// stop there": developers ended after their first step. In a process the engine started for a hire the line is not
+/// put into the context; the person's own session, same home, same prompt, still gets it.
+#[test]
+fn a_hires_prompt_carries_no_mode_line() {
+    let home = scratch("hire");
+    let brief = "INSTRUCTION 1\nBUILD: the parser's error message\nTESTS: an empty input is refused";
+
+    let in_a_hire = userprompt_says_in_a_hire(&payload("s-hire", brief), &home, None);
+    assert!(
+        !in_a_hire.contains("AUTOCONTINUE"),
+        "THE CLAIM: a hire's prompt carries no mode line. Got: {in_a_hire}"
+    );
+
+    // the control: the same prompt in the person's own session still carries the standing state
+    let his_own = userprompt_says(&payload("s-hire-own", brief), &home);
+    assert!(his_own.contains("AUTOCONTINUE: OFF"), "the person's own session lost its mode line. Got: {his_own}");
+}
+
+/// The same with an engine state file named, as it would be were the engine's variable ever inherited by a hire's
+/// process: neither the engine's own line nor the built-in one reaches the hire.
+#[test]
+fn a_hires_prompt_carries_no_mode_line_with_an_engine_file_named() {
+    let home = scratch("hire-engine");
+    let file = home.join("autonomy.state");
+    std::fs::write(&file, "on\nRun: stage 2 of 3, Team").unwrap();
+
+    let out = userprompt_says_in_a_hire(&payload("s-hire-e", "INSTRUCTION 1\nTOOL: rename_symbol"), &home, Some(&file));
+
+    assert!(!out.contains("AUTOCONTINUE"), "a hire's prompt carries a mode line read from the engine's file. Got: {out}");
+    assert!(!out.contains("Run: stage 2 of 3"), "the engine's line for the person reached a hire. Got: {out}");
 }

@@ -102,7 +102,7 @@ pub fn is_java_source(path: &str) -> bool {
 pub fn window_path(state: &StateDir, session_id: &str) -> PathBuf {
     state.path()
         .join("editgate")
-        .join(window_key(session_id, std::env::var("JAWATA_HIRE_PLAN").ok().as_deref()))
+        .join(window_key(session_id, crate::hire::plan().as_deref()))
 }
 
 /// The name a window is kept under (28h-bugfixes H21, finding z225): the session, and for a process jawata started for a hire
@@ -673,7 +673,7 @@ mod tests {
 
         open_window(&state, "s-state", "adding a new class");
 
-        let key = window_key("s-state", std::env::var("JAWATA_HIRE_PLAN").ok().as_deref());
+        let key = window_key("s-state", crate::hire::plan().as_deref());
         assert!(dir.join("editgate").join(key).is_file(), "the window file is editgate/<session> under the state folder");
         assert!(window_is_open(&state, "s-state"), "and it counts as open");
         assert!(!dir.join(".claude").exists(), "nothing named .claude is made under the state folder");

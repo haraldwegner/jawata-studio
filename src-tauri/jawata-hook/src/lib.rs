@@ -32,6 +32,7 @@ pub mod field;
 pub mod gatefile;
 pub mod guard;
 pub mod held;
+pub mod hire;
 pub mod local;
 pub mod observer;
 pub mod oneshot;

@@ -279,6 +279,11 @@ pub(crate) fn run_for(client: Client, role: Role, config: &HookConfig, payload: 
             let deadline = mode
                 .as_ref()
                 .map(|_| std::time::Instant::now() + std::time::Duration::from_millis(800));
+            // 28h-bugfixes 2e W6 (row 28hb-248): the line is the person's mode of the main chat. A hire's
+            // program runs this hook on the hire's brief, and "Do what THIS message asks and stop there"
+            // ended hired workers after their first step. In a process the engine started for a hire the
+            // line is not put into the context; the prompt is noted and the recall budgeted as before.
+            let mode = mode.filter(|_| crate::hire::plan().is_none());
             // Sprint 28g S22 — NO CODE MAP ON A TYPED MESSAGE. Ruling 1, his words: "We are
             // talking about jobs in the discussions, never about code itself." The 28f build
             // asked the code lane on every typed message and always returned eight rows, the

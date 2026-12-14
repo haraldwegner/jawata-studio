@@ -134,9 +134,12 @@ fn linked(home: &std::path::Path, role: &str) -> std::path::PathBuf {
 
 fn run(role: &str, home: &std::path::Path, payload: &str) -> String {
     let exe = linked(home, role);
+    // The mark of a hire never reaches the child (28h-bugfixes 2e W6): these cases are the person's own session, and a run of
+    // this suite by a hired tester would otherwise be judged as that hire's, whose prompt carries no mode line.
     let child = Command::new(&exe)
         .env("HOME", home)
         .env("JAWATA_HOOK_CLIENT", "claude-code")
+        .env_remove("JAWATA_HIRE_PLAN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -154,6 +157,7 @@ fn run(role: &str, home: &std::path::Path, payload: &str) -> String {
                 child = Command::new(&exe)
                     .env("HOME", home)
                     .env("JAWATA_HOOK_CLIENT", "claude-code")
+                    .env_remove("JAWATA_HIRE_PLAN")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
