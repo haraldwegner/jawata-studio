@@ -65,9 +65,9 @@ impl Drop for Held {
     }
 }
 
-/// The part of a recall's answer this session has not been shown and this step still has room for; `None` when no item of it is left.
-/// The lines before the first item and the closing search line stay only beside an item. An answer with no item line is passed on as it is.
-pub fn fresh(state: &StateDir, session: &str, text: &str, now_millis: u128) -> Option<String> {
+/// A recall's answer in its three parts: the lines before the first item, the items (a row, with the lines that continue it), and
+/// the closing search line. The one reading of the answer's shape, for this memo and for what a hire is given ([`crate::hire::rows`]).
+pub(crate) fn parts(text: &str) -> (Vec<&str>, Vec<String>, Vec<&str>) {
     let mut heading: Vec<&str> = Vec::new();
     let mut items: Vec<String> = Vec::new();
     let mut closing: Vec<&str> = Vec::new();
@@ -83,6 +83,13 @@ pub fn fresh(state: &StateDir, session: &str, text: &str, now_millis: u128) -> O
             heading.push(line);
         }
     }
+    (heading, items, closing)
+}
+
+/// The part of a recall's answer this session has not been shown and this step still has room for; `None` when no item of it is left.
+/// The lines before the first item and the closing search line stay only beside an item. An answer with no item line is passed on as it is.
+pub fn fresh(state: &StateDir, session: &str, text: &str, now_millis: u128) -> Option<String> {
+    let (heading, items, closing) = parts(text);
     if items.is_empty() {
         return Some(text.to_string());
     }

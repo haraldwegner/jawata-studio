@@ -131,9 +131,12 @@ fn run_as(role: &str, home: &std::path::Path, url: &str, payload: &str) -> Strin
     .expect("write the hook config");
     let mut attempt = 0;
     let mut child = loop {
+        // The mark of a hire never reaches the child (28h-bugfixes 2e W7): these cases are the person's own session, and a hired
+        // tester's own mark would otherwise make each of them a hire's, which is given less of what the store answers.
         match Command::new(&exe)
             .env("HOME", home)
             .env("USERPROFILE", home)
+            .env_remove("JAWATA_HIRE_PLAN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

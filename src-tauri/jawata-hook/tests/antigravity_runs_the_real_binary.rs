@@ -366,6 +366,26 @@ fn a_hires_prompt_in_agy_carries_no_mode_line() {
     assert!(!hired.contains("AUTOCONTINUE"), "THE CLAIM: a hire's prompt in agy carries no mode line. Got: {hired}");
 }
 
+/// 28h-bugfixes 2e W7 (D13 item 3 (e)), in agy's dialect: on a tool call a hire is given only an anchored row that records a
+/// failure. The canned row records none, so nothing is held for a hire's next model call, where the person's own conversation
+/// reads it.
+#[test]
+fn a_hires_tool_call_in_agy_holds_no_row_that_records_no_failure() {
+    let mut machine = Machine::with_engine("hire-recall");
+    let call = json!({ "toolCall": { "id": "1", "name": "call_mcp_tool", "args": { "ServerName": "jawata-ws", "ToolName": "find_references", "Arguments": { "symbol": "demo.A#b" } } } });
+    let next = |machine: &Machine, conversation: &str| machine.event("userprompt", "PreInvocation", conversation, "", json!({ "invocationNum": 1 }));
+    machine.transcript("c-own", &[typed("look")]);
+    passes(&machine.event("recall", "PreToolUse", "c-own", "look", call.clone()), "the call itself goes on");
+    let own = injected(&next(&machine, "c-own"));
+    assert!(own.contains("CANNED about the member"), "the control: the person's own conversation reads the row. Got: {own}");
+
+    machine.hire_plan = Some("plan-w7-agy".into());
+    machine.transcript("c-hire", &[typed("look")]);
+    passes(&machine.event("recall", "PreToolUse", "c-hire", "look", call), "the call itself goes on");
+    let hired = next(&machine, "c-hire");
+    assert!(!hired.contains("CANNED"), "THE CLAIM: a row that records no failure was held for a hire's next model call in agy. Got: {hired}");
+}
+
 #[test]
 fn what_the_observer_would_say_after_a_call_is_read_before_the_next_model_call() {
     let machine = Machine::new("observer");

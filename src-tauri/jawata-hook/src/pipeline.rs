@@ -991,10 +991,23 @@ fn primer(client: Client, config: &HookConfig, store: &dyn Store) -> Outcome {
     }));
     let heading = "JAWATA domain primer (what this codebase is about):";
 
+    // 28h-bugfixes 2e W7 (D13 item 3 (d)): the primer of a hire's session is at most 1,000 tokens, heading included,
+    // in whole rows and in the store's own order.
+    let hired = crate::hire::plan().is_some();
+    let answer = match answer {
+        Ok(Answer::Text(text)) if hired => Ok(Answer::Text(crate::hire::capped(
+            &text,
+            crate::hire::PRIMER_CHARS.saturating_sub(heading.chars().count() + 1),
+        ))),
+        other => other,
+    };
+
     // Sprint 28b D9: the periodic failure reminder rides the primer — the
     // session's own opening, spoken by the agent. NO pop-up exists anywhere in
     // this sprint: the user's ruling was that the main agent tells him.
-    let owed = config.field_dir.as_ref().and_then(|field_dir| {
+    // A hire is not the agent that tells him: the reminder is not put into a hire's session, and its weekly slot is
+    // not spent there (2e W7).
+    let owed = config.field_dir.as_ref().filter(|_| !hired).and_then(|field_dir| {
         let dir = std::path::Path::new(field_dir);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1262,6 +1275,10 @@ fn emit_gate_signal_in(state: Option<&crate::state::StateDir>, signal: &str, det
     }
 }
 
+/// The line the recalled rows are put into the context under.
+const RECALL_HEADING: &str = "JAWATA recalled candidate prior knowledge for this topic — these are \
+    NOMINEES, not vouched answers; judge whether each fits before relying on it:";
+
 /// `deadline`: stop STARTING new cue attempts once it has passed. Set only when
 /// a mode line is waiting to be emitted (see the UserPrompt arm) — the line's
 /// delivery must not be hostage to store latency. Measured on v3.17.5's second
@@ -1339,6 +1356,7 @@ fn recall(
     // distinguishable from a failure here.
     let mut last_failure: Option<QueryError> = None;
     let mut all_shown = false;
+    let mut not_for_a_hire = false;
     for (key, cue) in symbols
         .iter()
         .map(|c| ("symbol", c))
@@ -1374,6 +1392,29 @@ fn recall(
                 {
                     continue;
                 }
+                // 28h-bugfixes 2e W7 (D13 item 3 (c), (e)): of this answer a hire is given the rows anchored to what its
+                // prompt names, on a tool call only those that record a failure, and never a row found by resemblance;
+                // heading included, at most 300 tokens. An answer holding none of these rows is an absence for a hire.
+                let text = match crate::hire::plan() {
+                    Some(_) => {
+                        let which = if role == Role::ToolRecall {
+                            crate::hire::Rows::RecordedFailures
+                        } else {
+                            crate::hire::Rows::Anchored
+                        };
+                        match crate::hire::rows(&text, which) {
+                            Some(kept) => crate::hire::capped(
+                                &kept,
+                                crate::hire::NOMINEE_CHARS.saturating_sub(RECALL_HEADING.chars().count() + 1),
+                            ),
+                            None => {
+                                not_for_a_hire = true;
+                                continue;
+                            }
+                        }
+                    }
+                    None => text,
+                };
                 // 28h z170: each stored item once per session, and no more than a step's budget.
                 let text = match crate::state::current().filter(|_| !session.is_empty()) {
                     Some(state) => match crate::shownmemo::fresh(&state, &session, &text, now_millis()) {
@@ -1389,8 +1430,7 @@ fn recall(
                     client,
                     role,
                     Ok(Answer::Text(text)),
-                    "JAWATA recalled candidate prior knowledge for this topic — these are \
-                     NOMINEES, not vouched answers; judge whether each fits before relying on it:",
+                    RECALL_HEADING,
                     &session,
                 )
             }
@@ -1413,6 +1453,12 @@ fn recall(
         Some(e) => Outcome::Silent(unusable_or_failed(e)),
         None if all_shown => Outcome::Silent(SilenceReason::NotThisLanesMoment(
             "every item the store answered was shown earlier in this session, or this step's limit is spent".into(),
+        )),
+        // 2e W7: the store answered, so this is not "the store had nothing"; none of its rows is one a hire is given.
+        None if not_for_a_hire => Outcome::Silent(SilenceReason::NotThisLanesMoment(
+            "the store answered, and none of its rows is one a hire is given: on a prompt the anchored rows, on a tool \
+             call the anchored rows that record a failure"
+                .into(),
         )),
         None => Outcome::Silent(SilenceReason::StoreHadNothing),
     }
