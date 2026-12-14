@@ -432,6 +432,25 @@ mod tests {
         }
     }
 
+    /// 28h-bugfixes 2e W12 (D13 item 6): the engine gives a running worker its lead's instruction as its next turn, at once while it waits
+    /// for a command of its own. A lead that waits for the report of a worker it sees going wrong, or stops it and hires again, pays for the
+    /// wrong work and for a new agent's reading; so each lead that hires workers is told to say it at once, and with which call.
+    #[test]
+    fn the_leads_correct_a_running_worker_without_waiting_for_its_end() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        for seat in ["pm.md", "chief-engineer.md"] {
+            let line = text_of(seat).lines().find(|l| l.starts_with("A RUNNING WORKER IS CORRECTED AT ONCE (28h-bugfixes 2e W12)."));
+            assert!(
+                line.is_some_and(|l| l.contains("`team(action=\"instruct\", hireId=<its hireId>, text=<what it is to do>)`")
+                    && l.contains("at once while it waits for a command of its own")
+                    && l.contains("do not wait for its report")
+                    && l.contains("do not stop it and hire again")),
+                "{seat} lacks the rule that a running worker is corrected at once, with the call that does it and the two things not to do instead"
+            );
+        }
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
