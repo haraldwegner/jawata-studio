@@ -1102,9 +1102,11 @@ a `reviewed:` stamp it has actually earned from a cold reader.",
             reason: format!(
                 "{} ({} of {}): this turn wrote {} member(s) that nothing \
 in the store explains — {}. A member nobody described costs every later reader the time to \
-work it out from its body, which is exactly what the code lane exists to prevent. For each \
-one, run experience(kind=record, type=job, symbol=<the member>, summary=<what it is FOR, \
-in a sentence that is not its own name restated>), then stop.",
+work it out from its body, which is exactly what the code lane exists to prevent. Record \
+them in ONE call, one entry per member: experience(kind=record, type=job, \
+jobs=[{{symbol: <the member>, summary: <what it is FOR, in a sentence that is not its own \
+name restated>}}, ...]), then stop. An entry the answer marks refused was not stored: \
+correct it and send only those again.",
                 UNDESCRIBED_MEMBERS,
                 facts.job_bounces + 1,
                 MAX_JOB_BOUNCES,
@@ -2861,6 +2863,9 @@ otherwise hold — this is the v4.0.0 defect, measured against the shipped binar
                     "the member is NAMED — a hold that does not say which is a hold nobody  can discharge: {reason}");
                 assert!(reason.contains("kind=record, type=job"),
                     "and the exact call is given, because a gate that blocks without one  gets worked around: {reason}");
+                // 28h-bugfixes 2e W20 (candidate 214): one call for all of them, the list form, not a call per member
+                assert!(reason.contains("ONE call") && reason.contains("jobs=[{symbol: <the member>, summary: "),
+                    "the call given records every missing member in one call: {reason}");
             }
             other => panic!("expected a hold: {other:?}"),
         }

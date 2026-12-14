@@ -71,9 +71,15 @@ Work these steps, in order, until the batch is done. Each one is binding:
    duplicate found here is free; the same duplicate found after it ships is two
    rows to keep in step with the code forever.
 
-4. RECORD A JOB PER MEMBER YOU CAN EXPLAIN.
-   `experience(kind=record, type=job, symbol="pkg.Type#member", summary=<what it is
-   for>)`. One job per member, anchored at that member and no other.
+4. RECORD A JOB PER MEMBER YOU CAN EXPLAIN, IN ONE CALL FOR THE MEMBERS OF A UNIT.
+   `experience(kind=record, type=job, jobs=[{symbol: "pkg.Type#member", summary: <what it is for>}, ...])`.
+   One job per member, anchored at that member and no other; at most 50 entries in a
+   call. The answer names every entry: the row it became, or `refused` with the reason.
+   A refused entry was not stored: correct it as its refusal says and send only those again.
+   THE SHAPE TO REFUSE: one call per member. Every call's answer carries the engine's
+   added text again, so a unit of eight members pays for that text eight times (28h-bugfixes
+   2e W20: measured on 273 job records of one session, about 276,000 characters moved to
+   store 51,000 characters of descriptions).
 
    **You do not have to describe every member, and you must not invent a purpose to
    fill a gap.** A member whose job you cannot state from the code and its callers

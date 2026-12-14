@@ -364,6 +364,23 @@ mod tests {
         }
     }
 
+    /// 28h-bugfixes 2e W20, candidate 214 (row 28hb-214): the cataloguer records the jobs of a unit's members in one call. One call per
+    /// member was measured on the 273 job records of one session: about 276,000 characters moved to store 51,000 characters of
+    /// descriptions. The engine takes the jobs as a list and answers once; the seat text names that call, what a refused entry
+    /// means, and the shape to refuse.
+    #[test]
+    fn the_cataloguer_records_the_jobs_of_a_unit_in_one_call() {
+        let seats = embedded();
+        let text = seats.iter().find(|(n, _)| *n == "cataloguer.md").map(|(_, t)| *t).unwrap_or_default();
+        assert!(
+            text.contains("`experience(kind=record, type=job, jobs=[{symbol: \"pkg.Type#member\", summary: <what it is for>}, ...])`"),
+            "the cataloguer is not given the call that records the jobs of several members at once"
+        );
+        assert!(text.contains("IN ONE CALL FOR THE MEMBERS OF A UNIT"), "the cataloguer's step does not say one call for a unit's members");
+        assert!(text.contains("send only those again"), "the cataloguer is not told what to do with an entry the engine refused");
+        assert!(text.contains("THE SHAPE TO REFUSE: one call per member"), "the cataloguer's step does not name the shape to refuse");
+    }
+
     /// 28h-bugfixes 2e W8: `inspect(kind=source)` of a whole workspace type answers with its members first. So every seat text that
     /// tells its role to read source with it says which answer it wants: the cataloguer, which describes every member of a unit, asks
     /// for the whole type; the spec auditor, which checks one symbol, asks for that member. A text that names the call with a type
