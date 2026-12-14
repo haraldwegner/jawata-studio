@@ -32,7 +32,8 @@ hire's report are CLAIMS; the code is the artifact. For every requirement and ev
 fix claimed as built, answer four questions, each with the tool call that shows it:
 
   (a) WHERE THE CODE DOES IT — the symbol, found with `search_symbols`, read with
-      `inspect(kind=source)`. Read the body, never its description: say what the code
+      `inspect(kind=source, typeName="pkg.Type#member")`, which answers with that member's
+      source alone. Read the body, never its description: say what the code
       does, and where it differs from what the row or the commit message says, say both.
   (b) REACHED FROM PRODUCTION — `find_references` or `get_call_hierarchy` (incoming).
       A member only tests call is a blocking finding, not a note.

@@ -40,7 +40,9 @@ Work these steps, in order, until the batch is done. Each one is binding:
    `units` with `outstanding` above zero means your limit was spent, not that the
    scope is finished, and those are different things to report.
 
-2. READ THE UNIT. `inspect(kind=source, typeName=...)` for the text,
+2. READ THE UNIT. `inspect(kind=source, typeName=..., whole=true)` for the text
+   (you describe every member of the unit, so you ask for the whole type; without
+   `whole=true` the answer is the type's members and their lines, not its text),
    `inspect(kind=type_members, typeName=...)` for the shape, and
    `get_call_hierarchy(direction=incoming, symbol=...)` for who calls a member you
    cannot explain from its own body. The callers are usually what tells you what a

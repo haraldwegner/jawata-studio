@@ -364,6 +364,32 @@ mod tests {
         }
     }
 
+    /// 28h-bugfixes 2e W8: `inspect(kind=source)` of a whole workspace type answers with its members first. So every seat text that
+    /// tells its role to read source with it says which answer it wants: the cataloguer, which describes every member of a unit, asks
+    /// for the whole type; the spec auditor, which checks one symbol, asks for that member. A text that names the call with a type
+    /// alone would hand its role a member list where it expects the text.
+    #[test]
+    fn a_seat_that_reads_source_says_whether_it_wants_one_member_or_the_whole_type() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        assert!(
+            text_of("cataloguer.md").contains("`inspect(kind=source, typeName=..., whole=true)`"),
+            "the cataloguer reads a unit's text without asking for the whole type, and is answered with a member list"
+        );
+        assert!(
+            text_of("spec-auditor.md").contains("`inspect(kind=source, typeName=\"pkg.Type#member\")`"),
+            "the spec auditor reads a symbol's body without naming the member, and is answered with a member list"
+        );
+        let reading: Vec<&(&str, &str)> = seats.iter().filter(|(n, t)| n.ends_with(".md") && t.contains("inspect(kind=source")).collect();
+        assert!(reading.len() >= 5, "only {} seats were found to name the call, so the test would pass by finding few", reading.len());
+        let bare: Vec<&str> = reading
+            .iter()
+            .filter(|(_, t)| !(t.contains("whole=true") || t.contains("#member") || t.contains("#<member>")))
+            .map(|(n, _)| *n)
+            .collect();
+        assert!(bare.is_empty(), "these seats name inspect(kind=source) and say neither a member nor whole=true: {}", bare.join(", "));
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
