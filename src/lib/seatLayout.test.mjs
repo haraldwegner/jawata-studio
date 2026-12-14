@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commandHint, commandShown, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "./seatLayout.ts";
+import { commandHint, commandShown, nameHint, needsLogin, notPassedText, seatGroups, seatWarnings, testedText, toolEntries } from "./seatLayout.ts";
 
 const seat = (name, command = null, pipeline = false) => ({ name, command, pipeline });
 const SEATS = [
@@ -119,6 +119,19 @@ test("a failed test says to log in only when the program is not logged in, and a
   assert.equal(testedText({ answer: "ok", seconds: 2.34, modelsUsed: ["haiku"], costUsd: 0.0002 }), "Tested: answered “ok” in 2.3 s · haiku · under $0.001");
   assert.equal(testedText({ answer: "ok", seconds: 1, modelsUsed: [], costUsd: 0.012 }), "Tested: answered “ok” in 1.0 s · $0.012");
   assert.equal(testedText({ answer: "ok", seconds: 1, modelsUsed: [], costUsd: null }), "Tested: answered “ok” in 1.0 s");
+});
+
+// 28h-bugfixes 2e W20c (row 28hb-100): his pick of Fable 5.2 was refused with "Claude Code did not answer: The run did not use the chosen
+// model ...". The program had answered; what failed was the model it answered on. A test that brought an answer back does not say
+// "did not answer".
+test("a test that answered but did not pass says so, and only one with no answer says the program did not answer", () => {
+  const mismatch = "The run did not use the chosen model: the seat names Fable 5.2, the run reported claude-fable-5-1.";
+  assert.equal(notPassedText({ answer: "OK", error: mismatch }, "Claude Code"), "Claude Code answered, but the test did not pass: " + mismatch);
+  assert.equal(notPassedText({ answer: null, error: "not logged in" }, "Claude Code"), "Claude Code did not answer: not logged in");
+  assert.equal(notPassedText({ answer: "", error: "the program ended" }, "Cursor"), "Cursor did not answer: the program ended");
+  assert.equal(notPassedText({ answer: "OK", error: null }, "Cursor"), "Cursor answered, but the test did not pass.");
+  assert.match(readFileSync(new URL("./components/SeatsView.svelte", import.meta.url), "utf8"), /notPassedText\(t, brainLabel\(t\.brain\)\)/,
+    "the Seats page does not use the sentence");
 });
 
 test("the seat row flag is editsFiles in the type, the layout helper, the page and the mock", () => {

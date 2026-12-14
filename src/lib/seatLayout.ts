@@ -115,6 +115,15 @@ export function needsLogin(status: { login: string } | undefined): boolean {
   return !!status && status.login !== "loggedIn";
 }
 
+/**
+ * What a test run that did not pass says (28h-bugfixes 2e W20c, row 28hb-100). A run that brought an answer back did answer: what failed
+ * is in its error, such as an answer from another model than the chosen one. Only a run with no answer says the program did not answer.
+ */
+export function notPassedText(run: { answer: string | null; error: string | null }, label: string): string {
+  if (run.answer) return run.error ? `${label} answered, but the test did not pass: ${run.error}` : `${label} answered, but the test did not pass.`;
+  return `${label} did not answer: ${run.error}`;
+}
+
 /** What a test run that answered says. */
 export function testedText(run: { answer: string | null; seconds: number; modelsUsed: string[]; costUsd: number | null }): string {
   const parts = [`Tested: answered “${run.answer}” in ${run.seconds.toFixed(1)} s`];

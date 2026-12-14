@@ -20,7 +20,7 @@
   import { createEventDispatcher, onMount } from "svelte";
   import { adapterNotice } from "../adapterNotice";
   import { canConnect, selectedValue } from "../seatBrainChoice";
-  import { commandHint, commandShown, nameHint, needsLogin, seatGroups, seatWarnings, testedText, toolEntries } from "../seatLayout";
+  import { commandHint, commandShown, nameHint, needsLogin, notPassedText, seatGroups, seatWarnings, testedText, toolEntries } from "../seatLayout";
   import { brainCheckError } from "../seatErrors";
   import { loginFailures, type LoginFailure } from "../loginFailures";
   import {
@@ -512,7 +512,7 @@
                   {#if t.ok}
                     <span class="seat-note">{testedText(t)}</span>
                   {:else}
-                    <span class="project-error seat-note">{brainLabel(t.brain)} did not answer: {t.error}</span>
+                    <span class="project-error seat-note">{notPassedText(t, brainLabel(t.brain))}</span>
                     <span class="seat-note">
                       {#if needsLogin(brains.find((b) => b.id === t.brain))}To log in, run <code>{t.loginCommand}</code> in a terminal, then choose it again.{/if}
                       The previous choice is kept.
