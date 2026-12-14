@@ -324,6 +324,24 @@ mod tests {
         assert!(text_of("pm.md").contains("is hired out to the test manager at once, without reading code first."), "pm");
     }
 
+    /// 28h-bugfixes 2e W5 (D13 item 3 (a)): a hire is no longer given the person's global instruction file, which held jawata's rule for
+    /// reading Java (jawata's tools first, a text search only with a declared reason). Every role that holds one of jawata's readers of Java
+    /// carries that rule in its own text. The set is computed from each file's own tools, so a new such role is held to it without a name
+    /// here; main is not hired and keeps the global file.
+    #[test]
+    fn every_role_that_reads_java_with_jawatas_tools_carries_the_reading_rule() {
+        let rule = "READ JAVA WITH THE JAWATA TOOLS YOU HOLD (28h-bugfixes 2e W5).";
+        let declaration = "`jawata-fallback: <why jawata cannot answer this one>`";
+        let readers = ["inspect", "search_symbols", "find_references", "analyze", "get_call_hierarchy"];
+        let roles: Vec<(&str, &str)> = embedded().into_iter().filter(|(n, _)| n.ends_with(".md") && *n != "main.md").collect();
+        let reading: Vec<&(&str, &str)> = roles.iter().filter(|(_, text)| readers.iter().any(|tool| tools_of(text).contains(*tool))).collect();
+        assert!(reading.len() >= 10, "only {} roles were found to read Java with jawata's tools, so the test would pass by finding few", reading.len());
+        let lacking: Vec<&str> = reading.iter().filter(|(_, text)| !(text.contains(rule) && text.contains(declaration))).map(|(n, _)| *n).collect();
+        assert!(lacking.is_empty(), "these roles read Java with jawata's tools and lack the reading rule: {}", lacking.join(", "));
+        let elsewhere: Vec<&str> = roles.iter().filter(|role| !reading.contains(role) && role.1.contains(rule)).map(|(n, _)| *n).collect();
+        assert!(elsewhere.is_empty(), "these roles hold none of jawata's readers of Java and carry the rule all the same: {}", elsewhere.join(", "));
+    }
+
     /// 28h z83: main starts no work the person has not ordered; a defect or a requirement is answered and followed by a question.
     #[test]
     fn main_starts_no_work_without_a_command() {
