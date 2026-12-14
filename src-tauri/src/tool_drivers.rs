@@ -472,6 +472,33 @@ mod tests {
         }
     }
 
+    /// 28h-bugfixes 2e W17 (D13 item 6): every decision the person signed has an owner in the plan before building starts. The engine's
+    /// project tool lists the decisions of a spec that no line of the plan names. The two seats that start a stage, the pm and main (for
+    /// a stage it builds itself), are told to ask before the first step, what to do with a decision in the list (also where a step
+    /// carries it under another name, as this sprint's own plan did with D6a), that a refusal of the call is not a pass, and the shape
+    /// to refuse.
+    #[test]
+    fn the_seats_that_start_a_stage_ask_which_decisions_no_step_names() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        for seat in ["pm.md", "main.md"] {
+            let line = text_of(seat).lines().find(|l| l.starts_with("EVERY SIGNED DECISION HAS AN OWNER IN THE PLAN (28h-bugfixes 2e W17)."));
+            assert!(
+                line.is_some_and(|l| l.contains("`project(action=\"unowned_decisions\", sprint=\"<the sprint's name>\")`")
+                    && l.contains("`unowned`")
+                    && l.contains("efore the first step")
+                    && l.contains("do not start the stage")
+                    && l.contains("write the decision's id at that step and ask again")
+                    && l.contains("A refusal is not a pass")
+                    && l.contains("THE FAILURE SHAPE TO REFUSE")),
+                "{seat} lacks the rule to ask, before the first step of a stage, which decisions of the spec no line of the plan names: the call, what to do with one, that a refusal is not a pass, and the shape to refuse"
+            );
+            // the seat holds the tool the rule names
+            let tools = text_of(seat).lines().find(|l| l.starts_with("tools: [")).unwrap_or_default();
+            assert!(tools.contains(" project]") || tools.contains(" project,"), "{seat} is told to call the project tool and does not hold it: {tools}");
+        }
+    }
+
     /// 28h-bugfixes 2e W13 (D13 item 6): each repository's build and test commands come from one table, `jawata-commands.md` at its root.
     /// The two seats that write an instruction with a command in it, the chief engineer and the test manager, are told to read the table
     /// and to put the row's command into the instruction word for word; a command written from memory is the shape to refuse.
