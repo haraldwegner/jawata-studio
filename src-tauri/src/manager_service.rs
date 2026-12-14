@@ -2355,11 +2355,19 @@ impl ManagerService {
             }
         }
 
+        // 28h-bugfixes 2e W4 (row 28hb-256): a workspace waiting its turn in a fleet start reads as waiting here too, as its dashboard
+        // row does (28hb-106). This list fed the tray the stored phase, in which such a workspace is stopped, so the tray showed it off.
+        let queued = self.queued_starts_now();
         let mut summaries: Vec<WorkspaceStatusSummary> = by_ws
             .into_iter()
             .map(|(workspace_name, phases)| {
                 let project_count = phases.len();
-                let phase = aggregate_workspace_phase(&phases);
+                let stored = aggregate_workspace_phase(&phases);
+                let phase = if stored == RuntimePhase::Stopped && queued.iter().any(|waiting| waiting == &workspace_name) {
+                    RuntimePhase::Queued
+                } else {
+                    stored
+                };
                 WorkspaceStatusSummary {
                     workspace_name,
                     phase,
@@ -15133,6 +15141,39 @@ mod tests {
         assert!(!listed.phase.is_live(), "a waiting workspace is not live: nothing of it runs yet");
         assert_eq!(RuntimePhase::Stopped, not_queued.phase, "CONTROL: a workspace the fleet start does not hold reads stopped");
         assert_eq!(RuntimePhase::Stopped, after.phase, "CONTROL: with the queue empty the row reads stopped again");
+    }
+
+    /// 28h-bugfixes 2e W4 (row 28hb-256), his words: "the java desing workspace did not start from studio immediately. I had to
+    /// psuh it once again." The tray's list of workspaces took each workspace's stored phase, in which a workspace waiting its turn
+    /// in a fleet start is stopped; so the tray showed it as off while the dashboard row said "waiting to start" (28hb-106). The
+    /// tray's list reads the queue too.
+    #[test]
+    fn a_workspace_waiting_its_turn_in_a_fleet_start_reads_waiting_in_the_trays_list() {
+        let dir = unique_tempdir("queued-tray");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = RuntimeSource::LocalJar { jar_path: dir.join("jawata.jar").display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+        for name in ["orb", "patterns"] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: name.into(),
+                })
+                .expect("a project");
+        }
+
+        service.set_queued_starts(vec!["orb".to_string()]);
+        let while_waiting = service.workspace_status_summary();
+        service.set_queued_starts(Vec::new());
+        let after = service.workspace_status_summary();
+        let _ = fs::remove_dir_all(&dir);
+
+        let phase_of = |list: &[WorkspaceStatusSummary], name: &str| list.iter().find(|s| s.workspace_name == name).map(|s| s.phase.clone());
+        assert_eq!(Some(RuntimePhase::Queued), phase_of(&while_waiting, "orb"), "THE CLAIM: the tray's list reads the waiting workspace as stopped");
+        assert_eq!(Some(RuntimePhase::Stopped), phase_of(&while_waiting, "patterns"), "CONTROL: a workspace the fleet start does not hold reads stopped");
+        assert_eq!(Some(RuntimePhase::Stopped), phase_of(&after, "orb"), "CONTROL: with the queue empty it reads stopped again");
     }
 
     /// 28h-bugfixes D2: with no program for the one server, nothing is deployed and the run says why; no other shape is written.

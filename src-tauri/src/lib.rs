@@ -1480,9 +1480,12 @@ fn tray_menu_rows(
         };
         rows.push(item("tray_workspaces_header", &header, false));
         for (name, phase) in workspaces {
+            // 28h-bugfixes 2e W4 (row 28hb-256): a workspace waiting its turn in a fleet start says so in its own row, in the words
+            // of the header and the dashboard; with the hollow dot alone it read as switched off
+            let waiting = if *phase == RuntimePhase::Queued { " — waiting to start" } else { "" };
             rows.push(item(
                 &format!("tray_workspace_toggle:{name}"),
-                &format!("  {}  {}", phase_glyph(phase), name),
+                &format!("  {}  {}{}", phase_glyph(phase), name, waiting),
                 true,
             ));
         }
@@ -1858,6 +1861,31 @@ mod tray_icon_tests {
     fn the_versions_line_reads_jawata_studio_slash_engine() {
         assert_eq!(tray_versions_label("4.4.10", "4.4.15"), "jawata studio 4.4.10 / engine 4.4.15");
         assert_eq!(tray_versions_label("4.4.10", "not installed"), "jawata studio 4.4.10 / engine not installed");
+    }
+
+    /// 28h-bugfixes 2e W4 (row 28hb-256), his words: "the java desing workspace did not start from studio immediately. I had to
+    /// psuh it once again." During a fleet start the tray row of a workspace that waits its turn showed the hollow dot of one that
+    /// is off and no word, so it looked as if the start had not taken. The row says it now, in the words the header and the
+    /// dashboard use; a stopped workspace's row and a running one's are as before.
+    #[test]
+    fn the_tray_row_of_a_workspace_waiting_its_turn_says_so() {
+        let workspaces = vec![
+            ("dev".to_string(), RuntimePhase::Running),
+            ("off".to_string(), RuntimePhase::Stopped),
+            ("patterns".to_string(), RuntimePhase::Queued),
+        ];
+        let rows = tray_menu_rows(None, &workspaces, &[], false, None);
+        let label_of = |name: &str| {
+            rows.iter()
+                .find_map(|r| match r {
+                    TrayRow::Item { id, label, .. } if id == &format!("tray_workspace_toggle:{name}") => Some(label.clone()),
+                    _ => None,
+                })
+                .expect("the workspace has a row")
+        };
+        assert_eq!(label_of("patterns"), "  ○  patterns — waiting to start", "THE CLAIM: the waiting workspace's row does not say it waits");
+        assert_eq!(label_of("off"), "  ○  off", "CONTROL: a stopped workspace's row is unchanged");
+        assert_eq!(label_of("dev"), "  ●  dev", "CONTROL: a running workspace's row is unchanged");
     }
 
     /// His request, 2026-10-22: "tray -> I would like to have the version numbers of studio and
