@@ -553,6 +553,35 @@ mod tests {
         assert!(!manager.contains("A RED GATE ENDS THE WORK"), "release-manager.md still says a red gate ends the work");
     }
 
+    /// His ruling of 2026-12-15 on what comes back to him from a release (ledger row 28hb-274, spec text `sprint-28i-release-cut.md` RC2 and
+    /// RC3): what breaks in the release process is fixed and the release goes on; main finds the root cause and judges; only a showstopper,
+    /// a fix that would change the released version against the specified requirements, is put to him. The yardstick is the requirement and
+    /// not what a test demands. The release manager reports what failed and judges nothing.
+    #[test]
+    fn only_a_showstopper_comes_back_to_him_from_a_release() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        let main = text_of("main.md");
+        let red = main.split("(2) A RED RELEASE CHECK:").nth(1).and_then(|rest| rest.split("(3) A STOPPED RELEASE MANAGER").next()).unwrap_or_default();
+        assert!(
+            red.contains("YOU FIND THE ROOT CAUSE OF WHAT IS RED AND YOU JUDGE IT YOURSELF")
+                && red.contains("some fix which would change the released version vs the specced requirements")
+                && red.contains("judge by yourself if this is changing the functionality of the product that the specs are not met")
+                && red.contains("none of them is put to him")
+                && red.contains("A SHOWSTOPPER")
+                && red.contains("naming the requirement it touches")
+                && red.contains("never what a test demands")
+                && red.contains("or anything red in a release that is put to him and is no showstopper"),
+            "main.md does not say that fixes never come back to him from a release and only a showstopper does: {red}"
+        );
+        let manager = text_of("release-manager.md");
+        let rule = manager.split("4. A RED GATE ENDS YOUR RUN, NOT THE RELEASE ORDER.").nth(1).and_then(|rest| rest.split("5. ON GREEN").next()).unwrap_or_default();
+        assert!(
+            rule.contains("You report what failed and you judge nothing") && rule.contains("main finds the root cause"),
+            "release-manager.md does not leave the judgement of what is red to main: {rule}"
+        );
+    }
+
     /// 28h-bugfixes 2e W13 (D13 item 6): each repository's build and test commands come from one table, `jawata-commands.md` at its root.
     /// The two seats that write an instruction with a command in it, the chief engineer and the test manager, are told to read the table
     /// and to put the row's command into the instruction word for word; a command written from memory is the shape to refuse.

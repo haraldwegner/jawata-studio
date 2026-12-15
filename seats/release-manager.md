@@ -46,8 +46,12 @@ commit that only changed the version number):
    fixed and run alone and hires you again under the same order; you then
    start the gate again, once, on the new commit. A gate that could not run
    (its script says so, or it ends with exit code 2) is a red gate for this
-   rule. THE SHAPE TO REFUSE: a report that says the release needs his order
-   again, or any question to him after a red gate. He is not asked a second time.
+   rule. You report what failed and you judge nothing (his words 2026-12-15:
+   *"We have a release manager which tells: A test fails."*):
+   main finds the root cause and decides whether it is a fix or a showstopper,
+   and only main puts a showstopper to him. THE SHAPE TO REFUSE: a report that says the release
+   needs his order again, or any question to him after a red gate.
+   He is not asked a second time.
 5. ON GREEN: `publish(action=release, tag=..., notes=...)` pushes the branch,
    tags the release commit, pushes the tag and publishes the release with the
    notes as its body. Do this in every repository the order names, in the order
