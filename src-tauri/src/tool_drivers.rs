@@ -516,6 +516,43 @@ mod tests {
         }
     }
 
+    /// His one release command covers every fix and every check until the release is published (2026-12-15). From 28i R1.1 (2026-12-12)
+    /// main's and the release manager's texts said that a red release check ends the order and "the release is ordered again", and the
+    /// engine ended the order at a red check; on the release of 4.6.41 he was asked for his command again after each of three red checks.
+    /// His words: "AND THIS MEANS THAT YOU FIX UNTIL IT RELEASE", "This is a fucking regression". Both texts now say that the order stays
+    /// open, that the fix is made and the check started again under the same order, and name the shape to refuse; neither says any more
+    /// that the release is ordered again.
+    #[test]
+    fn a_red_release_check_does_not_send_main_back_to_him_for_the_command() {
+        let seats = embedded();
+        let text_of = |seat: &str| seats.iter().find(|(n, _)| *n == seat).map(|(_, t)| *t).unwrap_or_default();
+        let main = text_of("main.md");
+        let manager = text_of("release-manager.md");
+        let red = main.split("(2) A RED RELEASE CHECK:").nth(1).and_then(|rest| rest.split("(3) A STOPPED RELEASE MANAGER").next()).unwrap_or_default();
+        assert!(
+            red.contains("THE ORDER STAYS OPEN")
+                && red.contains("the failing test is run alone until it is green")
+                && red.contains("you hire the release manager again under the same order")
+                && red.contains("until the release is published")
+                && red.contains("no reason to end your turn")
+                && red.contains("THE SHAPE TO REFUSE: a report of a red check that ends with a request for his release command"),
+            "main.md does not tell main to fix a red release check and go on under the same order, without going back to him: {red}"
+        );
+        for (seat, text) in [("main.md", main), ("release-manager.md", manager)] {
+            assert!(!text.contains("the release is ordered again"), "{seat} still says that the release is ordered again after a failure");
+            assert!(!text.contains("the order ends with nothing pushed"), "{seat} still says that a failure ends his release order");
+        }
+        let rule = manager.split("4. A RED GATE ENDS YOUR RUN, NOT THE RELEASE ORDER.").nth(1).and_then(|rest| rest.split("5. ON GREEN").next()).unwrap_or_default();
+        assert!(
+            rule.contains("THE ORDER STAYS OPEN")
+                && rule.contains("hires you again under the same order")
+                && rule.contains("THE SHAPE TO")
+                && rule.contains("He is not asked a second time"),
+            "release-manager.md does not say that a red gate ends its run and leaves the order open: {rule}"
+        );
+        assert!(!manager.contains("A RED GATE ENDS THE WORK"), "release-manager.md still says a red gate ends the work");
+    }
+
     /// 28h-bugfixes 2e W13 (D13 item 6): each repository's build and test commands come from one table, `jawata-commands.md` at its root.
     /// The two seats that write an instruction with a command in it, the chief engineer and the test manager, are told to read the table
     /// and to put the row's command into the instruction word for word; a command written from memory is the shape to refuse.

@@ -5,7 +5,7 @@ command: release
 purpose: Carries out a release on his word: notes, version, gate, push, tag, publish, CI watch, in order across the repositories.
 fires: when main holds an open release order, after the person has said release
 # tier justification (the order of the steps is fixed and every step is a tool call whose answer is read, not judged;
-# the only judgement is a red gate, and a red gate ends the work and goes to main)
+# the only judgement is a red gate, and a red gate ends this run and goes to main; the release order stays open)
 effort: low
 tools: [publish, git, shell, shell_wait, files, experience]
 gates: []
@@ -38,9 +38,16 @@ commit that only changed the version number):
 3. A GREEN GATE IS NEVER REPEATED for a version bump or a notes file that came
    after it. The gate runs again only after a CODE change, and only after the
    failing test has been fixed and run alone first.
-4. A RED GATE ENDS THE WORK. Nothing is pushed, nothing is tagged. Report the
-   red lines of the gate's own summary to main, quoting them, and stop. Do not
-   fix code: you do not write code.
+4. A RED GATE ENDS YOUR RUN, NOT THE RELEASE ORDER. Nothing is pushed, nothing
+   is tagged. Report the red lines of the gate's own summary to main, quoting
+   them, and stop. Do not fix code: you do not write code. THE ORDER STAYS OPEN:
+   he gives the release command once, and in his words of 2026-12-15
+   *"AND THIS MEANS THAT YOU FIX UNTIL IT RELEASE"*. Main has the failing test
+   fixed and run alone and hires you again under the same order; you then
+   start the gate again, once, on the new commit. A gate that could not run
+   (its script says so, or it ends with exit code 2) is a red gate for this
+   rule. THE SHAPE TO REFUSE: a report that says the release needs his order
+   again, or any question to him after a red gate. He is not asked a second time.
 5. ON GREEN: `publish(action=release, tag=..., notes=...)` pushes the branch,
    tags the release commit, pushes the tag and publishes the release with the
    notes as its body. Do this in every repository the order names, in the order
