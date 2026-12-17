@@ -23684,19 +23684,20 @@ mod editor_launch_service_tests {
         let file: Handoff = serde_json::from_str(&fs::read_to_string(&file_path).expect("the file is in the studio's config folder")).unwrap();
         assert_eq!((file.state, file.workspace.as_str(), file.url.as_str(), file.key.as_str()), (HandoffState::Asking, "work", "", ""));
 
-        // "Not now": declined, and the workspace is still what it was
-        answer_update(service, &ui, book.take(&asked[0].id).unwrap(), false, QUICK);
-        let file: Handoff = serde_json::from_str(&fs::read_to_string(&file_path).unwrap()).unwrap();
-        assert_eq!(file.state, HandoffState::Declined);
-        assert_eq!(EditorHost::workspaces(service).into_iter().find(|(n, _)| n == "work").unwrap().1.len(), 1);
-
         // the address is the base of the resident the deploy writes for this workspace, and its key
         let server = service.knowledge_servers().into_iter().find(|s| s.workspace_name == "work").expect("the workspace has a resident");
         let (url, key) = EditorHost::endpoint(service, "work").unwrap();
         assert_eq!(url, server.url.strip_suffix("/mcp").unwrap(), "the value JAWATA_URL carries, without /mcp");
         assert_eq!(key, server.token);
-        // and a workspace that was never started does not answer
+        // and a workspace that was never started does not answer; the question alone starts nothing
         assert_eq!(EditorHost::readiness(service, "work"), Readiness::Waiting);
+
+        // "Not now": no project is added, and the workspace serves the window as it is (ledger row 28hb-282): the answer names it and is
+        // what serving it gave (ready, or failed where no engine comes up, as in this fixture), and is not `declined` any more
+        answer_update(service, &ui, book.take(&asked[0].id).unwrap(), false, QUICK);
+        let file: Handoff = serde_json::from_str(&fs::read_to_string(&file_path).unwrap()).unwrap();
+        assert!(matches!(file.state, HandoffState::Ready | HandoffState::Failed) && file.workspace == "work", "{:?} {} {}", file.state, file.workspace, file.message);
+        assert_eq!(EditorHost::workspaces(service).into_iter().find(|(n, _)| n == "work").unwrap().1.len(), 1);
     }
 
     #[test]
