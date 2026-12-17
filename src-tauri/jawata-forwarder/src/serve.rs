@@ -938,6 +938,22 @@ mod tests {
     }
 
     #[test]
+    fn agent_project_record_call_goes_to_the_host() {
+        let setup = Setup::marked("agent-project-record");
+        let forwarder = agent_forwarder(&setup, "one", Some("two"));
+        forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let answer = call(&forwarder, "project", json!({"action": "order_done"}));
+        assert_eq!(data(&answer)["projects"][0]["projectKey"], "key-one", "{answer}");
+        let asked = asked_of(&setup.engines[0], "tools/call", "project");
+        assert_eq!(asked.len(), 1, "the host was asked project once");
+        assert_eq!(asked[0].session, "agent-session");
+        assert_eq!(asked[0].url, "/mcp?session=agent-session");
+        assert!(asked_of(&setup.engines[1], "tools/call", "project").is_empty(), "B was not asked project");
+        assert!(setup.engines[1].detail.lock().unwrap().iter().all(|d| d.method != "initialize"), "B was sent no initialize");
+        assert_eq!(data(&call(&forwarder, "search_symbols", json!({"query": "X"})))["engine"], "two", "control: a Java call goes to B");
+    }
+
+    #[test]
     fn agent_tools_list_is_the_hosts_list_asked_under_the_agent_session() {
         let setup = Setup::marked("agent-list");
         let forwarder = agent_forwarder(&setup, "one", None);
