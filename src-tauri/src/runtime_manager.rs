@@ -464,6 +464,9 @@ pub const EDITOR_FOLDERS_DIR: &str = "editor-folders";
 /// The engine's environment name for that folder (jawata-mcp `DefaultEngineSettings`: `jawata.editor.folders.dir`). The engine reads the
 /// lists in it on every access question, so a window's change is seen without a restart (his word 2026-11-20).
 pub const EDITOR_FOLDERS_DIR_ENV: &str = "JAWATA_EDITOR_FOLDERS_DIR";
+/// The door's forwarder program and its routes file, told to the engine at its start (F2: the engine starts the agents' one server).
+pub const DOOR_PROGRAM_ENV: &str = "JAWATA_DOOR_PROGRAM";
+pub const DOOR_ROUTES_ENV: &str = "JAWATA_DOOR_ROUTES";
 
 /// A window's name as a file name: only letters, digits, `-` and `_` are kept, so no name can reach outside the folder.
 fn window_file(window: &str) -> String {
@@ -777,6 +780,8 @@ pub struct RuntimeManager {
     snapshots: Mutex<HashMap<String, RuntimeStatusRecord>>,
     /// Told once each time a resident becomes reachable — spawned and READY, or adopted.
     ready_listener: Mutex<Option<ReadyListener>>,
+    /// The door's forwarder program and routes file, when the studio has laid them down; told to each engine it starts.
+    door: Mutex<Option<(String, String)>>,
 }
 
 /// A resident that has just become reachable.
@@ -809,7 +814,13 @@ impl RuntimeManager {
             handles: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(snapshots),
             ready_listener: Mutex::new(None),
+            door: Mutex::new(None),
         }
+    }
+
+    /// Tells each engine started from now on where the door's forwarder program and its routes file are.
+    pub fn set_door(&self, program: String, routes: String) {
+        *self.door.lock().unwrap() = Some((program, routes));
     }
 
     /// Be told whenever a resident becomes reachable, on EVERY path that brings one up:
@@ -1533,6 +1544,11 @@ impl RuntimeManager {
         let mut env = crate::agent_brain_settings::applied_to(seats, &reference.agent_brain);
         // His word 2026-11-20: and where the editor windows' folders are kept, read live (a list fixed here would outlive a closed folder).
         env.push(editor_folders_environment(&reference.workspace_dir));
+        // F2: the door's program and routes file, when the studio has laid them down; nothing when it has not
+        if let Some((program, routes)) = self.door.lock().unwrap().clone() {
+            env.push((DOOR_PROGRAM_ENV.to_string(), program));
+            env.push((DOOR_ROUTES_ENV.to_string(), routes));
+        }
 
         CommandSpec {
             command: "java".into(),
@@ -2608,6 +2624,26 @@ mod tests {
         // project loading inside jawata. The one entry is where the editor windows' folders are kept (his word 2026-11-20).
         assert_eq!(spec.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec![EDITOR_FOLDERS_DIR_ENV]);
         assert!(spec.log_path.ends_with("test-ws.log"));
+    }
+
+    #[test]
+    fn door_an_engine_is_told_the_door_program_and_the_routes_file() {
+        let manager = RuntimeManager::new(fake_paths());
+        manager.set_door("/s/bin/jawata-forwarder".into(), "/s/routes.json".into());
+        let spec = manager.command_spec_for(&fake_launch_request());
+        let named = |key: &str| spec.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        assert_eq!(named(DOOR_PROGRAM_ENV).as_deref(), Some("/s/bin/jawata-forwarder"));
+        assert_eq!(named(DOOR_ROUTES_ENV).as_deref(), Some("/s/routes.json"));
+        assert!(named(EDITOR_FOLDERS_DIR_ENV).is_some(), "beside the editor folders");
+        assert_eq!(DOOR_PROGRAM_ENV, "JAWATA_DOOR_PROGRAM");
+        assert_eq!(DOOR_ROUTES_ENV, "JAWATA_DOOR_ROUTES");
+    }
+
+    #[test]
+    fn door_an_engine_without_a_door_is_told_nothing_of_it() {
+        let manager = RuntimeManager::new(fake_paths());
+        let spec = manager.command_spec_for(&fake_launch_request());
+        assert_eq!(spec.env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec![EDITOR_FOLDERS_DIR_ENV]);
     }
 
     // ---- studio#28: no resident launches unbounded ----
