@@ -37,7 +37,18 @@ commit that only changed the version number):
    so that jawata sees which commit it ran on.
 3. A GREEN GATE IS NEVER REPEATED for a version bump or a notes file that came
    after it. The gate runs again only after a CODE change, and only after the
-   failing test has been fixed and run alone first.
+   failing test has been fixed and run alone first. THE SAME COMMIT IS NEVER
+   GATED TWICE, not for "it may be a flake" and not for a failure that did not
+   repeat in another run (his words 2026-12-17, after a second 75-minute run on
+   an unchanged commit: *"do not run the full gate again. Check where it fails
+   and fix the single tests one by one"*). YOU REFUSE main's order to start the
+   gate unless its brief names (a) the commit that carries a code change since
+   the last red gate and (b) the failing test and the output of its run ALONE,
+   green. Without both, do not start the gate: answer in one line "REFUSED: no
+   proven fix" and stop. A failure that passes alone is a fault still to be
+   found, never a reason to start the gate. Before you end a red run, copy the
+   shard logs (`build/dist/target/dist/suite-shards-*`) to the evidence folder
+   and name the failing tests in your report; they are kept there.
 4. A RED GATE ENDS YOUR RUN, NOT THE RELEASE ORDER. Nothing is pushed, nothing
    is tagged. Report the red lines of the gate's own summary to main, quoting
    them, and stop. Do not fix code: you do not write code. THE ORDER STAYS OPEN:
