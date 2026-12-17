@@ -30,6 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 use walkdir::{DirEntry, WalkDir};
+mod own_engine;
 
 /// Represents the overall state of the manager, including settings, projects, and runtime statuses.
 #[derive(Debug, Clone, Serialize)]
@@ -544,6 +545,11 @@ impl ManagerService {
             seats_redeploy_retry_after: Arc::new(Mutex::new(None)),
             queued_starts: Arc::new(Mutex::new(Vec::new())),
         };
+        // the engine is told the door's program and the routes file at its start; none is told when the program cannot be laid down
+        let state_dir = service.config_store.paths().state_dir.clone();
+        if let Ok(program) = install_forwarder(&state_dir) {
+            service.runtime_manager.set_door(display_path(&program), display_path(&state_dir.join(FORWARDER_ROUTES_FILE)));
+        }
         service.write_forwarder_routes();
         service
     }
@@ -577,6 +583,10 @@ impl ManagerService {
             // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again
             .map(|server| serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token, "projects": server.project_paths }))
             .collect();
+        // the studio's own engine, for windows without Java, is listed last so that person mode's first engine stays a workspace's
+        let mut workspaces = workspaces;
+        workspaces.extend(self.own_engine_route());
+        let workspaces = crate::door::own_engine_last(workspaces);
         let file = self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE);
         if let Err(error) = write_owner_only(&file, &serde_json::json!({ "workspaces": workspaces }).to_string()) {
             eprintln!("[jawata-studio] could not write {}: {error}", file.display());
@@ -1672,7 +1682,7 @@ impl ManagerService {
         let runtime = self.resolve_probe_runtime(settings)?;
         let workspaces: Vec<String> = servers.iter().map(|s| s.workspace_name.clone()).collect();
         let names = crate::agent_registration::agent_names(&workspaces);
-        Ok(names
+        let mut entries: Vec<(String, crate::agent_registration::Launch)> = names
             .into_iter()
             .zip(servers)
             .map(|(name, server)| {
@@ -1685,7 +1695,10 @@ impl ManagerService {
                     ),
                 )
             })
-            .collect())
+            .collect();
+        // the studio's own engine, for windows without Java, is the last entry: the chat is stored with its address (apply_row)
+        entries.extend(self.own_engine_registration_entry(&runtime.jar_path));
+        Ok(entries)
     }
 
     /// The SEAT part of a deploy and nothing else — C11-4.
@@ -2581,6 +2594,8 @@ impl ManagerService {
             .config_store
             .list_workspace_states()
             .into_iter()
+            // the studio's own engine is no workspace of the person's: no heap or debug row for it
+            .filter(|w| w.workspace_name != crate::door::OWN_ENGINE_NAME)
             .map(|w| WorkspaceRuntimeSetting {
                 workspace_name: w.workspace_name.clone(),
                 max_heap_mb: w.max_heap_mb,
@@ -2882,6 +2897,10 @@ impl ManagerService {
 
     /// Starts one workspace by the start path the restore at launch uses; a workspace that already runs is joined.
     pub(crate) fn editor_start_workspace(&self, workspace: &str) -> Result<(), String> {
+        // the studio's own engine, for windows without Java, is no project record: it has its own start
+        if workspace == crate::door::OWN_ENGINE_NAME {
+            return self.start_own_engine();
+        }
         self.start_specific_workspaces(&HashSet::from([workspace.to_string()]))
     }
 
@@ -2889,7 +2908,7 @@ impl ManagerService {
     /// resident, or a resident adopted), not the two-second phase guess.
     pub(crate) fn editor_workspace_readiness(&self, workspace: &str) -> crate::editor_launch::Readiness {
         use crate::editor_launch::Readiness;
-        let Some(project) = self.config_store.list_projects().into_iter().find(|p| p.workspace_name == workspace) else {
+        let Some(project) = self.config_store.list_projects().into_iter().find(|p| p.workspace_name == workspace).or_else(|| self.own_engine_project_named(workspace)) else {
             return Readiness::Failed(format!("workspace {workspace} has no project"));
         };
         let reference = match self.resolve_runtime_reference(&project) {
@@ -23239,8 +23258,12 @@ mod vscode_bundle_tests {
         assert_eq!(value["files.autoSave"], "off");
         assert_eq!(value["jawataChat.agent"]["args"][2], "--acp");
         assert_eq!(value["jawataJava.server"]["args"][2], "--lsp");
-        assert_eq!(value["jawataJava.server"]["env"]["JAWATA_URL"], value["jawataChat.agent"]["env"]["JAWATA_URL"], "the same resident");
-        assert_eq!(value["jawataJava.server"]["env"]["JAWATA_KEY"], value["jawataChat.agent"]["env"]["JAWATA_KEY"]);
+        // cut B1, O3: the chat is stored with the own engine's address and key, the language server with the workspace's: two residents
+        let own = m.fixture.service().config_store.get_workspace_state(crate::door::OWN_ENGINE_NAME).expect("the deploy gave the own engine a state");
+        assert_eq!(value["jawataChat.agent"]["env"]["JAWATA_URL"], format!("http://127.0.0.1:{}", own.resident_port), "the chat's address is the own engine's");
+        assert_eq!(value["jawataChat.agent"]["env"]["JAWATA_KEY"], own.resident_token, "the chat's key is the own engine's");
+        assert_ne!(value["jawataJava.server"]["env"]["JAWATA_URL"], value["jawataChat.agent"]["env"]["JAWATA_URL"], "the language server stays on the workspace's engine");
+        assert_ne!(value["jawataJava.server"]["env"]["JAWATA_KEY"], value["jawataChat.agent"]["env"]["JAWATA_KEY"]);
         assert!(!value["jawataJava.server"]["args"].to_string().contains(value["jawataJava.server"]["env"]["JAWATA_KEY"].as_str().unwrap()));
         let handoff = crate::editor_launch::handoff_dir(&m.fixture.service().studio_config_dir());
         assert!(handoff.is_absolute() && handoff.ends_with("editor-workspaces"), "{}", handoff.display());
@@ -23740,7 +23763,15 @@ mod editor_launch_service_tests {
 
         let file_path = handoff_dir(&service.studio_config_dir()).join(format!("{}.json", handoff_id(&folders)));
         let file: Handoff = serde_json::from_str(&fs::read_to_string(file_path).unwrap()).unwrap();
-        assert_eq!(file.state, HandoffState::None);
+        // cut B1, O2: a window without Java is served by the studio's own engine, so the answer names it and is no longer `none`;
+        // the engine of this fixture is a stand-in jar, so what serving gave is `failed` (or `ready` where an engine comes up)
+        assert!(
+            matches!(file.state, HandoffState::Ready | HandoffState::Failed) && file.workspace == crate::door::OWN_ENGINE_NAME,
+            "{:?} {} {}",
+            file.state,
+            file.workspace,
+            file.message
+        );
         assert_eq!(EditorHost::workspaces(service), before, "no workspace was made");
         // the restore a launch like this asks for finds nothing that ran at last close, and starts nothing
         assert_eq!(service.workspaces_to_auto_restore().len(), 0);
