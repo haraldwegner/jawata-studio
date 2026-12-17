@@ -17,6 +17,8 @@ fails on its first option.
 | hook-test | src-tauri | `cargo test -p jawata-hook --test <test file, without .rs>` | worker | One file of the hook crate's integration tests (`src-tauri/jawata-hook/tests`). |
 | hook-unit-test | src-tauri | `cargo test -p jawata-hook --lib <test name or a part of it>` | worker | The hook crate's own unit tests whose name holds that text. |
 | forwarder-test | src-tauri | `cargo test -p jawata-forwarder <test name or a part of it>` | worker | The tests of the forwarder crate (the one door, `src-tauri/jawata-forwarder`) whose name holds that text. |
+| app-check | src-tauri | `cargo check --lib --tests` | worker | Compiles the application crate and its tests without linking, to see that a checkout builds on its own. In a clean worktree the same row runs in the worktree's `src-tauri`. |
+| app-lib-tests | src-tauri | `cargo test --lib` | worker | Every unit test of the application crate (stage 1 of the gates), for a clean-worktree proof that a commit stands on its own; a long run, so its command carries the hook's `gate-output-ok` words. |
 | crate-build | src-tauri | `cargo build -p jawata-hook` | worker | Builds the hook crate alone, to see that it compiles. |
 | sidecar | . | `bash build/build-hook-sidecar.sh` | worker | Builds the hook and the forwarder as the bundled programs. A test that starts the hook through the application runs the bundled copy, so build this after a change to the hook and before such a test. |
 | page-test | . | `bash build/with-node.sh npm test` | worker | The page's own tests (`src/lib/*.test.mjs`). |
