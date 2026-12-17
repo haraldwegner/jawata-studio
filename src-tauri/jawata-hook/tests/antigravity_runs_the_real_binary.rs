@@ -97,7 +97,7 @@ impl Machine {
         let mut child = loop {
             let mut command = Command::new(&exe);
             command.current_dir(self.home.join("bin")).env("HOME", &self.home).env("USERPROFILE", &self.home);
-            for variable in ["CLAUDE_PROJECT_DIR", "JAWATA_ACCESS_FOLDERS", "JAWATA_ACCESS_FOLDERS_FILE", "JAWATA_ACCESS_SESSION_FOLDERS_FILE", "JAWATA_ACCESS_SESSION_FOLDERS", "JAWATA_EDITOR_FOLDERS_DIR", "JAWATA_ACCESS_FROM_ENGINE", "JAWATA_AUTONOMY_FILE", "JAWATA_MACHINE_SESSION", "JAWATA_HIRE_PLAN"] {
+            for variable in ["CLAUDE_PROJECT_DIR", "JAWATA_ACCESS_FOLDERS", "JAWATA_ACCESS_FOLDERS_FILE", "JAWATA_EDITOR_FOLDERS_DIR", "JAWATA_ACCESS_FROM_ENGINE", "JAWATA_AUTONOMY_FILE", "JAWATA_MACHINE_SESSION", "JAWATA_HIRE_PLAN"] {
                 command.env_remove(variable);
             }
             if let Some(plan) = &self.hire_plan {

@@ -54,8 +54,7 @@ fn guard_env(payload: &str, home: &Path, env: &[(&str, String)]) -> String {
     let mut child = loop {
         let mut command = Command::new(&exe);
         command.env("HOME", home).env("USERPROFILE", home).env_remove("CLAUDE_PROJECT_DIR").env_remove("JAWATA_ACCESS_FOLDERS")
-            .env_remove("JAWATA_ACCESS_FOLDERS_FILE").env_remove("JAWATA_EDITOR_FOLDERS_DIR").env_remove("JAWATA_ACCESS_FROM_ENGINE")
-            .env_remove("JAWATA_ACCESS_SESSION_FOLDERS_FILE").env_remove("JAWATA_ACCESS_SESSION_FOLDERS");
+            .env_remove("JAWATA_ACCESS_FOLDERS_FILE").env_remove("JAWATA_EDITOR_FOLDERS_DIR").env_remove("JAWATA_ACCESS_FROM_ENGINE");
         for (key, value) in env {
             command.env(key, value);
         }
@@ -162,54 +161,6 @@ fn the_projects_folders_are_read_from_the_engines_file_on_every_call() {
     assert!(!loaded.contains(REFUSED), "a project the engine loaded after the brain started was refused: {loaded}");
     assert!(unloaded.contains(REFUSED), "a project the engine no longer holds was still let through: {unloaded}");
     assert!(file_wins.contains(REFUSED), "a list fixed at the brain's start was read beside the engine's file: {file_wins}");
-}
-
-#[test]
-fn the_folders_of_the_chats_own_window_are_inside_beside_the_engines_projects() {
-    // Ledger row 28hb-282, his word 2026-12-16: "I need to write into the VS Code workspace!!!" A chat in a window without a Java project,
-    // or one served by another workspace's engine, was refused its own window's folders: the engine named its projects and its own
-    // workspace's windows, and nothing of the chat's session. The engine now names the session's folders in a file of their own.
-    let home = scratch_home("session");
-    let projects_file = home.join("engine-access.txt");
-    let session_file = home.join("session-access.txt");
-    let trading = home.join("Projects");
-    let website = home.join("website");
-    std::fs::create_dir_all(&website).expect("the window's folder");
-    std::fs::write(&projects_file, format!("{}\n", trading.display())).expect("the engine's projects");
-    let own = read_of(&website.join("contacts.md"));
-    let project = read_of(&trading.join("jats2").join("Order.java"));
-    let private = read_of(&home.join("private").join("diary.txt"));
-    let engine_only = [("JAWATA_ACCESS_FOLDERS_FILE", projects_file.display().to_string())];
-    let with_session = [
-        ("JAWATA_ACCESS_FOLDERS_FILE", projects_file.display().to_string()),
-        ("JAWATA_ACCESS_SESSION_FOLDERS_FILE", session_file.display().to_string()),
-    ];
-
-    let before = guard_env(&own, &home, &engine_only);
-    let unwritten = guard_env(&own, &home, &with_session);
-    std::fs::write(&session_file, format!("{}\n", website.display())).expect("the engine names the session's folders");
-    let named = guard_env(&own, &home, &with_session);
-    let project_too = guard_env(&project, &home, &with_session);
-    let beside = guard_env(&private, &home, &with_session);
-    std::fs::write(&session_file, "").expect("the window no longer holds the folder");
-    let withdrawn = guard_env(&own, &home, &with_session);
-    // an engine with no place for the file names the folders as a list; a file, once named, wins over a list
-    let listed = guard_env(&own, &home, &[("JAWATA_ACCESS_FROM_ENGINE", "1".to_string()), ("JAWATA_ACCESS_SESSION_FOLDERS", website.display().to_string())]);
-    let file_wins = guard_env(
-        &own,
-        &home,
-        &[("JAWATA_ACCESS_SESSION_FOLDERS_FILE", session_file.display().to_string()), ("JAWATA_ACCESS_SESSION_FOLDERS", website.display().to_string())],
-    );
-
-    let _ = std::fs::remove_dir_all(&home);
-    assert!(before.contains(REFUSED), "CONTROL: without the session's folders the window's own folder was not refused: {before}");
-    assert!(unwritten.contains(REFUSED), "a session file that does not exist yet let the folder through: {unwritten}");
-    assert!(!named.contains(REFUSED), "the chat's own window folder, named by the engine for its session, was refused: {named}");
-    assert!(!project_too.contains(REFUSED), "with the session's folders named, a project of the engine was refused: {project_too}");
-    assert!(beside.contains(REFUSED), "a folder neither the engine's projects nor the session hold was let through: {beside}");
-    assert!(withdrawn.contains(REFUSED), "a folder the session no longer holds was still let through: {withdrawn}");
-    assert!(!listed.contains(REFUSED), "the session's folders named as a list were refused: {listed}");
-    assert!(file_wins.contains(REFUSED), "a list fixed at the brain's start was read beside the session's file: {file_wins}");
 }
 
 #[test]

@@ -219,9 +219,7 @@ pub fn workspace_roots() -> Vec<PathBuf> {
 
 /// Whether the engine started this brain: it names where its access is read.
 fn started_by_engine(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    [ENGINE_ACCESS_FROM_ENGINE, ENGINE_ACCESS_FOLDERS_FILE, ENGINE_ACCESS_FOLDERS, ENGINE_ACCESS_SESSION_FOLDERS_FILE, ENGINE_ACCESS_SESSION_FOLDERS, EDITOR_FOLDERS_DIR]
-        .iter()
-        .any(|key| get(key).is_some_and(|v| !v.is_empty()))
+    [ENGINE_ACCESS_FROM_ENGINE, ENGINE_ACCESS_FOLDERS_FILE, ENGINE_ACCESS_FOLDERS, EDITOR_FOLDERS_DIR].iter().any(|key| get(key).is_some_and(|v| !v.is_empty()))
 }
 
 /// The variable the engine marks every brain it starts with whenever it decides that brain's access, also when it allows nothing (jawata-mcp
@@ -247,34 +245,16 @@ pub const ENGINE_ACCESS_FOLDERS: &str = "JAWATA_ACCESS_FOLDERS";
 /// (jawata-mcp `BrainAccess`).
 pub const ENGINE_ACCESS_FOLDERS_FILE: &str = "JAWATA_ACCESS_FOLDERS_FILE";
 
-/// The name of the variable naming the file the engine keeps one chat session's own folders in, one to a line: the folders of the editor
-/// window that chat runs in. The engine allows them to that chat's main agent whether or not they hold a project of its workspace
-/// (jawata-mcp `BrainAccess`; ledger row 28hb-282, his word 2026-12-16: "I need to write into the VS Code workspace!!!"). Until then a chat
-/// in a window without a Java project, or one served by another workspace's engine, was refused its own window's folders.
-pub const ENGINE_ACCESS_SESSION_FOLDERS_FILE: &str = "JAWATA_ACCESS_SESSION_FOLDERS_FILE";
-
-/// The name of the variable naming those folders as a path list of the platform, from an engine with no place for that file.
-pub const ENGINE_ACCESS_SESSION_FOLDERS: &str = "JAWATA_ACCESS_SESSION_FOLDERS";
-
-/// The folders the engine allows: the loaded projects' folders (the file [`ENGINE_ACCESS_FOLDERS_FILE`] names, or, from an engine with no
-/// place for that file, the path list in [`ENGINE_ACCESS_FOLDERS`]) and the folders of the chat session's own editor window (the file
-/// [`ENGINE_ACCESS_SESSION_FOLDERS_FILE`] names, or the path list in [`ENGINE_ACCESS_SESSION_FOLDERS`]); none when nothing is set. A file
-/// that cannot be read names none, which fails closed. Over a lookup the caller supplies, so a test needs no process-wide environment.
+/// The folders the engine allows: read now from the file [`ENGINE_ACCESS_FOLDERS_FILE`] names, or, from an engine with no place for that
+/// file, the path list in [`ENGINE_ACCESS_FOLDERS`]; none when neither is set. A file that cannot be read names none, which fails closed.
+/// Over a lookup the caller supplies, so a test needs no process-wide environment.
 fn engine_access_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
-    let mut folders = folders_named_in(&get, ENGINE_ACCESS_FOLDERS_FILE, ENGINE_ACCESS_FOLDERS);
-    folders.extend(folders_named_in(&get, ENGINE_ACCESS_SESSION_FOLDERS_FILE, ENGINE_ACCESS_SESSION_FOLDERS));
-    folders
-}
-
-/// One list of folders the engine names: the lines of the file `file_key` names when that variable is set, read now, and only without it
-/// the path list in `list_key`. A file wins over a list, which is a picture of the brain's start.
-fn folders_named_in(get: &impl Fn(&str) -> Option<std::ffi::OsString>, file_key: &str, list_key: &str) -> Vec<PathBuf> {
-    if let Some(file) = get(file_key).filter(|f| !f.is_empty()) {
+    if let Some(file) = get(ENGINE_ACCESS_FOLDERS_FILE).filter(|f| !f.is_empty()) {
         return std::fs::read_to_string(PathBuf::from(file))
             .map(|text| text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect())
             .unwrap_or_default();
     }
-    get(list_key).map(|list| std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()).collect()).unwrap_or_default()
+    get(ENGINE_ACCESS_FOLDERS).map(|list| std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()).collect()).unwrap_or_default()
 }
 
 /// The name of the variable the engine starts every brain with, naming the folder of the editor windows' lists (jawata-studio
