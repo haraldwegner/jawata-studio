@@ -1,5 +1,5 @@
 {
-  "engineVersion": "4.6.41",
+  "engineVersion": "4.6.42",
   "live": [
     {"name": "analyze", "changesCode": false},
     {"name": "apply_cleanup", "changesCode": true},
