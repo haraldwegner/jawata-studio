@@ -160,7 +160,7 @@ pub enum HandoffState {
     /// The person answered "Not now". Written by studios up to 4.6.37; since then the partly matching workspace serves the window and the
     /// answer is `ready`. Kept because the extension reads it.
     Declined,
-    /// The editor's folders hold no Java project and the studio has no workspace to serve them, so nothing was started.
+    /// The editor's folders hold no Java project, so nothing was started.
     None,
     /// Something went wrong; `message` says what.
     Failed,
@@ -519,9 +519,8 @@ fn record_folders(host: &dyn EditorHost, window: &str, launch: u64, workspace: &
     }
 }
 
-/// Clears the window's lists in every workspace unless a later launch of the window reached the studio since: a window that no workspace
-/// serves (its folders hold no Java project and the studio has no workspace, or its workspace could not be made) keeps no folder it held
-/// before (second audit 2026-11-20, finding 4).
+/// Clears the window's lists in every workspace unless a later launch of the window reached the studio since: a window whose folders now
+/// hold no Java project, or whose workspace could not be made, keeps no folder it held before (second audit 2026-11-20, finding 4).
 fn clear_folders(host: &dyn EditorHost, window: &str, launch: u64) {
     let latest = latest_launches().lock().unwrap_or_else(|p| p.into_inner());
     if !window.is_empty() && latest.get(&launch_key(host, window)) == Some(&launch) {
@@ -657,24 +656,6 @@ fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String]
     }
 }
 
-/// The workspace that serves a window whose folders hold no Java project, where no workspace's projects can decide it: one whose resident
-/// answers now, before one that is on its way up or stopped, before one that cannot come up; among equals the first by name. None when
-/// the studio has no workspace.
-fn workspace_for_a_window_without_java(host: &dyn EditorHost, workspaces: &[(String, Vec<String>)]) -> Option<String> {
-    workspaces
-        .iter()
-        .map(|(name, _)| {
-            let rank = match host.readiness(name) {
-                Readiness::Ready => 0,
-                Readiness::Waiting => 1,
-                Readiness::Failed(_) => 2,
-            };
-            (rank, name.clone())
-        })
-        .min()
-        .map(|(_, name)| name)
-}
-
 /// What the editor's folders hold.
 struct Discovered {
     /// The Java projects of the folders, each once, by key.
@@ -759,16 +740,6 @@ pub fn run_numbered_launch_for(
     match match_workspaces(&editor, &sets) {
         Match::NoneJava => {
             drop(create_guard);
-            // A window without a Java project is its agents' workspace all the same (his word 2026-12-16: "I need to write into the VS Code
-            // workspace!!!"; ledger row 28hb-282). A workspace serves it: the window's folders are recorded with that workspace and the
-            // answer names that workspace's engine. Up to 4.6.37 the answer named no engine and the folders were recorded nowhere, so the
-            // chat went on with the one address of its setting, which the deploy fills with the first workspace's, and that engine refused
-            // the agent the window's folders.
-            if let Some(workspace) = workspace_for_a_window_without_java(host, &workspaces) {
-                serve(host, ui, window, launch, folders, &workspace, plans_folder, pacing);
-                ui.workspaces_changed();
-                return;
-            }
             clear_folders(host, window, launch);
             let message = if problems.is_empty() {
                 "The editor's folders hold no Java project, so no jawata workspace was started.".to_string()
@@ -1342,8 +1313,6 @@ mod tests {
         remembered: RefCell<Vec<String>>,
         /// Every window whose lists were cleared in every workspace.
         forgotten: RefCell<Vec<String>>,
-        /// The workspaces whose resident does not answer, whatever the script says.
-        not_answering: Vec<String>,
     }
 
     impl FakeHost {
@@ -1434,10 +1403,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn readiness(&self, workspace: &str) -> Readiness {
-            if self.not_answering.iter().any(|name| name == workspace) {
-                return Readiness::Waiting;
-            }
+        fn readiness(&self, _workspace: &str) -> Readiness {
             let mut script = self.script.borrow_mut();
             let answer = if script.len() > 1 { script.pop_front().unwrap() } else { script.front().cloned().unwrap_or(Readiness::Ready) };
             self.glance();
@@ -1623,32 +1589,22 @@ mod tests {
         assert_eq!(host.remembered.borrow().len(), 2, "CONTROL: a window with no name did not write");
     }
 
-    /// Second audit 2026-11-20, finding 4, as it stands since ledger row 28hb-282: a window whose folders hold no Java project has those
-    /// folders recorded with the workspace that serves it, and the record replaces the list the window held before; where the studio has
-    /// no workspace the window keeps no list from before; a launch that was overtaken records and clears nothing.
+    /// Second audit 2026-11-20, finding 4: a window whose folders now hold no Java project keeps no list from before; one whose launch was
+    /// overtaken clears nothing.
     #[test]
-    fn a_window_whose_folders_hold_no_java_project_has_them_recorded_with_the_workspace_that_serves_it() {
+    fn a_window_whose_folders_hold_no_java_project_keeps_no_list() {
         let s = Scratch::new("none-java");
         let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a"]).with_scan("/docs", &[]);
         let (ui, book) = (FakeUi::default(), PromptBook::default());
 
         run_editor_launch(&host, &ui, &book, "window-test", &strings(&["/docs"]), QUICK);
-        assert_eq!(host.remembered.borrow().clone(), vec!["shop window-test /docs".to_string()], "a window with no Java project was recorded for no workspace");
-        assert!(host.forgotten.borrow().is_empty(), "the window's list was cleared although a workspace serves it");
+        assert_eq!(host.forgotten.borrow().clone(), vec!["window-test".to_string()], "a window that now holds no Java project kept its earlier list");
+        assert!(host.remembered.borrow().is_empty(), "CONTROL: a window with no Java project was recorded for a workspace");
 
         let overtaken = take_launch(&host, "window-test", None);
         let _later = take_launch(&host, "window-test", None);
         run_numbered_launch(&host, &ui, &book, "window-test", overtaken, &strings(&["/docs"]), QUICK);
-        assert_eq!(host.remembered.borrow().len(), 1, "an overtaken launch recorded the window's folders");
-
-        let bare = FakeHost::new(&s.0).with_scan("/docs", &[]);
-        run_editor_launch(&bare, &ui, &book, "window-bare", &strings(&["/docs"]), QUICK);
-        assert_eq!(bare.forgotten.borrow().clone(), vec!["window-bare".to_string()], "a window that no workspace serves kept its earlier list");
-        assert!(bare.remembered.borrow().is_empty());
-        let overtaken = take_launch(&bare, "window-bare", None);
-        let _later = take_launch(&bare, "window-bare", None);
-        run_numbered_launch(&bare, &ui, &book, "window-bare", overtaken, &strings(&["/docs"]), QUICK);
-        assert_eq!(bare.forgotten.borrow().len(), 1, "an overtaken launch cleared the window's lists");
+        assert_eq!(host.forgotten.borrow().len(), 1, "an overtaken launch cleared the window's lists");
     }
 
     /// Third audit 2026-11-20, finding E: each launch is a studio process of its own, so two launches of one window can arrive swapped; the
@@ -1745,42 +1701,10 @@ mod tests {
         assert_eq!((file.state, file.workspace.as_str()), (HandoffState::Ready, "lib"));
     }
 
-    /// Ledger row 28hb-282 (his word 2026-12-16: "I need to write into the VS Code workspace!!!"): a window whose folders hold no Java
-    /// project is served by a workspace all the same. Its folders are recorded with that workspace and the answer names that workspace's
-    /// engine, so the chat's agent runs on the engine that allows it its window's folders. A workspace that answers is taken before one that
-    /// does not, and nothing is started for it.
     #[test]
-    fn folders_without_a_java_project_are_served_by_a_workspace_that_answers_and_start_nothing() {
+    fn folders_without_a_java_project_start_nothing_and_say_none() {
         let s = Scratch::new("none");
-        let mut host = FakeHost::new(&s.0).with_workspace("alpha", &["/q/1"]).with_workspace("shop", &["/p/a"]).with_scan("/docs", &[]);
-        host.not_answering = vec!["alpha".to_string()];
-        let (ui, book) = (FakeUi::default(), PromptBook::default());
-        launch(&host, &ui, &book, &["/docs", "/missing"]);
-        assert!(host.calls().is_empty(), "{:?}", host.calls());
-        let file = host.handoff(&strings(&["/docs", "/missing"])).unwrap();
-        assert_eq!((file.state, file.workspace.as_str(), file.key.as_str()), (HandoffState::Ready, "shop", "key-of-shop"), "{}", file.message);
-        assert_eq!(host.remembered.borrow().clone(), vec!["shop window-test /docs,/missing".to_string()]);
-        assert!(ui.asked.borrow().is_empty() && book.list().is_empty());
-        assert_eq!(*ui.restored.borrow(), 0, "a served window restores nothing");
-    }
-
-    /// Where no workspace answers, the first by name is started for the window, as an enclosing workspace that is stopped is.
-    #[test]
-    fn folders_without_a_java_project_start_the_first_workspace_by_name_when_none_answers() {
-        let s = Scratch::new("none-all-stopped");
-        let mut host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a"]).with_workspace("alpha", &["/q/1"]).with_scan("/docs", &[]);
-        host.not_answering = vec!["alpha".to_string(), "shop".to_string()];
-        let (ui, book) = (FakeUi::default(), PromptBook::default());
-        launch(&host, &ui, &book, &["/docs"]);
-        assert_eq!(host.calls(), vec!["start alpha"]);
-        assert_eq!(host.remembered.borrow().clone(), vec!["alpha window-test /docs".to_string()]);
-    }
-
-    /// A studio with no workspace has no engine to name: the answer stays `none`, as before row 28hb-282.
-    #[test]
-    fn folders_without_a_java_project_say_none_when_the_studio_has_no_workspace() {
-        let s = Scratch::new("none-no-workspace");
-        let host = FakeHost::new(&s.0).with_scan("/docs", &[]);
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a"]).with_scan("/docs", &[]);
         let (ui, book) = (FakeUi::default(), PromptBook::default());
         launch(&host, &ui, &book, &["/docs", "/missing"]);
         assert!(host.calls().is_empty(), "{:?}", host.calls());
@@ -1788,7 +1712,6 @@ mod tests {
         assert_eq!(file.state, HandoffState::None);
         assert!(file.message.contains("/missing"), "the folder that could not be read is named: {}", file.message);
         assert!(ui.asked.borrow().is_empty() && book.list().is_empty());
-        assert_eq!(*ui.restored.borrow(), 1);
     }
 
     #[test]
@@ -1849,13 +1772,10 @@ mod tests {
         assert_eq!((file.state, file.workspace.as_str()), (HandoffState::Ready, "shop"), "{}", file.message);
         assert!(host.calls().is_empty(), "nothing is added: the workspace covers the folder; {:?}", host.calls());
         assert_eq!(*ui.restored.borrow(), 0);
-        // the control: a folder that is inside no workspace project stands for no project, so it is not matched to the workspace that holds
-        // /proj; it is served as a window without Java is, by the first workspace by name
-        let host = FakeHost::new(&s.0).with_workspace("alpha", &["/q"]).with_workspace("shop", &["/proj"]).with_scan("/elsewhere/docs", &[]).with_scan("/proj/src", &[]);
+        // the control: a folder that is inside no workspace project is still none
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/proj"]).with_scan("/elsewhere/docs", &[]);
         launch(&host, &ui, &book, &["/elsewhere/docs"]);
-        assert_eq!(host.handoff(&strings(&["/elsewhere/docs"])).unwrap().workspace, "alpha");
-        launch(&host, &ui, &book, &["/proj/src"]);
-        assert_eq!(host.handoff(&strings(&["/proj/src"])).unwrap().workspace, "shop");
+        assert_eq!(host.handoff(&strings(&["/elsewhere/docs"])).unwrap().state, HandoffState::None);
     }
 
     #[test]
@@ -1887,7 +1807,7 @@ mod tests {
             n
         };
         // the ends that leave the extension without a resident: each restores exactly once
-        assert_eq!(restored_after(FakeHost::new(&s.0).with_scan("/docs", &[]), &["/docs"]), 1, "none: no Java project and no workspace to serve the window");
+        assert_eq!(restored_after(FakeHost::new(&s.0).with_workspace("w", &["/p/a"]).with_scan("/docs", &[]), &["/docs"]), 1, "none");
         let mut failed_start = FakeHost::new(&s.0).with_workspace("w", &["/p/a"]).with_scan("/p", &["/p/a"]).script(vec![never.clone()]);
         failed_start.start_fails = true;
         assert_eq!(restored_after(failed_start, &["/p"]), 1, "failed: it could not be started");
