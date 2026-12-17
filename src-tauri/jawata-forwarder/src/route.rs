@@ -98,6 +98,11 @@ pub fn class_of(tool: &str, arguments: &Value) -> Option<Class> {
 }
 
 /// The workspace holding `path`: the one with the longest project path that equals it or is a folder above it, by whole folder names.
+/// True for the `project` actions that go by the Java rule in agent mode: list, add and remove.
+pub fn is_java_project_action(tool: &str, arguments: &Value) -> bool {
+    tool == "project" && matches!(arguments.get("action").and_then(Value::as_str), Some("list" | "add" | "remove"))
+}
+
 fn holder(workspaces: &[Workspace], path: &str) -> Option<usize> {
     let path = Path::new(path);
     workspaces
@@ -225,6 +230,17 @@ mod tests {
 
     fn asked(tool: &str, arguments: Value, folder: Option<&str>) -> Route {
         route(&three(), tool, &arguments, folder, &Handles::default())
+    }
+
+    #[test]
+    fn project_actions_list_add_remove_are_the_java_ones() {
+        assert!(is_java_project_action("project", &json!({"action": "list"})));
+        assert!(is_java_project_action("project", &json!({"action": "add"})));
+        assert!(is_java_project_action("project", &json!({"action": "remove"})));
+        assert!(!is_java_project_action("project", &json!({"action": "order_done"})));
+        assert!(!is_java_project_action("project", &json!({"action": "status"})));
+        assert!(!is_java_project_action("project", &json!({})));
+        assert!(!is_java_project_action("search_symbols", &json!({"action": "list"})));
     }
 
     #[test]

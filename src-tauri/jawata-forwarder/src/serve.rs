@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::agent::{route_java, AgentConfig};
-use crate::route::{of_folder, route, Handles, Project, Route, Workspace};
+use crate::route::{is_java_project_action, of_folder, route, Handles, Project, Route, Workspace};
 
 /// Clients cut server instructions here (Claude Code, measured on tool explanations).
 const INSTRUCTIONS_LIMIT: usize = 4_096;
@@ -431,7 +431,7 @@ impl Forwarder {
         }
         let chosen = match &self.agent {
             // agent mode: a tool the engine does not mark as Java goes to the host at once, asking no engine for its projects
-            Some(config) if !self.known.lock().unwrap().java.contains(&tool) => {
+            Some(config) if !self.known.lock().unwrap().java.contains(&tool) && !is_java_project_action(&tool, &arguments) => {
                 match engines.iter().position(|engine| engine.name == config.host) {
                     Some(index) => Route::One(index),
                     None => Route::Refused(format!(
@@ -951,6 +951,28 @@ mod tests {
         assert!(asked_of(&setup.engines[1], "tools/call", "project").is_empty(), "B was not asked project");
         assert!(setup.engines[1].detail.lock().unwrap().iter().all(|d| d.method != "initialize"), "B was sent no initialize");
         assert_eq!(data(&call(&forwarder, "search_symbols", json!({"query": "X"})))["engine"], "two", "control: a Java call goes to B");
+    }
+
+    #[test]
+    fn agent_project_list_goes_by_the_java_rule() {
+        let setup = Setup::marked("agent-project-list");
+        let forwarder = agent_forwarder(&setup, "one", Some("two"));
+        forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let answer = call(&forwarder, "project", json!({"action": "list"}));
+        assert_eq!(data(&answer)["projects"][0]["projectKey"], "key-two", "{answer}");
+        let asked = asked_of(&setup.engines[1], "tools/call", "project");
+        let last = asked.last().expect("B was asked project");
+        assert_eq!(last.session, "agent-session");
+        assert_eq!(last.url, "/mcp?session=agent-session");
+        assert_eq!(last.meta, json!({"jawata/root": "chat-1", "jawata/window": "win-1", "jawata/cwd": "/w/one"}));
+        assert!(setup.engines[1].detail.lock().unwrap().iter().all(|d| d.method != "initialize"), "B was sent no initialize");
+        let host_before = asked_of(&setup.engines[0], "tools/call", "project").len();
+        assert!(host_before <= 1, "the host was asked project at most once (the workspace question)");
+        let b_before = asked.len();
+        let order = call(&forwarder, "project", json!({"action": "order_done"}));
+        assert_eq!(data(&order)["projects"][0]["projectKey"], "key-one", "{order}");
+        assert_eq!(asked_of(&setup.engines[0], "tools/call", "project").len(), host_before + 1, "order_done raised the host's count by one");
+        assert_eq!(asked_of(&setup.engines[1], "tools/call", "project").len(), b_before, "order_done raised B's count by none");
     }
 
     #[test]
