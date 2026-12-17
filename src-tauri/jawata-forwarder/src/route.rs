@@ -146,29 +146,26 @@ fn refusal(workspaces: &[Workspace], why: &str) -> Route {
     ))
 }
 
-/// Which workspace answers this call.
-pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_folder: Option<&str>, handles: &Handles) -> Route {
-    if workspaces.is_empty() {
-        return refusal(workspaces, "");
-    }
+/// The workspace a call names by itself, ahead of any session folder or default: the issuer of a handle it carries, the holder of the paths it
+/// names, or the workspace with the project key it names. `None` when the call names none of these.
+pub fn by_name(workspaces: &[Workspace], arguments: &Value, by_folder: Option<usize>, handles: &Handles) -> Option<Route> {
     if let Some(issuer) = handles.issuer(arguments).and_then(|name| workspaces.iter().position(|w| w.name == name)) {
-        return Route::One(issuer);
+        return Some(Route::One(issuer));
     }
     let mut holders: Vec<usize> = named_paths(arguments).into_iter().filter_map(|path| holder(workspaces, path)).collect();
     holders.sort_unstable();
     holders.dedup();
     match holders[..] {
-        [only] => return Route::One(only),
+        [only] => return Some(Route::One(only)),
         [] => {}
         _ => {
             let names: Vec<&str> = holders.iter().map(|i| workspaces[*i].name.as_str()).collect();
-            return refusal(workspaces, &format!("The call names files of more than one workspace ({}).", names.join(", ")));
+            return Some(refusal(workspaces, &format!("The call names files of more than one workspace ({}).", names.join(", "))));
         }
     }
-    let by_folder = session_folder.and_then(|folder| of_folder(workspaces, folder));
     if let Some(key) = arguments.get("projectKey").and_then(Value::as_str) {
         let with_key: Vec<usize> = (0..workspaces.len()).filter(|i| workspaces[*i].projects.iter().any(|p| p.key == key)).collect();
-        return match with_key[..] {
+        return Some(match with_key[..] {
             [only] => Route::One(only),
             [] => refusal(workspaces, &format!("No running workspace has a project with the key `{key}`.")),
             // the same key in two workspaces: the session's folder says which, or nothing does
@@ -176,7 +173,19 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
                 Some(index) => Route::One(index),
                 None => refusal(workspaces, &format!("More than one workspace has a project with the key `{key}`.")),
             },
-        };
+        });
+    }
+    None
+}
+
+/// Which workspace answers this call.
+pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_folder: Option<&str>, handles: &Handles) -> Route {
+    if workspaces.is_empty() {
+        return refusal(workspaces, "");
+    }
+    let by_folder = session_folder.and_then(|folder| of_folder(workspaces, folder));
+    if let Some(named) = by_name(workspaces, arguments, by_folder, handles) {
+        return named;
     }
     // a path outside every workspace that is being added or loaded says nothing about which one gets it
     let adds = tool == "load_project" || (tool == "project" && arguments.get("action").and_then(Value::as_str) == Some("add"));

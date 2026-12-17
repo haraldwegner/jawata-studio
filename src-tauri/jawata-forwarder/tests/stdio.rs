@@ -34,3 +34,18 @@ fn it_answers_over_stdio_and_outlives_what_it_cannot_read() {
     assert_eq!(answers[1]["result"]["isError"], true);
     assert!(answers[1]["result"]["content"][0]["text"].as_str().unwrap().contains("No jawata workspace is running"), "{answers:?}");
 }
+
+#[test]
+fn agent_without_its_session_exits_with_two() {
+    let routes = std::env::temp_dir().join(format!("jw-forwarder-stdio-agent-{}-routes.json", std::process::id()));
+    let status = Command::new(env!("CARGO_BIN_EXE_jawata-forwarder"))
+        .args(["--routes", routes.to_str().unwrap(), "--agent"])
+        .env_remove("JAWATA_DOOR_SESSION")
+        .env_remove("JAWATA_DOOR_HOST")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2), "{status:?}");
+}

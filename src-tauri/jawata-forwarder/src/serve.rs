@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::agent::{route_java, AgentConfig};
 use crate::route::{of_folder, route, Handles, Project, Route, Workspace};
 
 /// Clients cut server instructions here (Claude Code, measured on tool explanations).
@@ -42,6 +43,8 @@ struct Known {
     declare_key: HashSet<String>,
     /// The first reachable engine's own guidance, without its sentence about being one of several servers.
     guidance: String,
+    /// The tools an engine marks `_meta["jawata/code"] == "java"`; in agent mode only these are routed by the engines' projects.
+    java: HashSet<String>,
 }
 
 /// One agent session's forwarder.
@@ -60,6 +63,8 @@ pub struct Forwarder {
     known: Mutex<Known>,
     handles: Mutex<Handles>,
     in_flight: Mutex<HashMap<String, Arc<Engine>>>,
+    /// Agent mode's configuration; `None` in person mode.
+    agent: Option<AgentConfig>,
 }
 
 fn answer(id: &Value, result: Value) -> Value {
@@ -91,12 +96,19 @@ impl Forwarder {
             known: Mutex::new(Known::default()),
             handles: Mutex::new(Handles::default()),
             in_flight: Mutex::new(HashMap::new()),
+            agent: None,
         }
     }
 
     /// The folder the client started this program in: decides only when nothing names the session's folder.
     pub fn started_in(mut self, folder: Option<String>) -> Self {
         self.started_in = folder;
+        self
+    }
+
+    /// Agent mode: this forwarder is one agent's session, hosted by the engine the configuration names.
+    pub fn agent(mut self, config: AgentConfig) -> Self {
+        self.agent = Some(config);
         self
     }
 
@@ -195,9 +207,20 @@ impl Forwarder {
     }
 
     fn post(&self, engine: &Engine, session: Option<&str>, message: &Value, limit: Option<Duration>) -> Result<reqwest::blocking::Response, String> {
+        // agent mode: every request is the agent's own session, sent in the header and in the engine's url as `session=`
+        let agent = self.agent.as_ref().map(|config| config.session.as_str());
+        let session = agent.or(session);
+        let target = match agent {
+            Some(id) => {
+                let mut url = reqwest::Url::parse(&engine.url).map_err(|e| e.to_string())?;
+                url.query_pairs_mut().append_pair("session", id);
+                url.to_string()
+            }
+            None => engine.url.clone(),
+        };
         let mut request = self
             .http
-            .post(&engine.url)
+            .post(target)
             .header("Authorization", format!("Bearer {}", engine.token))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
@@ -217,6 +240,11 @@ impl Forwarder {
         if let Some(open) = session.as_ref() {
             return Ok((open.clone(), None));
         }
+        // agent mode: the engine is not opened; the agent's own session stands for it, and no guidance is read
+        if let Some(config) = &self.agent {
+            *session = Some(Some(config.session.clone()));
+            return Ok((Some(config.session.clone()), None));
+        }
         let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params":
             {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "jawata-forwarder", "version": env!("CARGO_PKG_VERSION")}}});
         let response = self.post(engine, None, &hello, Some(OWN_QUESTION))?;
@@ -231,6 +259,17 @@ impl Forwarder {
 
     /// One request to one engine, answering its whole JSON-RPC reply. An engine that no longer knows the session is opened again once.
     fn ask(&self, engine: &Engine, method: &str, params: Value, limit: Option<Duration>) -> Result<Value, String> {
+        // agent mode: the agent's `_meta` is merged into the request's own, keeping the keys the client sent
+        let mut params = params;
+        if let Some(config) = &self.agent {
+            if !params.is_object() {
+                params = json!({});
+            }
+            let meta = params.as_object_mut().unwrap().entry("_meta").or_insert_with(|| json!({}));
+            if let (Some(meta), Value::Object(ours)) = (meta.as_object_mut(), config.meta()) {
+                meta.extend(ours);
+            }
+        }
         let message = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params});
         let mut again = true;
         loop {
@@ -282,6 +321,10 @@ impl Forwarder {
         if !held.is_empty() {
             return held;
         }
+        // agent mode keeps no list on disk: its list is narrowed per session and must not reach person mode's fallback
+        if self.agent.is_some() {
+            return Vec::new();
+        }
         let kept: Option<Vec<Value>> =
             std::fs::read_to_string(self.kept_list()).ok().and_then(|text| serde_json::from_str(&text).ok());
         kept.map(|listed| self.hold(&listed)).unwrap_or_default()
@@ -293,13 +336,20 @@ impl Forwarder {
 
     /// The list of the first engine that answers, kept on disk too; none when no engine answers.
     fn engine_tools(&self) -> Option<Vec<Value>> {
-        for engine in self.engines() {
+        // agent mode asks its host engine only
+        let engines: Vec<Arc<Engine>> = match &self.agent {
+            Some(config) => self.engines().into_iter().filter(|engine| engine.name == config.host).collect(),
+            None => self.engines(),
+        };
+        for engine in engines {
             let Ok(reply) = self.ask(&engine, "tools/list", json!({}), Some(OWN_QUESTION)) else { continue };
             let Some(listed) = reply["result"]["tools"].as_array() else { continue };
-            // written beside and renamed over: several sessions keep the same file
-            let next = self.kept_list().with_extension(format!("{}.next", std::process::id()));
-            if std::fs::write(&next, Value::from(listed.clone()).to_string()).is_ok() {
-                let _ = std::fs::rename(&next, self.kept_list());
+            if self.agent.is_none() {
+                // written beside and renamed over: several sessions keep the same file
+                let next = self.kept_list().with_extension(format!("{}.next", std::process::id()));
+                if std::fs::write(&next, Value::from(listed.clone()).to_string()).is_ok() {
+                    let _ = std::fs::rename(&next, self.kept_list());
+                }
             }
             return Some(self.hold(listed));
         }
@@ -309,10 +359,14 @@ impl Forwarder {
     /// Takes an engine's list as the client is given it: each tool able to name a project.
     fn hold(&self, listed: &[Value]) -> Vec<Value> {
         let mut declare_key = HashSet::new();
+        let mut java = HashSet::new();
         let tools: Vec<Value> = listed
             .iter()
             .map(|tool| {
                 let mut tool = tool.clone();
+                if tool["_meta"]["jawata/code"] == "java" {
+                    java.insert(tool["name"].as_str().unwrap_or("").to_string());
+                }
                 if tool["inputSchema"]["properties"]["projectKey"].is_object() {
                     declare_key.insert(tool["name"].as_str().unwrap_or("").to_string());
                 } else {
@@ -322,12 +376,21 @@ impl Forwarder {
             })
             .collect();
         let mut known = self.known.lock().unwrap();
-        (known.tools, known.declare_key) = (tools.clone(), declare_key);
+        (known.tools, known.declare_key, known.java) = (tools.clone(), declare_key, java);
         tools
     }
 
     fn hello(&self, params: &Value) -> Value {
         self.client_has_roots.store(params["capabilities"]["roots"].is_object(), Ordering::SeqCst);
+        // agent mode asks no engine and gives no instructions
+        if self.agent.is_some() {
+            return json!({
+                "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {"listChanged": true}},
+                "serverInfo": {"name": "jawata", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "",
+            });
+        }
         let engines = self.engines();
         let workspaces = self.workspaces(&engines);
         let mut listing = String::from(
@@ -360,15 +423,33 @@ impl Forwarder {
         if self.known.lock().unwrap().tools.is_empty() {
             self.tools();
         }
-        let workspaces = self.workspaces(&engines);
-        let folder = self.folder(&workspaces);
-        let chosen = route(&workspaces, &tool, &arguments, folder.as_deref(), &self.handles.lock().unwrap());
         let mut passed = params.clone();
         if !self.known.lock().unwrap().declare_key.contains(&tool) {
             if let Some(arguments) = passed.get_mut("arguments").and_then(Value::as_object_mut) {
                 arguments.remove("projectKey");
             }
         }
+        let chosen = match &self.agent {
+            // agent mode: a tool the engine does not mark as Java goes to the host at once, asking no engine for its projects
+            Some(config) if !self.known.lock().unwrap().java.contains(&tool) => {
+                match engines.iter().position(|engine| engine.name == config.host) {
+                    Some(index) => Route::One(index),
+                    None => Route::Refused(format!(
+                        "This agent's engine `{}` is not in the routes file; the call was not passed on.",
+                        config.host
+                    )),
+                }
+            }
+            Some(config) => {
+                let workspaces = self.workspaces(&engines);
+                route_java(config, &workspaces, &arguments, &self.handles.lock().unwrap())
+            }
+            None => {
+                let workspaces = self.workspaces(&engines);
+                let folder = self.folder(&workspaces);
+                route(&workspaces, &tool, &arguments, folder.as_deref(), &self.handles.lock().unwrap())
+            }
+        };
         match chosen {
             Route::Refused(why) => told(why),
             Route::One(index) => self.pass(id, &engines[index], passed).unwrap_or_else(|why| {
@@ -472,20 +553,37 @@ mod tests {
 
     /// A stand-in engine: it lists two tools, reports one project, and answers each call with its own name, the arguments it got and the
     /// session id sent with it.
+    /// One request a stand-in got: its method and tool, the session id of its header, the path and query it was sent to, and its `_meta`.
+    #[derive(Clone)]
+    struct Detail {
+        method: String,
+        tool: String,
+        session: String,
+        url: String,
+        meta: Value,
+    }
+
     struct Engine {
         name: &'static str,
         url: String,
         server: Option<Arc<tiny_http::Server>>,
         listening: Option<std::thread::JoinHandle<()>>,
         seen: Arc<Mutex<Vec<String>>>,
+        detail: Arc<Mutex<Vec<Detail>>>,
     }
 
     impl Engine {
         fn start(name: &'static str, key: &'static str, path: String) -> Engine {
+            Engine::start_marked(name, key, path, false)
+        }
+
+        /// A stand-in whose list also carries a Java tool, `search_symbols`, marked as Java in its `_meta`.
+        fn start_marked(name: &'static str, key: &'static str, path: String, marked: bool) -> Engine {
             let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
             let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
             let seen = Arc::new(Mutex::new(Vec::new()));
-            let (listening, log) = (Arc::clone(&server), Arc::clone(&seen));
+            let detail = Arc::new(Mutex::new(Vec::new()));
+            let (listening, log, record) = (Arc::clone(&server), Arc::clone(&seen), Arc::clone(&detail));
             let listening = std::thread::spawn(move || {
                 for mut request in listening.incoming_requests() {
                     let session = request
@@ -494,10 +592,12 @@ mod tests {
                         .find(|h| h.field.equiv("Mcp-Session-Id"))
                         .map(|h| h.value.as_str().to_string())
                         .unwrap_or_default();
+                    let url = request.url().to_string();
                     let mut body = String::new();
                     request.as_reader().read_to_string(&mut body).unwrap();
                     let message: Value = serde_json::from_str(&body).unwrap();
                     let log = Arc::clone(&log);
+                    let record = Arc::clone(&record);
                     let key = key.to_string();
                     let path = path.clone();
                     std::thread::spawn(move || {
@@ -505,15 +605,30 @@ mod tests {
                         let tool = message["params"]["name"].as_str().unwrap_or("");
                         let arguments = &message["params"]["arguments"];
                         log.lock().unwrap().push(format!("{method} {tool} session={session}"));
+                        record.lock().unwrap().push(Detail {
+                            method: method.to_string(),
+                            tool: tool.to_string(),
+                            session: session.clone(),
+                            url,
+                            meta: message["params"]["_meta"].clone(),
+                        });
                         if arguments["slow"] == true {
                             std::thread::sleep(Duration::from_millis(600));
                         }
                         let text = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}]});
                         let result = match (method, tool) {
                             ("initialize", _) => json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
-                            ("tools/list", _) => json!({"tools": [
-                                {"name": "compile_workspace", "inputSchema": {"type": "object", "properties": {"projectKey": {"type": "string"}}}},
-                                {"name": "health_check", "inputSchema": {"type": "object", "properties": {}}}]}),
+                            ("tools/list", _) => {
+                                let mut listed = vec![
+                                    json!({"name": "compile_workspace", "inputSchema": {"type": "object", "properties": {"projectKey": {"type": "string"}}}}),
+                                    json!({"name": "health_check", "inputSchema": {"type": "object", "properties": {}}}),
+                                ];
+                                if marked {
+                                    listed.push(json!({"name": "search_symbols", "_meta": {"jawata/code": "java"},
+                                        "inputSchema": {"type": "object", "properties": {"projectKey": {"type": "string"}}}}));
+                                }
+                                json!({"tools": listed})
+                            }
                             ("tools/call", "project") => text(json!({"success": true, "data": {"projects": [{"projectKey": key, "projectPath": path}]}})),
                             _ => text(json!({"success": true, "data": {"engine": name, "arguments": arguments, "session": session, "undoChangeId": format!("undo-{name}")}})),
                         };
@@ -525,7 +640,7 @@ mod tests {
                     });
                 }
             });
-            Engine { name, url, server: Some(server), listening: Some(listening), seen }
+            Engine { name, url, server: Some(server), listening: Some(listening), seen, detail }
         }
     }
 
@@ -558,6 +673,19 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("jw-forwarder-{tag}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let engines = vec![Engine::start("one", "key-one", "/w/one".into()), Engine::start("two", "key-two", "/w/two".into())];
+            let setup = Setup { dir, engines };
+            setup.write_routes();
+            setup
+        }
+
+        /// As `new`, but each engine's list also carries a Java tool.
+        fn marked(tag: &str) -> Setup {
+            let dir = std::env::temp_dir().join(format!("jw-forwarder-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let engines = vec![
+                Engine::start_marked("one", "key-one", "/w/one".into(), true),
+                Engine::start_marked("two", "key-two", "/w/two".into(), true),
+            ];
             let setup = Setup { dir, engines };
             setup.write_routes();
             setup
@@ -757,5 +885,109 @@ mod tests {
         setup.write_routes();
         assert_eq!(data(&call(&forwarder, "compile_workspace", json!({})))["engine"], "two");
         assert!(setup.engines[1].seen.lock().unwrap().iter().any(|line| line.starts_with("initialize")), "a new engine is opened again");
+    }
+
+    fn agent_config(host: &str, java: Option<&str>) -> AgentConfig {
+        AgentConfig {
+            session: "agent-session".into(),
+            host: host.into(),
+            chat_session: "chat-1".into(),
+            window: "win-1".into(),
+            cwd: "/w/one".into(),
+            java_workspace: java.map(str::to_string),
+        }
+    }
+
+    fn agent_forwarder(setup: &Setup, host: &str, java: Option<&str>) -> Forwarder {
+        setup.forwarder(None).agent(agent_config(host, java))
+    }
+
+    /// The requests an engine got, by method and tool name.
+    fn asked_of(engine: &Engine, method: &str, tool: &str) -> Vec<Detail> {
+        engine.detail.lock().unwrap().iter().filter(|d| d.method == method && d.tool == tool).cloned().collect()
+    }
+
+    #[test]
+    fn agent_a_file_no_project_holds_goes_to_the_host() {
+        let setup = Setup::new("agent-files");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        let answer = call(&forwarder, "files", json!({"action": "read", "path": "/nowhere/A.java"}));
+        assert_eq!(data(&answer)["engine"], "one", "{answer}");
+    }
+
+    #[test]
+    fn agent_a_java_call_naming_b_goes_to_b_under_the_agent_session_with_its_meta_and_no_initialize() {
+        let setup = Setup::marked("agent-java");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        let answer = call(&forwarder, "search_symbols", json!({"projectKey": "key-two", "query": "X"}));
+        assert_eq!(data(&answer)["engine"], "two", "{answer}");
+        let got = asked_of(&setup.engines[1], "tools/call", "search_symbols");
+        assert_eq!(got.len(), 1, "B was asked once");
+        assert_eq!(got[0].session, "agent-session");
+        assert_eq!(got[0].url, "/mcp?session=agent-session");
+        assert_eq!(got[0].meta, json!({"jawata/root": "chat-1", "jawata/window": "win-1", "jawata/cwd": "/w/one"}));
+        assert!(setup.engines[1].detail.lock().unwrap().iter().all(|d| d.method != "initialize"), "B was sent no initialize");
+    }
+
+    #[test]
+    fn agent_hire_goes_to_the_host_even_when_it_names_b() {
+        let setup = Setup::marked("agent-hire");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        let answer = call(&forwarder, "hire", json!({"projectKey": "key-two", "filePath": "/w/two/A.java"}));
+        assert_eq!(data(&answer)["engine"], "one", "{answer}");
+    }
+
+    #[test]
+    fn agent_tools_list_is_the_hosts_list_asked_under_the_agent_session() {
+        let setup = Setup::marked("agent-list");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["compile_workspace", "health_check", "search_symbols"], "{listed}");
+        assert!(setup.engines[1].detail.lock().unwrap().iter().all(|d| d.method != "tools/list"), "B was not asked its list");
+        let asked = asked_of(&setup.engines[0], "tools/list", "");
+        assert_eq!(asked.len(), 1, "the host was asked its list once");
+        assert_eq!(asked[0].session, "agent-session");
+    }
+
+    #[test]
+    fn agent_a_java_call_naming_nothing_goes_to_the_java_workspace_or_else_the_host() {
+        let setup = Setup::marked("agent-java-default");
+        let with_java = agent_forwarder(&setup, "one", Some("two"));
+        assert_eq!(data(&call(&with_java, "search_symbols", json!({"query": "X"})))["engine"], "two");
+        let without = agent_forwarder(&setup, "one", None);
+        assert_eq!(data(&call(&without, "search_symbols", json!({"query": "X"})))["engine"], "one");
+    }
+
+    #[test]
+    fn agent_a_java_call_with_a_handle_b_issued_goes_back_to_b() {
+        let setup = Setup::marked("agent-handle");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        call(&forwarder, "search_symbols", json!({"projectKey": "key-two"}));
+        assert_eq!(data(&call(&forwarder, "search_symbols", json!({"undoChangeId": "undo-two"})))["engine"], "two");
+        let asked = asked_of(&setup.engines[1], "tools/call", "search_symbols");
+        let last = asked.last().expect("B was asked");
+        assert_eq!(last.session, "agent-session", "the agent's session header");
+        assert_eq!(last.meta["jawata/root"], "chat-1", "the _meta keys");
+    }
+
+    #[test]
+    fn agent_with_b_stopped_a_java_call_says_so_and_the_host_still_answers() {
+        let mut setup = Setup::marked("agent-stopped");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        call(&forwarder, "search_symbols", json!({"projectKey": "key-two"}));
+        setup.engines.remove(1);
+        let answer = call(&forwarder, "search_symbols", json!({"projectKey": "key-two"}));
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("The engine of workspace `two` did not answer"), "{answer}");
+        assert_eq!(data(&call(&forwarder, "files", json!({"action": "read", "path": "/nowhere/A.java"})))["engine"], "one");
+    }
+
+    #[test]
+    fn agent_neither_writes_nor_reads_the_kept_tool_list() {
+        let setup = Setup::marked("agent-kept");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        assert!(!setup.dir.join("forwarder-tools.json").exists(), "agent mode writes no kept list");
     }
 }
