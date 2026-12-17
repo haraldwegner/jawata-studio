@@ -1104,7 +1104,8 @@ pub fn apply_settings_row(
         return finish(target, action, Some(text), removed, backup, "removed jawata's editor settings");
     }
     let launch = match entries {
-        Ok(entries) if !entries.is_empty() => &entries[0].1,
+        // the own engine is the last entry and no language server's: a list with workspaces only starts at a workspace's entry
+        Ok(entries) if !crate::agent_registration::workspace_entries(entries).is_empty() => &entries[0].1,
         Ok(_) => return outcome_of(RowState::Skipped, "Skipped: no workspace has an engine to start.".into()),
         Err(reason) => return outcome_of(RowState::Skipped, format!("Skipped: no engine to start ({reason}).")),
     };
@@ -1773,6 +1774,34 @@ mod tests {
         // and remove takes out both the old and the new shape
         assert_eq!(jsonc_edit::parse(&editor_keys_without(old).unwrap()).unwrap().to_value(), json!({}));
         assert_eq!(jsonc_edit::parse(&editor_keys_without(&text).unwrap()).unwrap().to_value(), json!({}));
+    }
+
+    #[test]
+    fn the_settings_row_is_skipped_for_the_own_engine_alone_and_takes_the_workspace_entry_when_there_is_one() {
+        let s = Scratch::new("row-own");
+        let home = s.path("home");
+        let config = s.path("config");
+        let target = settings_target(&home, &config, false);
+        let no_backup = |_: &Path| -> Result<Option<PathBuf>, String> { Ok(None) };
+        let dir = s.path("studio-config/editor-workspaces");
+        let own_only: Result<Vec<(String, Launch)>, String> = Ok(vec![(
+            crate::agent_registration::OWN_ENGINE_AGENT.to_string(),
+            Launch::for_resident("j.jar", "http://127.0.0.1:7009/mcp", "ko"),
+        )]);
+        let skipped = apply_settings_row(&target, &own_only, Some(Path::new("/opt/jawata-studio")), &dir, RowAction::Write, &no_backup);
+        assert_eq!(skipped.state, RowState::Skipped, "{}", skipped.message);
+        let with_workspace: Result<Vec<(String, Launch)>, String> = Ok(vec![
+            ("jawata".to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7001/mcp", "ka")),
+            (
+                crate::agent_registration::OWN_ENGINE_AGENT.to_string(),
+                Launch::for_resident("j.jar", "http://127.0.0.1:7009/mcp", "ko"),
+            ),
+        ]);
+        let written = apply_settings_row(&target, &with_workspace, Some(Path::new("/opt/jawata-studio")), &dir, RowAction::Write, &no_backup);
+        assert_eq!(written.state, RowState::Success, "{}", written.message);
+        let value = jsonc_edit::parse(&std::fs::read_to_string(&target.path).unwrap()).unwrap().to_value();
+        let server = value[JAVA_SERVER_KEY].to_string();
+        assert!(server.contains("7001") && !server.contains("7009"), "{server}");
     }
 
     #[test]

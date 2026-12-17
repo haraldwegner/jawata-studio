@@ -1514,6 +1514,64 @@ fn tray_menu_rows(
     rows
 }
 
+/// The rows with the studio's own engine's line added, a statement, before the separator that precedes "Start all services".
+/// Not written yet: the stub returns the rows unchanged.
+fn tray_with_own_engine(rows: Vec<TrayRow>, line: Option<&str>) -> Vec<TrayRow> {
+    let Some(line) = line else { return rows };
+    let Some(start_all) = rows.iter().position(|r| matches!(r, TrayRow::Item { id, .. } if id == "tray_start_all_services")) else {
+        return rows;
+    };
+    let mut rows = rows;
+    // the separator before "Start all services" sits at start_all - 1; the line goes into its place, so it is above that separator
+    rows.insert(start_all.saturating_sub(1), TrayRow::Item { id: "tray_own_engine".into(), label: line.into(), enabled: false });
+    rows
+}
+
+#[cfg(test)]
+mod own_engine_tray_tests {
+    use super::*;
+
+    fn header(rows: &[TrayRow]) -> Option<String> {
+        rows.iter().find_map(|r| match r {
+            TrayRow::Item { id, label, .. } if id == "tray_workspaces_header" => Some(label.clone()),
+            _ => None,
+        })
+    }
+
+    fn position_of(rows: &[TrayRow], wanted: &str) -> usize {
+        rows.iter().position(|r| matches!(r, TrayRow::Item { id, .. } if id == wanted)).expect(wanted)
+    }
+
+    #[test]
+    fn tray_the_own_engine_has_a_line_of_its_own_and_the_workspaces_header_is_unchanged() {
+        let line = "Windows without Java — running";
+        let workspaces = vec![
+            ("a".to_string(), RuntimePhase::Running),
+            ("b".to_string(), RuntimePhase::Running),
+            ("c".to_string(), RuntimePhase::Running),
+        ];
+        let rows = tray_menu_rows(Some("jawata — 3 of 3 healthy"), &workspaces, &[], false, Some("jawata 4.6.0"));
+        assert_eq!(header(&rows).as_deref(), Some("Workspaces — 3 of 3 healthy"), "the control: the header before");
+
+        let with = tray_with_own_engine(rows.clone(), Some(line));
+        assert_eq!(header(&with).as_deref(), Some("Workspaces — 3 of 3 healthy"), "the count leaves the own engine out");
+        let own = position_of(&with, "tray_own_engine");
+        assert_eq!(with[own], TrayRow::Item { id: "tray_own_engine".into(), label: line.into(), enabled: false });
+        let last_workspace = with.iter().rposition(|r| matches!(r, TrayRow::Item { id, .. } if id.starts_with("tray_workspace_toggle:"))).unwrap();
+        assert!(last_workspace < own && own < position_of(&with, "tray_start_all_services"), "under the workspaces, above Start all");
+        assert_eq!(with.iter().filter(|r| matches!(r, TrayRow::Item { id, .. } if id.starts_with("tray_workspace_toggle:"))).count(), 3);
+        assert_eq!(tray_with_own_engine(rows.clone(), None), rows, "with no line the rows are as they were");
+
+        let bare = tray_menu_rows(None, &[], &[], false, Some("jawata 4.6.0"));
+        let bare_with = tray_with_own_engine(bare.clone(), Some(line));
+        let versions = position_of(&bare_with, "tray_versions");
+        let own = position_of(&bare_with, "tray_own_engine");
+        let start = position_of(&bare_with, "tray_start_all_services");
+        assert!(versions < own && own < start, "after the versions row, before Start all");
+        assert_eq!(own, start - 2, "directly before the separator that precedes Start all");
+    }
+}
+
 /// `studio <v> · engine <v>` for the tray, from the running studio and the engine it starts.
 fn tray_versions_row<R: Runtime>(app: &AppHandle<R>) -> String {
     // The tray refreshes every second, and the engine's version is a directory read plus a manifest
@@ -1569,7 +1627,13 @@ fn rebuild_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
     let versions = tray_versions_row(app);
     let mut builder = MenuBuilder::new(app);
-    for row in tray_menu_rows(words.as_deref(), &workspaces, &eclipse, autostart_on_boot, Some(&versions)) {
+    // the studio's own engine, for windows without Java, has a line of its own beside the workspaces, which it is not counted among
+    let own_engine_line = app.state::<AppState>().manager_service.own_engine_tray_line();
+    let rows = tray_with_own_engine(
+        tray_menu_rows(words.as_deref(), &workspaces, &eclipse, autostart_on_boot, Some(&versions)),
+        own_engine_line.as_deref(),
+    );
+    for row in rows {
         builder = match row {
             TrayRow::Item { id, label, enabled } => {
                 let item = MenuItemBuilder::new(label).id(id).enabled(enabled).build(app)?;
@@ -1620,7 +1684,7 @@ fn refresh_tray_menu<R: Runtime>(app: &AppHandle<R>) {
     // saves through update_settings) forces a rebuild — otherwise the
     // periodic refresh would see the workspace snapshot unchanged and
     // skip the swap, leaving the checkmark stale.
-    static LAST: Mutex<Option<TrayMenuKey>> = Mutex::new(None);
+    static LAST: Mutex<Option<(TrayMenuKey, Option<String>)>> = Mutex::new(None);
 
     let workspace_snapshot: Vec<(String, RuntimePhase)> = app
         .state::<AppState>()
@@ -1637,7 +1701,9 @@ fn refresh_tray_menu<R: Runtime>(app: &AppHandle<R>) {
     let words = TRAY_VERDICT_WORDS.lock().unwrap().clone();
     let versions = tray_versions_row(app);
     let eclipse = app.state::<AppState>().manager_service.eclipse_workspace_rows();
-    let snapshot = tray_menu_key(workspace_snapshot, &eclipse, autostart_on_boot, words.as_deref(), Some(&versions));
+    // the own engine's line is part of what decides a rebuild, or a change of its phase would never reach the menu
+    let own_engine_line = app.state::<AppState>().manager_service.own_engine_tray_line();
+    let snapshot = (tray_menu_key(workspace_snapshot, &eclipse, autostart_on_boot, words.as_deref(), Some(&versions)), own_engine_line);
 
     {
         let last = LAST.lock().unwrap();

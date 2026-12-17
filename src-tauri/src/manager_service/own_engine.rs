@@ -1,0 +1,275 @@
+//! The studio's own engine, for windows without a Java project (plan section 15): one runtime of the runtime manager that is no
+//! project record. It starts, stops and reports by the same path as a workspace; it has its own folder, a port and a key under the
+//! reserved name, and an empty workspace.json, which an engine needs to be Ready.
+
+use super::*;
+use crate::config::{ProjectRecord, SourceRoots};
+use crate::door::OWN_ENGINE_NAME;
+use crate::runtime_manager::RuntimePhase;
+use serde_json::json;
+
+/// The own engine's tray line for a phase. Not written yet: the stub answers an empty line.
+pub(crate) fn own_engine_line(phase: &RuntimePhase) -> String {
+    let word = match phase {
+        RuntimePhase::Running => "running",
+        RuntimePhase::Starting => "starting",
+        RuntimePhase::Stopped | RuntimePhase::Queued => "stopped",
+        RuntimePhase::Failed => "failed",
+    };
+    format!("Windows without Java — {word}")
+}
+
+impl ManagerService {
+    /// The own engine's folder: the reserved name under the workspace root.
+    fn own_engine_folder(&self) -> PathBuf {
+        self.config_store.get_settings().workspace_root().join(OWN_ENGINE_NAME)
+    }
+
+    /// The own engine as a project record, never stored: the reserved name, the own folder, no source roots.
+    pub(crate) fn own_engine_project(&self) -> ProjectRecord {
+        ProjectRecord {
+            id: OWN_ENGINE_NAME.into(),
+            name: OWN_ENGINE_NAME.into(),
+            project_path: self.own_engine_folder().display().to_string(),
+            workspace_name: OWN_ENGINE_NAME.into(),
+            assigned_port: 0,
+            source_roots: SourceRoots::default(),
+        }
+    }
+
+    /// The own engine's record when the workspace named is the own engine, else none.
+    pub(crate) fn own_engine_project_named(&self, workspace: &str) -> Option<ProjectRecord> {
+        (workspace == OWN_ENGINE_NAME).then(|| self.own_engine_project())
+    }
+
+    /// Creates the own folder and writes its empty workspace.json, written beside and renamed over, as the other writers do.
+    pub(crate) fn prepare_own_engine(&self) -> Result<(), String> {
+        let folder = self.own_engine_folder();
+        fs::create_dir_all(&folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
+        let body = serde_json::to_string_pretty(&json!({"version": 1, "name": OWN_ENGINE_NAME, "projects": []}))
+            .map_err(|e| e.to_string())?
+            + "\n";
+        let (file, tmp) = (folder.join("workspace.json"), folder.join("workspace.json.tmp"));
+        fs::write(&tmp, body).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &file).map_err(|e| format!("could not write {}: {e}", file.display()))
+    }
+
+    /// Starts the own engine through the workspace path, then lists it in the routes file.
+    pub(crate) fn start_own_engine(&self) -> Result<(), String> {
+        self.prepare_own_engine()?;
+        let launch = self.resolve_launch_request(&self.own_engine_project())?;
+        self.runtime_manager.start_runtime(&launch)?;
+        self.write_forwarder_routes();
+        Ok(())
+    }
+
+    /// The own engine's agent entry for the deploy: its address and key from its state. Stub: not written yet.
+    pub(crate) fn own_engine_registration_entry(&self, jar_path: &str) -> Option<(String, crate::agent_registration::Launch)> {
+        let state = self.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).ok()?;
+        let url = format!("http://127.0.0.1:{}/mcp", state.resident_port);
+        Some((
+            crate::agent_registration::OWN_ENGINE_AGENT.to_string(),
+            crate::agent_registration::Launch::for_resident(jar_path, &url, &state.resident_token),
+        ))
+    }
+
+    /// The own engine's entry in the routes file, once it has a state (the engine was started at least once).
+    pub(crate) fn own_engine_route(&self) -> Option<serde_json::Value> {
+        let state = self.config_store.get_workspace_state(OWN_ENGINE_NAME)?;
+        Some(json!({
+            "name": OWN_ENGINE_NAME,
+            "url": format!("http://127.0.0.1:{}/mcp", state.resident_port),
+            "token": state.resident_token,
+            "projects": [],
+        }))
+    }
+}
+
+impl ManagerService {
+    /// The own engine's tray line, once it has a state; its phase read by the workspace's status path. An error in either step reads as failed.
+    pub(crate) fn own_engine_tray_line(&self) -> Option<String> {
+        self.config_store.get_workspace_state(OWN_ENGINE_NAME)?;
+        let phase = self
+            .resolve_runtime_reference(&self.own_engine_project())
+            .and_then(|reference| self.runtime_manager.get_runtime_status(&reference))
+            .map(|status| status.phase)
+            .unwrap_or(RuntimePhase::Failed);
+        Some(own_engine_line(&phase))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::door::OWN_ENGINE_NAME;
+    use crate::manager_service::tests::{service_over, unique_tempdir};
+    use serde_json::{json, Value};
+    use std::fs;
+    use std::path::Path;
+
+    /// Points the service at a jar that does not exist: no engine is started by these tests.
+    fn own_jar(service: &ManagerService, dir: &Path) {
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: dir.join("jawata.jar").display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+    }
+
+    fn orb(service: &ManagerService, dir: &Path) {
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "orb".into(),
+                project_path: dir.join("orb").display().to_string(),
+                workspace_name: "orb".into(),
+            })
+            .expect("a project");
+    }
+
+    #[test]
+    fn own_engine_registration_entry_carries_the_own_engines_port_and_key() {
+        let dir = unique_tempdir("own-entry");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        let (name, launch) = service.own_engine_registration_entry("j.jar").expect("an entry");
+        assert_eq!(name, crate::agent_registration::OWN_ENGINE_AGENT);
+        let state = service.config_store.get_workspace_state(OWN_ENGINE_NAME).expect("a state");
+        let url = format!("http://127.0.0.1:{}", state.resident_port);
+        assert!(launch.env.contains(&("JAWATA_URL".to_string(), url)), "{:?}", launch.env);
+        assert!(launch.env.contains(&("JAWATA_KEY".to_string(), state.resident_token.clone())), "{:?}", launch.env);
+    }
+
+    #[test]
+    fn registration_entries_end_with_the_own_engine_and_keep_the_workspaces_names() {
+        let dir = unique_tempdir("own-entries");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        // an empty jar file: the entries read its path, nothing runs it
+        std::fs::write(dir.join("jawata.jar"), b"").unwrap();
+        orb(&service, &dir);
+        let settings = service.config_store.get_settings();
+        let projects = service.config_store.list_projects();
+        let (servers, _) = service.build_deploy_servers(&settings, &projects);
+        let entries = service.registration_entries(&settings, &servers).expect("entries");
+        assert_eq!(entries.len(), 2, "{:?}", entries.iter().map(|e| &e.0).collect::<Vec<_>>());
+        assert_eq!(entries[0].0, "jawata", "one workspace keeps the plain name");
+        assert_eq!(entries[1].0, crate::agent_registration::OWN_ENGINE_AGENT);
+    }
+
+    fn route_names(file: &Path) -> Vec<String> {
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+        parsed["workspaces"].as_array().unwrap().iter().map(|w| w["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn own_engine_the_reference_is_not_a_project_and_has_a_port_a_key_and_a_folder_of_its_own() {
+        let dir = unique_tempdir("own-reference");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        let reference = service.resolve_runtime_reference(&service.own_engine_project()).expect("a reference");
+        assert_eq!(reference.workspace_name, OWN_ENGINE_NAME);
+        let own_dir = service.config_store.get_settings().workspace_root().join(OWN_ENGINE_NAME);
+        assert_eq!(reference.workspace_dir, own_dir.display().to_string());
+        let state = service.config_store.get_workspace_state(OWN_ENGINE_NAME).expect("a state");
+        assert_eq!(reference.resident_port, state.resident_port);
+        assert_eq!(reference.resident_token, state.resident_token);
+        assert!(service.config_store.list_projects().is_empty(), "the own engine is no project record");
+    }
+
+    #[test]
+    fn own_engine_prepare_writes_an_empty_workspace_json_in_its_own_folder() {
+        let dir = unique_tempdir("own-prepare");
+        let service = service_over(&dir);
+        service.prepare_own_engine().expect("prepared");
+        let file = service.config_store.get_settings().workspace_root().join(OWN_ENGINE_NAME).join("workspace.json");
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&file).expect("the file")).unwrap();
+        assert_eq!(parsed["projects"], json!([]));
+        assert_eq!(parsed["name"], OWN_ENGINE_NAME);
+        service.prepare_own_engine().expect("repeatable");
+    }
+
+    #[test]
+    fn own_engine_the_launch_line_names_its_folder_and_the_folder_of_the_window_lists() {
+        let dir = unique_tempdir("own-launch");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        let project = service.own_engine_project();
+        let reference = service.resolve_runtime_reference(&project).expect("a reference");
+        let own_dir = service.config_store.get_settings().workspace_root().join(OWN_ENGINE_NAME).display().to_string();
+        let spec = service.runtime_manager.command_spec_for(&RuntimeLaunchRequest { project_path: project.project_path.clone(), reference });
+        let after_data = spec.args.iter().position(|a| a == "-data").map(|i| spec.args[i + 1].clone());
+        assert_eq!(after_data.as_deref(), Some(own_dir.as_str()));
+        let folders = spec.env.iter().find(|(k, _)| k == crate::runtime_manager::EDITOR_FOLDERS_DIR_ENV).map(|(_, v)| v.clone());
+        assert_eq!(folders, Some(Path::new(&own_dir).join(crate::runtime_manager::EDITOR_FOLDERS_DIR).display().to_string()));
+    }
+
+    #[test]
+    fn own_engine_is_not_among_the_workspaces_the_tray_counts_nor_the_settings_rows() {
+        let dir = unique_tempdir("own-tray");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        orb(&service, &dir);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        let summary: Vec<String> = service.workspace_status_summary().into_iter().map(|s| s.workspace_name).collect();
+        assert_eq!(summary, vec!["orb".to_string()]);
+        let settings: Vec<String> = service.workspace_runtime_settings().into_iter().map(|s| s.workspace_name).collect();
+        assert_eq!(settings, vec!["orb".to_string()]);
+    }
+
+    #[test]
+    fn own_engine_is_listed_in_routes_json_last_once_it_has_a_state_and_not_before() {
+        let dir = unique_tempdir("own-routes");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        orb(&service, &dir);
+        service.write_forwarder_routes();
+        let routes = service.config_store.paths().state_dir.join("routes.json");
+        assert_eq!(route_names(&routes), vec!["orb".to_string()]);
+        let state = service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        service.write_forwarder_routes();
+        assert_eq!(route_names(&routes), vec!["orb".to_string(), OWN_ENGINE_NAME.to_string()]);
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&routes).unwrap()).unwrap();
+        let own = parsed["workspaces"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(own["url"], format!("http://127.0.0.1:{}/mcp", state.resident_port));
+        assert_eq!(own["token"], state.resident_token);
+        assert_eq!(own["projects"], json!([]));
+    }
+
+    #[test]
+    fn own_engine_readiness_is_asked_by_the_same_function_as_a_workspaces() {
+        let dir = unique_tempdir("own-readiness");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        assert!(matches!(service.editor_workspace_readiness(OWN_ENGINE_NAME), crate::editor_launch::Readiness::Waiting), "a stopped runtime");
+        match service.editor_workspace_readiness("nobody") {
+            crate::editor_launch::Readiness::Failed(why) => assert!(why.contains("has no project"), "{why}"),
+            _ => panic!("nobody has no project"),
+        }
+    }
+
+    #[test]
+    fn own_engine_start_by_name_is_not_a_silent_no_op() {
+        let dir = unique_tempdir("own-start");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        let why = service.editor_start_workspace(OWN_ENGINE_NAME).expect_err("the missing jar is named");
+        assert!(why.contains("jawata.jar"), "{why}");
+    }
+
+    #[test]
+    fn own_engine_line_says_the_phase_in_words() {
+        assert_eq!(own_engine_line(&RuntimePhase::Running), "Windows without Java — running");
+        assert_eq!(own_engine_line(&RuntimePhase::Starting), "Windows without Java — starting");
+        assert_eq!(own_engine_line(&RuntimePhase::Stopped), "Windows without Java — stopped");
+        assert_eq!(own_engine_line(&RuntimePhase::Queued), "Windows without Java — stopped");
+        assert_eq!(own_engine_line(&RuntimePhase::Failed), "Windows without Java — failed");
+    }
+
+    #[test]
+    fn own_engine_tray_line_is_none_before_the_engine_was_ever_started_and_a_stopped_line_after() {
+        let dir = unique_tempdir("own-tray-line");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        assert_eq!(service.own_engine_tray_line(), None);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        assert_eq!(service.own_engine_tray_line().as_deref(), Some("Windows without Java — stopped"));
+    }
+}

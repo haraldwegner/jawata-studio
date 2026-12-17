@@ -23,6 +23,22 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 pub const CHAT_ROW: &str = "jawata-chat";
+
+/// The studio's own engine's agent name: its entry is the last of a deploy's entries. Stub: not written yet.
+pub const OWN_ENGINE_AGENT: &str = "jawata (windows-without-java)";
+
+/// The entries that are workspaces' (all but the own engine's last).
+pub fn workspace_entries(entries: &[(String, Launch)]) -> &[(String, Launch)] {
+    match own_entry(entries) {
+        Some(_) => &entries[..entries.len() - 1],
+        None => entries,
+    }
+}
+
+/// The own engine's entry, when the list's last entry is named as the own engine's.
+pub fn own_entry(entries: &[(String, Launch)]) -> Option<&(String, Launch)> {
+    entries.last().filter(|(name, _)| name.as_str() == OWN_ENGINE_AGENT)
+}
 pub const ZED_ROW: &str = "zed";
 pub const INTELLIJ_ROW: &str = "intellij-acp";
 /// The ids a deploy may be asked for, besides the MCP clients of the roster.
@@ -448,22 +464,37 @@ pub fn apply_row(
             return RowOutcome::new(target, RowState::Skipped, format!("Skipped: no engine to start ({reason})."));
         }
     };
+    // the chat takes the own engine's address when the list has one, else the first workspace's; Zed and the
+    // IntelliJ row write the workspaces' entries only, so they are skipped when there is no workspace
+    let workspace = workspace_entries(entries);
+    if target.id != CHAT_ROW && workspace.is_empty() {
+        return RowOutcome::new(target, RowState::Skipped, "Skipped: no workspace has an engine to start.");
+    }
+    let chat_entries: &[(String, Launch)] = match own_entry(entries) {
+        Some(own) => std::slice::from_ref(own),
+        None => &entries[..1],
+    };
+    let shown: &[(String, Launch)] = if target.id == CHAT_ROW { chat_entries } else { workspace };
     let merged = match target.id {
-        CHAT_ROW => chat_merged(existing.as_deref(), &entries[0].1),
-        ZED_ROW => zed_merged(existing.as_deref(), entries),
-        _ => intellij_merged(existing.as_deref(), entries),
+        CHAT_ROW => chat_merged(existing.as_deref(), &chat_entries[0].1),
+        ZED_ROW => zed_merged(existing.as_deref(), workspace),
+        _ => intellij_merged(existing.as_deref(), workspace),
     };
     let mut outcome =
         finish(target, action, existing, merged, backup, "registered jawata as an agent");
     if outcome.state == RowState::Failed {
         outcome.message =
-            format!("{} Paste this by hand: {}", outcome.message, snippet_for(target.id, entries));
-    } else if target.id == CHAT_ROW && entries.len() > 1 && outcome.state == RowState::Success {
+            format!("{} Paste this by hand: {}", outcome.message, snippet_for(target.id, shown));
+    } else if target.id == CHAT_ROW
+        && own_entry(entries).is_none()
+        && workspace.len() > 1
+        && outcome.state == RowState::Success
+    {
         outcome.message = format!(
             "{} (the chat takes one agent: {} of {} workspaces)",
             outcome.message,
-            entries[0].0,
-            entries.len()
+            chat_entries[0].0,
+            workspace.len()
         );
     }
     outcome
@@ -784,6 +815,75 @@ mod tests {
         let root: Value =
             serde_json::from_str(&std::fs::read_to_string(&targets[0].path).unwrap()).unwrap();
         assert_eq!(root["jawataChat.agent"]["env"]["JAWATA_URL"], "http://a");
+    }
+
+    #[test]
+    fn the_chat_row_is_stored_with_the_own_engines_address_when_there_is_one() {
+        let scratch = Scratch::new("chat-own");
+        let targets = rows(&scratch.0, &scratch.0.join("cfg"), false);
+        std::fs::create_dir_all(&targets[0].client_folder).unwrap();
+        let entries = Ok(vec![
+            ("jawata (a)".to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7001/mcp", "ka")),
+            ("jawata (b)".to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7002/mcp", "kb")),
+            (OWN_ENGINE_AGENT.to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7009/mcp", "ko")),
+        ]);
+        let outcome = apply_row(&targets[0], &entries, RowAction::Write, false, &no_backup);
+        assert_eq!(outcome.state, RowState::Success, "{}", outcome.message);
+        assert!(!outcome.message.contains("takes one agent"), "{}", outcome.message);
+        let root: Value =
+            serde_json::from_str(&std::fs::read_to_string(&targets[0].path).unwrap()).unwrap();
+        assert_eq!(root["jawataChat.agent"]["env"]["JAWATA_URL"], "http://127.0.0.1:7009");
+        assert_eq!(root["jawataChat.agent"]["env"]["JAWATA_KEY"], "ko");
+    }
+
+    #[test]
+    fn the_chat_row_without_an_own_entry_is_stored_with_the_first_workspaces_address_as_before() {
+        let scratch = Scratch::new("chat-first");
+        let targets = rows(&scratch.0, &scratch.0.join("cfg"), false);
+        std::fs::create_dir_all(&targets[0].client_folder).unwrap();
+        let entries = Ok(vec![
+            ("jawata (a)".to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7001/mcp", "ka")),
+            ("jawata (b)".to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7002/mcp", "kb")),
+        ]);
+        let outcome = apply_row(&targets[0], &entries, RowAction::Write, false, &no_backup);
+        assert_eq!(outcome.state, RowState::Success, "{}", outcome.message);
+        assert!(outcome.message.contains("the chat takes one agent: jawata (a) of 2 workspaces"), "{}", outcome.message);
+        let root: Value =
+            serde_json::from_str(&std::fs::read_to_string(&targets[0].path).unwrap()).unwrap();
+        assert_eq!(root["jawataChat.agent"]["env"]["JAWATA_URL"], "http://127.0.0.1:7001");
+    }
+
+    #[test]
+    fn the_zed_and_intellij_rows_leave_the_own_entry_out() {
+        let scratch = Scratch::new("zed-own");
+        let targets = rows(&scratch.0, &scratch.0.join("cfg"), false);
+        std::fs::create_dir_all(&targets[1].client_folder).unwrap();
+        let three = Ok(vec![
+            ("jawata (a)".to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7001/mcp", "ka")),
+            ("jawata (b)".to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7002/mcp", "kb")),
+            (OWN_ENGINE_AGENT.to_string(), Launch::for_resident("j.jar", "http://127.0.0.1:7009/mcp", "ko")),
+        ]);
+        let zed = apply_row(&targets[1], &three, RowAction::Write, false, &no_backup);
+        assert_eq!(zed.state, RowState::Success, "{}", zed.message);
+        let root: Value =
+            serde_json::from_str(&std::fs::read_to_string(&targets[1].path).unwrap()).unwrap();
+        assert!(root["agent_servers"].get("jawata (a)").is_some());
+        assert!(root["agent_servers"].get("jawata (b)").is_some());
+        assert!(root["agent_servers"].get(OWN_ENGINE_AGENT).is_none(), "the own engine is not a Zed agent");
+
+        let only_own = Ok(vec![(
+            OWN_ENGINE_AGENT.to_string(),
+            Launch::for_resident("j.jar", "http://127.0.0.1:7009/mcp", "ko"),
+        )]);
+        std::fs::create_dir_all(&targets[0].client_folder).unwrap();
+        let skipped = apply_row(&targets[1], &only_own, RowAction::Write, false, &no_backup);
+        assert_eq!(skipped.state, RowState::Skipped);
+        assert!(skipped.message.contains("no workspace has an engine to start"), "{}", skipped.message);
+        let chat = apply_row(&targets[0], &only_own, RowAction::Write, false, &no_backup);
+        assert_eq!(chat.state, RowState::Success, "{}", chat.message);
+        let root: Value =
+            serde_json::from_str(&std::fs::read_to_string(&targets[0].path).unwrap()).unwrap();
+        assert_eq!(root["jawataChat.agent"]["env"]["JAWATA_URL"], "http://127.0.0.1:7009");
     }
 
     const ZED_COMMENTED: &str = r#"// my zed settings
