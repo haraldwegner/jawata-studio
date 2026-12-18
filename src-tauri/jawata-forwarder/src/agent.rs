@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::route::{by_name, Handles, Route, Workspace};
+use crate::route::{by_name, of_folder, Handles, Route, Workspace};
 
 /// What agent mode is started with: the agent's own session, the engine that hosts it and the chat window it runs in.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,13 +51,22 @@ impl AgentConfig {
     }
 }
 
-/// Where a Java call goes in agent mode: the workspace a call names by itself, else the java workspace, else the host.
+/// Where a Java call goes in agent mode: the workspace a call names by itself, else the java workspace, else the workspace that holds the
+/// chat's folder, else the own engine for windows without Java, else the host.
 pub fn route_java(config: &AgentConfig, workspaces: &[Workspace], arguments: &Value, handles: &Handles) -> Route {
     if let Some(named) = by_name(workspaces, arguments, None, handles) {
         return named;
     }
     if let Some(index) = config.java_workspace.as_deref().and_then(|name| workspaces.iter().position(|w| w.name == name)) {
         return Route::One(index);
+    }
+    // 28hb-304 (row 28hb-309): with no Java workspace named, the workspace that holds the chat's folder answers, else the own engine for windows
+    // without Java does (a folder no workspace holds has no Java); the host answers only when it is neither, so the host's projects are never
+    // given to a chat whose folder shares nothing with them
+    if !config.cwd.is_empty() {
+        if let Some(index) = of_folder(workspaces, &config.cwd).or_else(|| workspaces.iter().position(|w| w.own)) {
+            return Route::One(index);
+        }
     }
     match workspaces.iter().position(|w| w.name == config.host) {
         Some(index) => Route::One(index),
@@ -138,6 +147,36 @@ mod tests {
     fn agent_route_java_goes_to_the_host_when_there_is_no_java_workspace() {
         let routed = route_java(&config("two", None), &two(), &json!({}), &Handles::default());
         assert_eq!(routed, Route::One(1));
+    }
+
+    /// 28hb-304, the architect's residual (ledger row 28hb-309): a chat with no Java workspace named, hosted by an engine whose
+    /// projects its folder shares nothing with, was answered a Java call that names nothing from that host's projects.
+    fn chat_in(cwd: &str, host: &str) -> AgentConfig {
+        AgentConfig { cwd: cwd.into(), ..config(host, None) }
+    }
+
+    fn two_and_the_own_engine() -> Vec<Workspace> {
+        let mut all = two();
+        all.push(Workspace { name: "the-own-engine".into(), projects: vec![], own: true });
+        all
+    }
+
+    #[test]
+    fn agent_route_java_with_no_java_workspace_goes_to_the_workspace_that_holds_the_chats_folder() {
+        let routed = route_java(&chat_in("/one/src", "two"), &two_and_the_own_engine(), &json!({}), &Handles::default());
+        assert_eq!(routed, Route::One(0), "the host's projects answered a chat whose folder lies in another workspace");
+    }
+
+    #[test]
+    fn agent_route_java_with_no_java_workspace_and_a_folder_no_workspace_holds_goes_to_the_own_engine() {
+        let routed = route_java(&chat_in("/q/website", "two"), &two_and_the_own_engine(), &json!({}), &Handles::default());
+        assert_eq!(routed, Route::One(2), "the host's projects answered a chat whose folder holds no Java");
+    }
+
+    #[test]
+    fn agent_route_java_with_no_own_engine_listed_or_no_folder_goes_to_the_host_as_before() {
+        assert_eq!(route_java(&chat_in("/q/website", "two"), &two(), &json!({}), &Handles::default()), Route::One(1));
+        assert_eq!(route_java(&chat_in("", "two"), &two_and_the_own_engine(), &json!({}), &Handles::default()), Route::One(1));
     }
 
     #[test]
