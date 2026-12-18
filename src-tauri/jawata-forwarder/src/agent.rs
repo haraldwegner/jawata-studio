@@ -60,9 +60,10 @@ pub fn route_java(config: &AgentConfig, workspaces: &[Workspace], arguments: &Va
     if let Some(index) = config.java_workspace.as_deref().and_then(|name| workspaces.iter().position(|w| w.name == name)) {
         return Route::One(index);
     }
-    // 28hb-304 (row 28hb-309): with no Java workspace named, the workspace that holds the chat's folder answers, else the own engine for windows
-    // without Java does (a folder no workspace holds has no Java); the host answers only when it is neither, so the host's projects are never
-    // given to a chat whose folder shares nothing with them
+    // 28hb-304 (row 28hb-309): with no Java workspace named, the workspace that holds the chat's folder answers, or the workspace of the open
+    // window that holds it (section 7c: the engine names no Java workspace when the window's Java is the host's own), else the own engine for
+    // windows without Java does; the host answers only when it is neither, so the host's projects are never given to a chat whose folder
+    // shares nothing with them
     if !config.cwd.is_empty() {
         if let Some(index) = of_folder(workspaces, &config.cwd).or_else(|| workspaces.iter().position(|w| w.own)) {
             return Route::One(index);
@@ -171,6 +172,21 @@ mod tests {
     fn agent_route_java_with_no_java_workspace_and_a_folder_no_workspace_holds_goes_to_the_own_engine() {
         let routed = route_java(&chat_in("/q/website", "two"), &two_and_the_own_engine(), &json!({}), &Handles::default());
         assert_eq!(routed, Route::One(2), "the host's projects answered a chat whose folder holds no Java");
+    }
+
+    /// 28hb-304 section 7c: a hire of a chat in his window. The engine gives it no Java workspace when the Java is the host's own (`DoorSource`),
+    /// and its folder /w/plans is a folder of the window and no Java project; the studio filed the window's list in workspace one's folder. Its
+    /// Java call that names nothing goes to one; it went to the own engine, which holds no project, and was answered PROJECT_NOT_LOADED.
+    #[test]
+    fn agent_route_java_with_no_java_workspace_and_a_folder_of_a_window_with_java_goes_to_the_windows_workspace() {
+        let mut all = two_and_the_own_engine();
+        all[0].windows = vec!["/one".into(), "/w/plans".into()];
+        all[2].windows = vec!["/q/website".into()];
+        // hosted by two, so that the window decides and not the host
+        let routed = route_java(&chat_in("/w/plans", "two"), &all, &json!({}), &Handles::default());
+        assert_eq!(routed, Route::One(0), "a folder of a window with Java went to the own engine, which holds no project");
+        // control: a folder of a window without Java still goes to the own engine
+        assert_eq!(route_java(&chat_in("/q/website", "two"), &all, &json!({}), &Handles::default()), Route::One(2));
     }
 
     #[test]

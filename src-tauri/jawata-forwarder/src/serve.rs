@@ -29,7 +29,7 @@ struct Engine {
     token: String,
     /// Whether the routes file marks it as the studio's own engine for windows without Java (`"own": true`).
     own: bool,
-    /// For the own engine: the folder the studio keeps the open windows' folder lists in (`"windows"` of its routes entry).
+    /// The folder the studio keeps the lists of the open windows it gave this engine in (`"windows"` of its routes entry).
     windows: Option<String>,
     /// `None` until opened; then the session id the engine gave, if it gave one.
     session: Mutex<Option<Option<String>>>,
@@ -734,6 +734,26 @@ mod tests {
             setup
         }
 
+        /// As `with_the_own_engine`, and his window (28hb-304 section 7c): workspace one's folder holds the list of a window whose folders are
+        /// the Java project /w/one and /w/plans, which is no Java project. Each engine is a Java-marked stand-in.
+        fn with_his_window(tag: &str) -> Setup {
+            let dir = std::env::temp_dir().join(format!("jw-forwarder-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let engines = vec![
+                Engine::start_marked("one", "key-one", "/w/one".into(), true),
+                Engine::start_marked("two", "key-two", "/w/two".into(), true),
+                Engine::start_marked(OWN, "key-own", String::new(), true),
+            ];
+            std::fs::create_dir_all(dir.join("windows")).unwrap();
+            std::fs::write(dir.join("windows").join("window-a.txt"), "/q/website\n").unwrap();
+            std::fs::create_dir_all(dir.join("windows-one")).unwrap();
+            std::fs::write(dir.join("windows-one").join("jawata-dev.txt"), "/w/one\n/w/plans\n").unwrap();
+            let setup = Setup { dir, engines };
+            setup.write_routes();
+            setup
+        }
+
+        /// The routes file as the studio writes it: the own engine's lists in `windows`, a workspace's in `windows-<name>` when that exists.
         fn write_routes(&self) {
             let windows = self.dir.join("windows").display().to_string();
             let workspaces: Vec<Value> = self
@@ -741,8 +761,11 @@ mod tests {
                 .iter()
                 .map(|e| {
                     let mut entry = json!({"name": e.name, "url": e.url, "token": "t", "own": e.name == OWN});
+                    let own_lists = self.dir.join(format!("windows-{}", e.name));
                     if e.name == OWN {
                         entry["windows"] = json!(windows);
+                    } else if own_lists.is_dir() {
+                        entry["windows"] = json!(own_lists.display().to_string());
                     }
                     entry
                 })
@@ -836,6 +859,29 @@ mod tests {
         std::fs::write(setup.dir.join("windows").join("window-b.txt"), "/q/elsewhere\n").unwrap();
         assert_eq!(data(&call(&stray, "hire", json!({})))["engine"], OWN, "a window opened since was not known");
         assert_eq!(data(&call(&setup.forwarder(Some("/q/website/docs")), "files", json!({})))["engine"], OWN);
+    }
+
+    /// 28hb-304 section 7c, the end-to-end proof over real HTTP, his window: a person's session and a hire's session in /w/plans, a folder of
+    /// a window with Java that is no Java project, are served by workspace one, whose folder holds the window's list, while two and the own
+    /// engine run. The person's calls were refused with "held by no open editor window"; the hire's Java call went to the own engine, which
+    /// holds no project (PROJECT_NOT_LOADED). Controls: a window without Java still goes to the own engine.
+    #[test]
+    fn a_session_in_a_folder_of_his_window_is_served_by_the_windows_workspace_in_person_and_agent_mode() {
+        let setup = Setup::with_his_window("his-window");
+        let person = setup.forwarder(Some("/w/plans"));
+        for tool in ["hire", "files", "shell", "plan_board", "compile_workspace", "search_symbols"] {
+            let answered = call(&person, tool, json!({}));
+            let engine = answered["result"]["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).map(|v| v["data"]["engine"].clone());
+            assert_eq!(engine, Some(json!("one")), "person {tool}: {answered}");
+        }
+        // hosted by two, given no Java workspace, as the engine's door gives a hire whose window's Java is the host's own
+        let mut config = agent_config("two", None);
+        config.cwd = "/w/plans".into();
+        let hire = setup.forwarder(None).agent(config);
+        hire.handle(&request("tools/list", json!({}))).unwrap();
+        let answered = call(&hire, "search_symbols", json!({"query": "X"}));
+        assert_eq!(data(&answered)["engine"], "one", "agent search_symbols: {answered}");
+        assert_eq!(data(&call(&setup.forwarder(Some("/q/website")), "hire", json!({})))["engine"], OWN, "control: a window without Java");
     }
 
     /// The control of the proof: with the own engine listed, a session of a folder a workspace holds is still answered by that workspace.

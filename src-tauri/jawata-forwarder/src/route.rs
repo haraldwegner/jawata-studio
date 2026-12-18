@@ -21,8 +21,8 @@ pub struct Workspace {
     pub projects: Vec<Project>,
     /// Whether this is the studio's own engine for windows without a Java project, as the routes file marks it (`"own": true`).
     pub own: bool,
-    /// For the own engine only: the folders the open editor windows without Java hold, as the studio recorded them when the call came.
-    /// Empty for every workspace.
+    /// The folders of the open editor windows whose lists the studio filed in this workspace's folder (the windows its launch gave this
+    /// workspace; for the own engine, the windows without Java), as they stood when the call came. This engine serves those folders.
     pub windows: Vec<String>,
 }
 
@@ -122,7 +122,8 @@ fn holder(workspaces: &[Workspace], path: &str) -> Option<usize> {
         .map(|(_, index)| index)
 }
 
-/// The workspace of a session: the one holding its folder, or else the only one with projects below it.
+/// The workspace of a session: the one holding its folder, or else the only one with projects below it, or else, for a folder no project
+/// touches, the one workspace an open window holding the folder belongs to.
 pub(crate) fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize> {
     holder(workspaces, folder).or_else(|| {
         let below: Vec<usize> = workspaces
@@ -131,8 +132,26 @@ pub(crate) fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize>
             .filter(|(_, w)| w.projects.iter().any(|p| Path::new(&p.path).starts_with(folder)))
             .map(|(index, _)| index)
             .collect();
-        (below.len() == 1).then(|| below[0])
+        match (below.len(), &of_windows(workspaces, folder)[..]) {
+            (1, _) => Some(below[0]),
+            (0, [only]) => Some(*only),
+            _ => None,
+        }
     })
+}
+
+/// 28hb-304 section 7c, his rule (showstopper plan section 2): a session's folders are its window's and those of the workspaces sharing one.
+/// The studio files the list of a window's folders in the folder of the workspace its launch chose for the window, and that workspace's
+/// engine serves the window's folders; so a folder of a window, inside one or above one, belongs to the workspaces whose folder holds such a
+/// list. The own engine counts only when no workspace does.
+fn of_windows(workspaces: &[Workspace], folder: &str) -> Vec<usize> {
+    let holding: Vec<usize> = (0..workspaces.len()).filter(|i| shares_a_folder(&workspaces[*i].windows, folder)).collect();
+    let not_own: Vec<usize> = holding.iter().copied().filter(|i| !workspaces[*i].own).collect();
+    if not_own.is_empty() {
+        holding
+    } else {
+        not_own
+    }
 }
 
 /// The workspaces that have a project at or below the folder.
@@ -212,21 +231,23 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
     if let Some(index) = by_folder.filter(|_| !adds) {
         return Route::One(index);
     }
-    // 28hb-304 (his ruling 2026-12-18): a folder no workspace holds and none has a project below has no Java, and nothing is held back for it:
-    // the studio's own engine serves its session, for every tool. Adding a project is the one call that still names its place itself.
-    // S13 (his ruling 2026-12-18): only when an open editor window holds the folder (or lies inside it, or it inside the window's); an agent
-    // started by hand in a folder no window holds and no workspace touches is served by no engine, for any tool.
-    if let (Some(folder), Some(own), false) = (session_folder, workspaces.iter().position(|w| w.own), adds) {
+    // 28hb-304 (his rulings 2026-12-18): a folder an open window holds and no project touches went to the window's workspace above, and the
+    // own engine's windows are the windows without Java. S13: a folder no window holds and no workspace touches is served by no engine, for
+    // any tool. A folder in windows of several workspaces is asked which one, for a tool that needs the right workspace.
+    if let (Some(folder), false) = (session_folder, adds) {
         let touched = workspaces.iter().any(|w| w.projects.iter().any(|p| Path::new(&p.path).starts_with(folder)));
         if by_folder.is_none() && !touched {
-            return if shares_a_folder(&workspaces[own].windows, folder) {
-                Route::One(own)
-            } else {
-                Route::Refused(format!(
+            let windows = of_windows(workspaces, folder);
+            if windows.is_empty() && workspaces.iter().any(|w| w.own) {
+                return Route::Refused(format!(
                     "This session's folder `{folder}` is held by no open editor window and by no jawata workspace, so no jawata engine serves it. \
                      Open the folder in VS Code with the jawata extension, or start the agent in a folder of a jawata workspace."
-                ))
-            };
+                ));
+            }
+            if windows.len() > 1 && class_of(tool, arguments) == Some(Class::Located) {
+                let holding: Vec<Workspace> = windows.iter().map(|i| workspaces[*i].clone()).collect();
+                return refusal(&holding, &format!("The session's folder `{folder}` is held by open editor windows of several jawata workspaces and nothing in this `{tool}` call says which one is meant."));
+            }
         }
     }
     if workspaces.len() == 1 {
@@ -388,6 +409,62 @@ mod tests {
         let mut named = three();
         named.push(workspace("windows-without-java", &[]));
         assert!(matches!(route(&named, "hire", &json!({}), Some("/q/website"), &Handles::default()), Route::Refused(_)));
+    }
+
+    /// His window "jawata-dev (Workspace)" as the studio records it: the list of its folders is filed in the folder of workspace jawata-dev,
+    /// which holds the Java project /w/jawata-mcp; /w/jawata-plans is a folder of the window and no Java project. patterns holds a project
+    /// that is also a folder of the window, orb shares nothing with the window, and the own engine holds the list of a window without Java.
+    fn his_window() -> Vec<Workspace> {
+        let folders = ["/w/jawata-studio", "/w/jawata-mcp", "/w/jawata-enterprise", "/w/java-design-patterns", "/w/jawata-chat", "/w/jawata-eclipse", "/w/jawata-plans"];
+        let mut dev = workspace("jawata-dev", &[("jawata-mcp", "/w/jawata-mcp")]);
+        dev.windows = folders.iter().map(|f| f.to_string()).collect();
+        vec![
+            dev,
+            workspace("patterns", &[("java-design-patterns", "/w/java-design-patterns")]),
+            workspace("orb", &[("orb", "/o/orb")]),
+            Workspace { name: "any-name-at-all".into(), projects: vec![], own: true, windows: vec!["/q/website".into()] },
+        ]
+    }
+
+    /// 28hb-304 section 7c, his words 2026-12-18: "the workspace should be the union of the VSCode workspace and javata-dev". A session in a
+    /// folder of his window that is no Java project is served by the workspace whose folder holds the window's list, for every tool, while
+    /// other workspaces and the own engine run; it was refused with "held by no open editor window and by no jawata workspace".
+    #[test]
+    fn a_folder_of_a_window_with_java_that_is_no_project_is_served_by_the_windows_workspace() {
+        let all = his_window();
+        for folder in ["/w/jawata-plans", "/w/jawata-plans/sprint-28"] {
+            for tool in ["hire", "hire_wait", "files", "shell", "plan_board", "search_symbols", "compile_workspace", "rename_symbol"] {
+                assert_eq!(route(&all, tool, &json!({}), Some(folder), &Handles::default()), Route::One(0), "{folder} {tool}");
+            }
+        }
+        // a file of that folder named by the call goes the same way
+        assert_eq!(route(&all, "files", &json!({"path": "/w/jawata-plans/a.md"}), Some("/w/jawata-plans"), &Handles::default()), Route::One(0));
+        // the union: a project of another workspace that shares a folder with the window is still served by that workspace when named
+        assert_eq!(route(&all, "search_symbols", &json!({"filePath": "/w/java-design-patterns/A.java"}), Some("/w/jawata-plans"), &Handles::default()), Route::One(1));
+    }
+
+    /// The controls of the window rule: a window without Java still goes to the own engine; a folder no window holds and no workspace touches
+    /// is still refused, with a sentence that is now true; a workspace that shares nothing with the window (orb) is given nothing.
+    #[test]
+    fn the_window_rule_leaves_the_own_engine_the_stray_folder_and_unrelated_workspaces_as_they_were() {
+        let all = his_window();
+        assert_eq!(route(&all, "hire", &json!({}), Some("/q/website"), &Handles::default()), Route::One(3));
+        let stray = route(&all, "hire", &json!({}), Some("/q/elsewhere"), &Handles::default());
+        assert!(matches!(&stray, Route::Refused(why) if why.contains("no jawata engine serves it")), "{stray:?}");
+        for folder in ["/w/jawata-plans", "/w/jawata-mcp/src"] {
+            assert_ne!(route(&all, "compile_workspace", &json!({}), Some(folder), &Handles::default()), Route::One(2), "{folder}");
+        }
+    }
+
+    /// One folder in the windows of two workspaces: a tool that changes code is not guessed, and the sentence names those two and no other.
+    #[test]
+    fn a_folder_in_windows_of_two_workspaces_is_asked_which_one() {
+        let mut all = his_window();
+        all[2].windows = vec!["/w/jawata-plans".into()];
+        let routed = route(&all, "rename_symbol", &json!({}), Some("/w/jawata-plans"), &Handles::default());
+        let Route::Refused(why) = routed else { panic!("{routed:?}") };
+        assert!(why.contains("jawata-dev (projectKey: jawata-mcp)") && why.contains("orb (projectKey: orb)") && !why.contains("patterns"), "{why}");
+        assert_eq!(route(&all, "experience", &json!({}), Some("/w/jawata-plans"), &Handles::default()), Route::One(0));
     }
 
     #[test]
