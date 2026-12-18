@@ -135,6 +135,11 @@ pub(crate) fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize>
     })
 }
 
+/// The workspaces that have a project at or below the folder.
+fn workspaces_below(workspaces: &[Workspace], folder: &str) -> Vec<Workspace> {
+    workspaces.iter().filter(|w| w.projects.iter().any(|p| Path::new(&p.path).starts_with(folder))).cloned().collect()
+}
+
 /// Whether the folder is one of the window folders, lies inside one, or holds one.
 fn shares_a_folder(windows: &[String], folder: &str) -> bool {
     windows.iter().any(|window| Path::new(folder).starts_with(window) || Path::new(window).starts_with(folder))
@@ -230,6 +235,11 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
     match class_of(tool, arguments) {
         Some(Class::Any) => Route::One(0),
         Some(Class::All) => Route::All,
+        // a folder that holds the projects of several workspaces: the call is asked to say which of those, and only those are listed
+        _ if session_folder.is_some_and(|folder| workspaces_below(workspaces, folder).len() > 1) => {
+            let folder = session_folder.unwrap_or_default();
+            refusal(&workspaces_below(workspaces, folder), &format!("The session's folder `{folder}` holds the projects of several jawata workspaces and nothing in this `{tool}` call says which one is meant."))
+        }
         _ => refusal(workspaces, &format!("Several jawata workspaces are running and nothing in this `{tool}` call or the session's folder says which one is meant.")),
     }
 }
@@ -356,6 +366,19 @@ mod tests {
         assert_eq!(route(&all, "hire", &json!({}), Some("/j"), &Handles::default()), Route::One(2));
         assert!(matches!(route(&all, "rename_symbol", &json!({}), Some("/a"), &Handles::default()), Route::Refused(_)));
         assert!(matches!(route(&all, "rename_symbol", &json!({}), None, &Handles::default()), Route::Refused(_)));
+    }
+
+    /// A folder above several workspaces (a command line started higher up, to the root at most) is asked which one is meant, and the sentence
+    /// names the workspaces below that folder and no other.
+    #[test]
+    fn a_folder_above_several_workspaces_is_asked_which_and_names_only_those_below() {
+        let routed = route(&three(), "rename_symbol", &json!({}), Some("/a"), &Handles::default());
+        let Route::Refused(why) = routed else { panic!("{routed:?}") };
+        assert!(why.contains("`/a`") && why.contains("beta (projectKey: beta)") && why.contains("old (projectKey: beta-old)"), "{why}");
+        assert!(!why.contains("jats"), "{why}");
+        let at_root = route(&three(), "rename_symbol", &json!({}), Some("/"), &Handles::default());
+        let Route::Refused(all) = at_root else { panic!("{at_root:?}") };
+        assert!(all.contains("beta") && all.contains("old") && all.contains("jats"), "{all}");
     }
 
     /// The forwarder finds the own engine by the routes file's marker and by nothing else, so the two programs share no copy of a name: an
