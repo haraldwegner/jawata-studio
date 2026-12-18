@@ -81,6 +81,8 @@ impl ManagerService {
             "url": format!("http://127.0.0.1:{}/mcp", state.resident_port),
             "token": state.resident_token,
             "projects": [],
+            // the forwarder finds the engine for windows without Java by this marker, not by its name
+            "own": true,
         }))
     }
 }
@@ -231,6 +233,10 @@ mod tests {
         assert_eq!(own["url"], format!("http://127.0.0.1:{}/mcp", state.resident_port));
         assert_eq!(own["token"], state.resident_token);
         assert_eq!(own["projects"], json!([]));
+        // 28hb-304: the forwarder finds the own engine by this marker and not by its name, so the two programs share no copy of the name
+        assert_eq!(own["own"], json!(true), "the routes file does not mark the own engine");
+        let first = parsed["workspaces"].as_array().unwrap().first().unwrap().clone();
+        assert!(first.get("own").is_none() || first["own"] == json!(false), "a workspace was marked as the own engine: {first}");
     }
 
     #[test]

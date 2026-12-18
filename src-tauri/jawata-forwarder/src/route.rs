@@ -19,6 +19,8 @@ pub struct Project {
 pub struct Workspace {
     pub name: String,
     pub projects: Vec<Project>,
+    /// Whether this is the studio's own engine for windows without a Java project, as the routes file marks it (`"own": true`).
+    pub own: bool,
 }
 
 /// What a tool needs when nothing in the call or the session says which workspace.
@@ -38,9 +40,6 @@ pub enum Route {
     All,
     Refused(String),
 }
-
-/// The name of the studio's own engine, for windows without a Java project (the studio's `OWN_ENGINE_NAME`).
-pub const OWN_ENGINE: &str = "windows-without-java";
 
 /// The argument and answer names under which an engine's handles travel.
 const HANDLE_NAMES: [&str; 9] =
@@ -202,7 +201,7 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
     }
     // 28hb-304 (his ruling 2026-12-18): a folder no workspace holds and none has a project below has no Java, and nothing is held back for it:
     // the studio's own engine serves its session, for every tool. Adding a project is the one call that still names its place itself.
-    if let (Some(folder), Some(own), false) = (session_folder, workspaces.iter().position(|w| w.name == OWN_ENGINE), adds) {
+    if let (Some(folder), Some(own), false) = (session_folder, workspaces.iter().position(|w| w.own), adds) {
         let touched = workspaces.iter().any(|w| w.projects.iter().any(|p| Path::new(&p.path).starts_with(folder)));
         if by_folder.is_none() && !touched {
             return Route::One(own);
@@ -227,6 +226,7 @@ mod tests {
         Workspace {
             name: name.into(),
             projects: projects.iter().map(|(key, path)| Project { key: key.to_string(), path: path.to_string() }).collect(),
+            own: false,
         }
     }
 
@@ -293,10 +293,11 @@ mod tests {
         }
     }
 
-    /// `three()` and the studio's own engine for windows without Java, listed last as the routes file lists it.
+    /// `three()` and the studio's own engine for windows without Java, listed last and marked as the routes file marks it. Its name is not
+    /// the studio's, on purpose: the forwarder finds it by the marker.
     fn three_and_the_own_engine() -> Vec<Workspace> {
         let mut all = three();
-        all.push(workspace(OWN_ENGINE, &[]));
+        all.push(Workspace { name: "any-name-at-all".into(), projects: vec![], own: true });
         all
     }
 
@@ -324,11 +325,13 @@ mod tests {
         assert!(matches!(route(&all, "rename_symbol", &json!({}), None, &Handles::default()), Route::Refused(_)));
     }
 
-    /// The name the studio gives its own engine (`OWN_ENGINE_NAME` in the studio's door.rs); the two programs are built apart, so a test pins them.
+    /// The forwarder finds the own engine by the routes file's marker and by nothing else, so the two programs share no copy of a name: an
+    /// engine that carries the name but not the marker is a workspace like any other.
     #[test]
-    fn the_own_engine_has_the_name_the_studio_gives_it() {
-        let door = include_str!("../../src/door.rs");
-        assert!(door.contains(&format!("OWN_ENGINE_NAME: &str = \"{OWN_ENGINE}\"")), "the studio's door names the own engine otherwise");
+    fn the_own_engine_is_found_by_its_marker_and_not_by_its_name() {
+        let mut named = three();
+        named.push(workspace("windows-without-java", &[]));
+        assert!(matches!(route(&named, "hire", &json!({}), Some("/q/website"), &Handles::default()), Route::Refused(_)));
     }
 
     #[test]

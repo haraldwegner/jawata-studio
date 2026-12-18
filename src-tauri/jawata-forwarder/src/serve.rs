@@ -27,6 +27,8 @@ struct Engine {
     name: String,
     url: String,
     token: String,
+    /// Whether the routes file marks it as the studio's own engine for windows without Java (`"own": true`).
+    own: bool,
     /// `None` until opened; then the session id the engine gave, if it gave one.
     session: Mutex<Option<Option<String>>>,
 }
@@ -195,6 +197,7 @@ impl Forwarder {
                         name: w["name"].as_str()?.to_string(),
                         url: w["url"].as_str()?.to_string(),
                         token: w["token"].as_str().unwrap_or("").to_string(),
+                        own: w["own"].as_bool().unwrap_or(false),
                         session: Mutex::new(None),
                     };
                     Some(Arc::new(engine))
@@ -307,7 +310,7 @@ impl Forwarder {
                     self.known.lock().unwrap().projects.insert(engine.name.clone(), projects.clone());
                     projects
                 });
-                Workspace { name: engine.name.clone(), projects }
+                Workspace { name: engine.name.clone(), projects, own: engine.own }
             })
             .collect()
     }
@@ -629,6 +632,8 @@ mod tests {
                                 }
                                 json!({"tools": listed})
                             }
+                            // an engine started with no project (the studio's own engine for windows without Java) lists none
+                            ("tools/call", "project") if path.is_empty() => text(json!({"success": true, "data": {"projects": []}})),
                             ("tools/call", "project") => text(json!({"success": true, "data": {"projects": [{"projectKey": key, "projectPath": path}]}})),
                             _ => text(json!({"success": true, "data": {"engine": name, "arguments": arguments, "session": session, "undoChangeId": format!("undo-{name}")}})),
                         };
@@ -662,6 +667,9 @@ mod tests {
         }
     }
 
+    /// The own engine's name in these tests: not the studio's name, because the forwarder finds the own engine by the routes file's marker.
+    const OWN: &str = "the-own-engine";
+
     struct Setup {
         dir: PathBuf,
         engines: Vec<Engine>,
@@ -691,9 +699,23 @@ mod tests {
             setup
         }
 
+        /// As `new`, and the studio's own engine for windows without Java, listed last with no project, as the studio's routes file lists it.
+        fn with_the_own_engine(tag: &str) -> Setup {
+            let dir = std::env::temp_dir().join(format!("jw-forwarder-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let engines = vec![
+                Engine::start("one", "key-one", "/w/one".into()),
+                Engine::start("two", "key-two", "/w/two".into()),
+                Engine::start(OWN, "key-own", String::new()),
+            ];
+            let setup = Setup { dir, engines };
+            setup.write_routes();
+            setup
+        }
+
         fn write_routes(&self) {
             let workspaces: Vec<Value> =
-                self.engines.iter().map(|e| json!({"name": e.name, "url": e.url, "token": "t"})).collect();
+                self.engines.iter().map(|e| json!({"name": e.name, "url": e.url, "token": "t", "own": e.name == OWN})).collect();
             std::fs::write(self.dir.join("routes.json"), json!({ "workspaces": workspaces }).to_string()).unwrap();
         }
 
@@ -751,6 +773,32 @@ mod tests {
         let stripped = data(&call(&forwarder, "health_check", json!({"projectKey": "key-one"})));
         assert_eq!(stripped["engine"], "one");
         assert!(stripped["arguments"].get("projectKey").is_none(), "{stripped}");
+    }
+
+    /// 28hb-304, the end-to-end proof of his showstopper: a person's own session of a folder no workspace holds (the Quantefakt website
+    /// window) calls the tools that were refused with "Several jawata workspaces are running and nothing ... says which one is meant", over
+    /// real HTTP to three stand-in engines, the studio's own engine among them, and every one is answered by that engine.
+    #[test]
+    fn a_session_of_a_folder_no_workspace_holds_is_served_by_the_own_engine_for_hire_and_files() {
+        let setup = Setup::with_the_own_engine("own-engine");
+        let forwarder = setup.forwarder(Some("/q/website"));
+        for tool in ["hire", "hire_wait", "files", "shell", "git", "plan_board", "publish"] {
+            let answered = data(&call(&forwarder, tool, json!({})));
+            assert_eq!(answered["engine"], OWN, "{tool}: {answered}");
+        }
+        // a file of that folder named by the call goes the same way
+        let by_path = data(&call(&forwarder, "files", json!({"path": "/q/website/docs/a.md"})));
+        assert_eq!(by_path["engine"], OWN, "{by_path}");
+    }
+
+    /// The control of the proof: with the own engine listed, a session of a folder a workspace holds is still answered by that workspace.
+    #[test]
+    fn with_the_own_engine_listed_a_workspace_folder_is_still_served_by_its_workspace() {
+        let setup = Setup::with_the_own_engine("own-engine-control");
+        let forwarder = setup.forwarder(Some("/w/two/src"));
+        for tool in ["hire", "files", "compile_workspace"] {
+            assert_eq!(data(&call(&forwarder, tool, json!({})))["engine"], "two", "{tool}");
+        }
     }
 
     #[test]

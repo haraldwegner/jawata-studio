@@ -75,7 +75,7 @@ mod tests {
     use serde_json::json;
 
     fn workspace(name: &str, key: &str) -> Workspace {
-        Workspace { name: name.into(), projects: vec![Project { key: key.into(), path: format!("/{name}") }] }
+        Workspace { name: name.into(), projects: vec![Project { key: key.into(), path: format!("/{name}") }], own: false }
     }
 
     fn config(host: &str, java: Option<&str>) -> AgentConfig {
