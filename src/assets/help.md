@@ -20,7 +20,7 @@ This is the job the studio is for. Five steps, all on the Dashboard:
 
    ![The projects found, ticked, with Import selected](/help/02-found-projects.png)
 
-3. **Check what landed.** In **Managed Projects** (right), open the workspace's card: each project shows its name and its folder. Drag a project onto another workspace on the left to move it. Right-click a project to start, stop, rename, move or delete it; right-click a workspace to start, stop, rename or delete it.
+3. **Check what landed.** In **Managed Projects** (right), open the workspace's card: each project shows its name and its folder. A project belongs to exactly one workspace, and the studio refuses to register the same folder twice, or a folder inside or above a project of another workspace. Drag a project onto another workspace on the left to move it: the old workspace loses it. An editor window is served by the workspaces whose folders share a folder with the window's folders; a window with no Java project is served by the studio's own engine. Right-click a project to start, stop, rename, move or delete it; right-click a workspace to start, stop, rename or delete it.
 
    ![A workspace card opened to show its projects](/help/03-workspace-card.png)
 

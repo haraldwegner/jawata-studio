@@ -973,12 +973,24 @@ impl ConfigStore {
 
         let mut projects = self.projects.lock().expect("projects mutex poisoned");
 
-        if projects
-            .projects
-            .iter()
-            .any(|existing| existing.project_path == project.project_path)
-        {
-            return Err("A project with the same project path is already registered".into());
+        // 28hb-305 (his rule 2026-12-18): jawata workspaces are disjoint, a project belongs to one workspace. The places are compared as they
+        // really are (a link, a `..` step, a trailing separator and the case a file system ignores do not make another place), and a project
+        // inside or above a project of another workspace is refused; inside a project of its own workspace it is a module and allowed.
+        let place = real_place(&project.project_path);
+        for existing in &projects.projects {
+            let held = real_place(&existing.project_path);
+            if held == place {
+                return Err(format!(
+                    "A project with the same project path is already registered (in workspace {})",
+                    existing.workspace_name
+                ));
+            }
+            if existing.workspace_name != project.workspace_name && (place.starts_with(&held) || held.starts_with(&place)) {
+                return Err(format!(
+                    "The project path {} lies inside or above the project {} of workspace {}; jawata workspaces are disjoint, a project belongs to one workspace",
+                    project.project_path, existing.project_path, existing.workspace_name
+                ));
+            }
         }
 
         projects.projects.push(project.clone());
@@ -1446,6 +1458,25 @@ impl ConfigStore {
         write_json(&self.paths.settings_file, &settings)?;
         Ok(settings)
     }
+}
+
+/// The place of a project path as it really is: its real path when the folder exists, else its text with `.` and `..` steps and any trailing
+/// separator resolved, so two spellings of one place compare equal (28hb-305).
+fn real_place(path: &str) -> PathBuf {
+    let text = Path::new(path.trim());
+    std::fs::canonicalize(text).unwrap_or_else(|_| {
+        let mut place = PathBuf::new();
+        for part in text.components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    place.pop();
+                }
+                other => place.push(other.as_os_str()),
+            }
+        }
+        place
+    })
 }
 
 fn validate_non_empty(field_name: &str, value: &str) -> Result<(), String> {
@@ -2553,6 +2584,63 @@ mod tests {
             .unwrap();
         assert_eq!(p2.workspace_name, "workspace-default");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 28hb-305, his rule 2026-12-18: jawata workspaces are disjoint and a project belongs to one workspace. The check that keeps it compares
+    /// the real place of a path, not its text, and refuses a project that lies inside or above a project of another workspace.
+    fn store_of(dir: &Path) -> ConfigStore {
+        let paths = paths_in(dir);
+        ConfigStore {
+            paths: paths.clone(),
+            projects: Mutex::new(ProjectsFile { version: 1, projects: Vec::new(), workspaces: Vec::new() }),
+            settings: Mutex::new(ManagerSettings::default_for_paths(&paths)),
+        }
+    }
+
+    fn add_to(store: &ConfigStore, workspace: &str, path: &Path) -> Result<ProjectRecord, String> {
+        store.add_project(AddProjectInput { name: "p".into(), project_path: path.display().to_string(), workspace_name: workspace.into() })
+    }
+
+    #[test]
+    fn a_project_path_by_another_spelling_of_a_registered_place_is_refused_in_any_workspace() {
+        let dir = unique_tempdir("disjoint-spelling");
+        let store = store_of(&dir);
+        let place = dir.join("proj");
+        fs::create_dir_all(&place).unwrap();
+        add_to(&store, "one", &place).expect("the first registration");
+        // a trailing separator, a `..` step and the same place from another workspace are the same place
+        for spelling in [format!("{}/", place.display()), format!("{}/../proj", place.display())] {
+            let refused = store
+                .add_project(AddProjectInput { name: "q".into(), project_path: spelling.clone(), workspace_name: "two".into() })
+                .expect_err(&spelling);
+            assert!(refused.contains("already registered") && refused.contains("one"), "{spelling}: {refused}");
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&place, &link).unwrap();
+            let refused = add_to(&store, "two", &link).expect_err("a link to a registered place");
+            assert!(refused.contains("already registered") && refused.contains("one"), "{refused}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_inside_or_above_a_project_of_another_workspace_is_refused_and_inside_its_own_workspace_is_not() {
+        let dir = unique_tempdir("disjoint-nested");
+        let store = store_of(&dir);
+        let (outer, inner, aside) = (dir.join("outer"), dir.join("outer").join("inner"), dir.join("aside"));
+        for folder in [&inner, &aside] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        add_to(&store, "one", &outer).expect("the outer project");
+        let inside = add_to(&store, "two", &inner).expect_err("a project inside another workspace's project");
+        assert!(inside.contains("one") && inside.contains("disjoint"), "{inside}");
+        add_to(&store, "one", &inner).expect("a module of the same workspace's project is allowed");
+        let above = add_to(&store, "three", &dir).expect_err("a project above another workspace's project");
+        assert!(above.contains("one") && above.contains("disjoint"), "{above}");
+        add_to(&store, "two", &aside).expect("a sibling is a different place");
         let _ = fs::remove_dir_all(&dir);
     }
 
