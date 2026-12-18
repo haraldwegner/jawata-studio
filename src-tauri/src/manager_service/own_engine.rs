@@ -83,6 +83,8 @@ impl ManagerService {
             "projects": [],
             // the forwarder finds the engine for windows without Java by this marker, not by its name
             "own": true,
+            // where the lists of the open windows without Java are kept: the forwarder serves a folder no window holds with no engine (S13)
+            "windows": self.own_engine_folder().join(crate::runtime_manager::EDITOR_FOLDERS_DIR).display().to_string(),
         }))
     }
 }
@@ -235,6 +237,9 @@ mod tests {
         assert_eq!(own["projects"], json!([]));
         // 28hb-304: the forwarder finds the own engine by this marker and not by its name, so the two programs share no copy of the name
         assert_eq!(own["own"], json!(true), "the routes file does not mark the own engine");
+        // S13: the folder of the open windows' lists is the one the studio records them in, so the forwarder reads what the studio wrote
+        let lists = Path::new(&service.config_store.get_settings().workspace_root()).join(OWN_ENGINE_NAME).join(crate::runtime_manager::EDITOR_FOLDERS_DIR);
+        assert_eq!(own["windows"], json!(lists.display().to_string()), "the routes file does not say where the window lists are");
         let first = parsed["workspaces"].as_array().unwrap().first().unwrap().clone();
         assert!(first.get("own").is_none() || first["own"] == json!(false), "a workspace was marked as the own engine: {first}");
     }

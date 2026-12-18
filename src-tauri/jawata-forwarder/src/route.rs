@@ -21,6 +21,9 @@ pub struct Workspace {
     pub projects: Vec<Project>,
     /// Whether this is the studio's own engine for windows without a Java project, as the routes file marks it (`"own": true`).
     pub own: bool,
+    /// For the own engine only: the folders the open editor windows without Java hold, as the studio recorded them when the call came.
+    /// Empty for every workspace.
+    pub windows: Vec<String>,
 }
 
 /// What a tool needs when nothing in the call or the session says which workspace.
@@ -132,6 +135,11 @@ pub(crate) fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize>
     })
 }
 
+/// Whether the folder is one of the window folders, lies inside one, or holds one.
+fn shares_a_folder(windows: &[String], folder: &str) -> bool {
+    windows.iter().any(|window| Path::new(folder).starts_with(window) || Path::new(window).starts_with(folder))
+}
+
 fn named_paths(arguments: &Value) -> Vec<&str> {
     let mut paths: Vec<&str> = PATH_NAMES.iter().filter_map(|name| arguments.get(name)?.as_str()).collect();
     paths.extend(arguments.get("filePaths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
@@ -201,10 +209,19 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
     }
     // 28hb-304 (his ruling 2026-12-18): a folder no workspace holds and none has a project below has no Java, and nothing is held back for it:
     // the studio's own engine serves its session, for every tool. Adding a project is the one call that still names its place itself.
+    // S13 (his ruling 2026-12-18): only when an open editor window holds the folder (or lies inside it, or it inside the window's); an agent
+    // started by hand in a folder no window holds and no workspace touches is served by no engine, for any tool.
     if let (Some(folder), Some(own), false) = (session_folder, workspaces.iter().position(|w| w.own), adds) {
         let touched = workspaces.iter().any(|w| w.projects.iter().any(|p| Path::new(&p.path).starts_with(folder)));
         if by_folder.is_none() && !touched {
-            return Route::One(own);
+            return if shares_a_folder(&workspaces[own].windows, folder) {
+                Route::One(own)
+            } else {
+                Route::Refused(format!(
+                    "This session's folder `{folder}` is held by no open editor window and by no jawata workspace, so no jawata engine serves it. \
+                     Open the folder in VS Code with the jawata extension, or start the agent in a folder of a jawata workspace."
+                ))
+            };
         }
     }
     if workspaces.len() == 1 {
@@ -227,6 +244,7 @@ mod tests {
             name: name.into(),
             projects: projects.iter().map(|(key, path)| Project { key: key.to_string(), path: path.to_string() }).collect(),
             own: false,
+            windows: vec![],
         }
     }
 
@@ -297,8 +315,23 @@ mod tests {
     /// the studio's, on purpose: the forwarder finds it by the marker.
     fn three_and_the_own_engine() -> Vec<Workspace> {
         let mut all = three();
-        all.push(Workspace { name: "any-name-at-all".into(), projects: vec![], own: true });
+        all.push(Workspace { name: "any-name-at-all".into(), projects: vec![], own: true, windows: vec!["/q/website".into()] });
         all
+    }
+
+    /// 28hb-304 S13, his ruling 2026-12-18: an agent started in a folder that no open editor window holds and no workspace touches is a
+    /// command line in a stray folder, and no engine serves it, for any tool. A window's folder, a folder inside it and a folder above it
+    /// are the window's.
+    #[test]
+    fn a_folder_no_window_holds_and_no_workspace_touches_gets_no_engine() {
+        let all = three_and_the_own_engine();
+        for tool in ["hire", "files", "shell", "experience", "health_check", "search_symbols"] {
+            let routed = route(&all, tool, &json!({}), Some("/q/elsewhere"), &Handles::default());
+            assert!(matches!(&routed, Route::Refused(why) if why.contains("/q/elsewhere") && why.contains("no jawata engine serves it")), "{tool}: {routed:?}");
+        }
+        for folder in ["/q/website", "/q/website/docs", "/q"] {
+            assert_eq!(route(&all, "hire", &json!({}), Some(folder), &Handles::default()), Route::One(3), "{folder}");
+        }
     }
 
     /// 28hb-304, his ruling 2026-12-18: a folder no workspace holds has no Java, and nothing is held back for it. The session of such a

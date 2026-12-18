@@ -29,6 +29,8 @@ struct Engine {
     token: String,
     /// Whether the routes file marks it as the studio's own engine for windows without Java (`"own": true`).
     own: bool,
+    /// For the own engine: the folder the studio keeps the open windows' folder lists in (`"windows"` of its routes entry).
+    windows: Option<String>,
     /// `None` until opened; then the session id the engine gave, if it gave one.
     session: Mutex<Option<Option<String>>>,
 }
@@ -47,6 +49,20 @@ struct Known {
     guidance: String,
     /// The tools an engine marks `_meta["jawata/code"] == "java"`; in agent mode only these are routed by the engines' projects.
     java: HashSet<String>,
+}
+
+/// The folders the open editor windows hold, read from the studio's lists (one `<window>.txt` per window, one folder a line) each time
+/// a call is routed, so a window that opened a moment ago is known and one that closed is not. A list that cannot be read holds nothing.
+fn window_folders(dir: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("txt"))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .flat_map(|text| text.lines().map(|line| line.trim().to_string()).filter(|line| !line.is_empty()).collect::<Vec<_>>())
+        .collect()
 }
 
 /// One agent session's forwarder.
@@ -198,6 +214,7 @@ impl Forwarder {
                         url: w["url"].as_str()?.to_string(),
                         token: w["token"].as_str().unwrap_or("").to_string(),
                         own: w["own"].as_bool().unwrap_or(false),
+                        windows: w["windows"].as_str().map(str::to_string),
                         session: Mutex::new(None),
                     };
                     Some(Arc::new(engine))
@@ -310,7 +327,8 @@ impl Forwarder {
                     self.known.lock().unwrap().projects.insert(engine.name.clone(), projects.clone());
                     projects
                 });
-                Workspace { name: engine.name.clone(), projects, own: engine.own }
+                let windows = engine.windows.as_deref().map(window_folders).unwrap_or_default();
+                Workspace { name: engine.name.clone(), projects, own: engine.own, windows }
             })
             .collect()
     }
@@ -708,14 +726,27 @@ mod tests {
                 Engine::start("two", "key-two", "/w/two".into()),
                 Engine::start(OWN, "key-own", String::new()),
             ];
+            // the studio's list of the one open window without Java, as the extension's handoff records it
+            std::fs::create_dir_all(dir.join("windows")).unwrap();
+            std::fs::write(dir.join("windows").join("window-a.txt"), "/q/website\n").unwrap();
             let setup = Setup { dir, engines };
             setup.write_routes();
             setup
         }
 
         fn write_routes(&self) {
-            let workspaces: Vec<Value> =
-                self.engines.iter().map(|e| json!({"name": e.name, "url": e.url, "token": "t", "own": e.name == OWN})).collect();
+            let windows = self.dir.join("windows").display().to_string();
+            let workspaces: Vec<Value> = self
+                .engines
+                .iter()
+                .map(|e| {
+                    let mut entry = json!({"name": e.name, "url": e.url, "token": "t", "own": e.name == OWN});
+                    if e.name == OWN {
+                        entry["windows"] = json!(windows);
+                    }
+                    entry
+                })
+                .collect();
             std::fs::write(self.dir.join("routes.json"), json!({ "workspaces": workspaces }).to_string()).unwrap();
         }
 
@@ -789,6 +820,22 @@ mod tests {
         // a file of that folder named by the call goes the same way
         let by_path = data(&call(&forwarder, "files", json!({"path": "/q/website/docs/a.md"})));
         assert_eq!(by_path["engine"], OWN, "{by_path}");
+    }
+
+    /// 28hb-304 S13, his ruling 2026-12-18: an agent started in a folder no open window holds and no workspace touches gets no engine for any
+    /// tool, over real HTTP; a window that opens later is known at its next call, and the folder of a window is served as before.
+    #[test]
+    fn a_session_of_a_folder_no_window_holds_gets_no_engine_and_a_window_opened_later_is_known() {
+        let setup = Setup::with_the_own_engine("own-engine-stray");
+        let stray = setup.forwarder(Some("/q/elsewhere"));
+        for tool in ["hire", "files", "experience"] {
+            let answered = call(&stray, tool, json!({}));
+            let text = answered["result"]["content"][0]["text"].as_str().or_else(|| answered["error"]["message"].as_str()).unwrap_or("");
+            assert!(text.contains("no jawata engine serves it"), "{tool}: {answered}");
+        }
+        std::fs::write(setup.dir.join("windows").join("window-b.txt"), "/q/elsewhere\n").unwrap();
+        assert_eq!(data(&call(&stray, "hire", json!({})))["engine"], OWN, "a window opened since was not known");
+        assert_eq!(data(&call(&setup.forwarder(Some("/q/website/docs")), "files", json!({})))["engine"], OWN);
     }
 
     /// The control of the proof: with the own engine listed, a session of a folder a workspace holds is still answered by that workspace.

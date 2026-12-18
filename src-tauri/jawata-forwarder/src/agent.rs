@@ -84,7 +84,7 @@ mod tests {
     use serde_json::json;
 
     fn workspace(name: &str, key: &str) -> Workspace {
-        Workspace { name: name.into(), projects: vec![Project { key: key.into(), path: format!("/{name}") }], own: false }
+        Workspace { name: name.into(), projects: vec![Project { key: key.into(), path: format!("/{name}") }], own: false, windows: vec![] }
     }
 
     fn config(host: &str, java: Option<&str>) -> AgentConfig {
@@ -157,7 +157,7 @@ mod tests {
 
     fn two_and_the_own_engine() -> Vec<Workspace> {
         let mut all = two();
-        all.push(Workspace { name: "the-own-engine".into(), projects: vec![], own: true });
+        all.push(Workspace { name: "the-own-engine".into(), projects: vec![], own: true, windows: vec![] });
         all
     }
 
