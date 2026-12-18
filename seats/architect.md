@@ -12,7 +12,9 @@ schedule: "0 6 * * *"
 # chief engineer turns that into an instruction. Found by the test that reads this list against the engine's own flag (S10-8).
 # 28h z13': `files` writes text documents (and never code, so it is not a code-changing tool), which is how the architect writes the
 # ARCHITECTURE-<scope>.md it produces into the plans repository.
-tools: [shell, shell_wait, find_quality_issue, find_references, inspect, analyze, compile_workspace, experience, find_duplicate_code, find_modernization, files]
+# 28hb-308: `search_symbols` is the lookup every detection starts with and the one a lead names as the check of an architect hire; it is
+# read-only, and a check the seat cannot run leaves the hire's gate unanswered.
+tools: [shell, shell_wait, search_symbols, find_quality_issue, find_references, inspect, analyze, compile_workspace, experience, find_duplicate_code, find_modernization, files]
 gates: []
 max_iterations: 1
 ---
