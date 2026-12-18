@@ -577,11 +577,18 @@ impl ManagerService {
     /// 28h D58 (a): where each workspace's engine listens, for the one server an agent session starts. Written on every workspace change
     /// and at a studio start, with no deploy needed.
     fn write_forwarder_routes(&self) {
+        let root = self.config_store.get_settings().workspace_root();
         let workspaces: Vec<serde_json::Value> = self
             .knowledge_servers()
             .iter()
-            // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again
-            .map(|server| serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token, "projects": server.project_paths }))
+            // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again; and
+            // where the lists of the windows given to this workspace are filed (`editor_remember_folders`), so that the forwarder serves a
+            // folder of such a window that is no Java project from this workspace (28hb-304 section 7c)
+            .map(|server| {
+                let windows = root.join(&server.workspace_name).join(crate::runtime_manager::EDITOR_FOLDERS_DIR);
+                serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token, "projects": server.project_paths,
+                    "windows": windows.display().to_string() })
+            })
             .collect();
         // the studio's own engine, for windows without Java, is listed last so that person mode's first engine stays a workspace's
         let mut workspaces = workspaces;

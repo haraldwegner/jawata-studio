@@ -244,6 +244,23 @@ mod tests {
         assert!(first.get("own").is_none() || first["own"] == json!(false), "a workspace was marked as the own engine: {first}");
     }
 
+    /// 28hb-304 section 7c.4: every workspace's routes entry says where the studio files the lists of the windows its launch gave that
+    /// workspace (`editor_remember_folders`), so the forwarder serves a folder of such a window that is no Java project from that workspace.
+    #[test]
+    fn every_workspace_in_routes_json_names_the_folder_of_its_window_lists() {
+        let dir = unique_tempdir("routes-windows");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        orb(&service, &dir);
+        service.write_forwarder_routes();
+        let routes = service.config_store.paths().state_dir.join("routes.json");
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&routes).unwrap()).unwrap();
+        let orb = parsed["workspaces"].as_array().unwrap().iter().find(|w| w["name"] == "orb").expect("orb is listed").clone();
+        let lists = service.config_store.get_settings().workspace_root().join("orb").join(crate::runtime_manager::EDITOR_FOLDERS_DIR);
+        assert_eq!(orb["windows"], json!(lists.display().to_string()), "the routes file does not say where orb's window lists are: {orb}");
+        assert!(orb.get("own").is_none() || orb["own"] == json!(false), "{orb}");
+    }
+
     #[test]
     fn own_engine_readiness_is_asked_by_the_same_function_as_a_workspaces() {
         let dir = unique_tempdir("own-readiness");
