@@ -39,6 +39,9 @@ pub enum Route {
     Refused(String),
 }
 
+/// The name of the studio's own engine, for windows without a Java project (the studio's `OWN_ENGINE_NAME`).
+pub const OWN_ENGINE: &str = "windows-without-java";
+
 /// The argument and answer names under which an engine's handles travel.
 const HANDLE_NAMES: [&str; 9] =
     ["undoChangeId", "changeId", "planId", "hireId", "sessionId", "sweepId", "artifactId", "incidentId", "query_id"];
@@ -197,6 +200,14 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
     if let Some(index) = by_folder.filter(|_| !adds) {
         return Route::One(index);
     }
+    // 28hb-304 (his ruling 2026-12-18): a folder no workspace holds and none has a project below has no Java, and nothing is held back for it:
+    // the studio's own engine serves its session, for every tool. Adding a project is the one call that still names its place itself.
+    if let (Some(folder), Some(own), false) = (session_folder, workspaces.iter().position(|w| w.name == OWN_ENGINE), adds) {
+        let touched = workspaces.iter().any(|w| w.projects.iter().any(|p| Path::new(&p.path).starts_with(folder)));
+        if by_folder.is_none() && !touched {
+            return Route::One(own);
+        }
+    }
     if workspaces.len() == 1 {
         return Route::One(0);
     }
@@ -280,6 +291,44 @@ mod tests {
         for needed in ["beta", "old", "jats", "com-x-y", "projectKey", "filePath"] {
             assert!(why.contains(needed), "{needed}: {why}");
         }
+    }
+
+    /// `three()` and the studio's own engine for windows without Java, listed last as the routes file lists it.
+    fn three_and_the_own_engine() -> Vec<Workspace> {
+        let mut all = three();
+        all.push(workspace(OWN_ENGINE, &[]));
+        all
+    }
+
+    /// 28hb-304, his ruling 2026-12-18: a folder no workspace holds has no Java, and nothing is held back for it. The session of such a
+    /// folder (the Quantefakt website window) is served by the studio's own engine for every tool, `hire` and `files` included, where it
+    /// was refused with "Several jawata workspaces are running and nothing ... says which one is meant".
+    #[test]
+    fn a_folder_no_workspace_touches_is_served_by_the_own_engine_for_every_tool() {
+        let all = three_and_the_own_engine();
+        for tool in ["hire", "hire_wait", "files", "shell", "git", "plan_board", "publish", "rename_symbol", "search_symbols"] {
+            assert_eq!(route(&all, tool, &json!({}), Some("/q/website"), &Handles::default()), Route::One(3), "{tool}");
+        }
+        // a file of that folder named by the call goes to the same engine
+        assert_eq!(route(&all, "files", &json!({"path": "/q/website/docs/a.md"}), Some("/q/website"), &Handles::default()), Route::One(3));
+    }
+
+    /// The controls of the same rule: a folder a workspace holds, or lies above, goes to that workspace as before, and so does a folder above
+    /// several workspaces (nothing is guessed), and a session whose folder is unknown.
+    #[test]
+    fn the_own_engine_serves_no_folder_a_workspace_touches() {
+        let all = three_and_the_own_engine();
+        assert_eq!(route(&all, "files", &json!({}), Some("/a/beta/src"), &Handles::default()), Route::One(0));
+        assert_eq!(route(&all, "hire", &json!({}), Some("/j"), &Handles::default()), Route::One(2));
+        assert!(matches!(route(&all, "rename_symbol", &json!({}), Some("/a"), &Handles::default()), Route::Refused(_)));
+        assert!(matches!(route(&all, "rename_symbol", &json!({}), None, &Handles::default()), Route::Refused(_)));
+    }
+
+    /// The name the studio gives its own engine (`OWN_ENGINE_NAME` in the studio's door.rs); the two programs are built apart, so a test pins them.
+    #[test]
+    fn the_own_engine_has_the_name_the_studio_gives_it() {
+        let door = include_str!("../../src/door.rs");
+        assert!(door.contains(&format!("OWN_ENGINE_NAME: &str = \"{OWN_ENGINE}\"")), "the studio's door names the own engine otherwise");
     }
 
     #[test]
