@@ -20,6 +20,8 @@ const ROOTS_QUESTION: &str = "jawata-roots";
 const LIST_RECHECK: Duration = Duration::from_secs(60);
 /// How long a question the forwarder asks for itself may take. A person's call has no limit of ours.
 const OWN_QUESTION: Duration = Duration::from_secs(5);
+/// The pause before an engine that gave no tool list is asked for it again.
+const LIST_RETRY_PAUSE: Duration = Duration::from_millis(250);
 const ADDED_KEY: &str = "The key of a project of the workspace this call is for; needed only when no file path in the call and not the session's folder says which.";
 
 /// One running engine, as the routes file names it.
@@ -143,7 +145,7 @@ impl Forwarder {
         if !served.is_empty() && routes == now && at.elapsed() < LIST_RECHECK {
             return;
         }
-        let Some(listed) = self.engine_tools() else { return };
+        let Some(listed) = self.engine_tools().ok() else { return };
         if listed != served {
             self.outgoing.lock().unwrap().push(json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
         }
@@ -190,8 +192,13 @@ impl Forwarder {
             "tools/list" => {
                 let tools = self.tools();
                 let routes = self.known.lock().unwrap().routes.clone();
-                *self.served.lock().unwrap() = Some((tools.clone(), routes, Instant::now()));
-                answer(id, json!({ "tools": tools }))
+                // an empty list is served when there is none, so that the client is told when one appears
+                let served_list = tools.as_ref().cloned().unwrap_or_default();
+                *self.served.lock().unwrap() = Some((served_list, routes, Instant::now()));
+                match tools {
+                    Ok(tools) => answer(id, json!({ "tools": tools })),
+                    Err(reason) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": reason}}),
+                }
             }
             "tools/call" => answer(id, self.call(id, &params)),
             _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("jawata has no method {method}")}}),
@@ -333,48 +340,83 @@ impl Forwarder {
             .collect()
     }
 
-    /// The one tool list: the first engine's that answers, else the last one held, else the one kept on disk for a start with none.
-    fn tools(&self) -> Vec<Value> {
-        if let Some(tools) = self.engine_tools() {
-            return tools;
-        }
+    /// The one tool list: the first engine's that answers, else the last one held, else (person mode) the one kept on disk. When none
+    /// of these is there, the reason: why each engine asked did not answer, or that no engine is named to ask.
+    fn tools(&self) -> Result<Vec<Value>, String> {
+        let reasons = match self.engine_tools() {
+            Ok(tools) => return Ok(tools),
+            Err(reasons) => reasons,
+        };
         let held = self.known.lock().unwrap().tools.clone();
         if !held.is_empty() {
-            return held;
+            return Ok(held);
         }
-        // agent mode keeps no list on disk: its list is narrowed per session and must not reach person mode's fallback
-        if self.agent.is_some() {
-            return Vec::new();
+        if let Some(config) = &self.agent {
+            // agent mode keeps no list on disk: its list is narrowed per session and must not reach person mode's fallback
+            if reasons.is_empty() {
+                return Err(format!(
+                    "This agent's engine `{}` is not in the routes file, so there is no tool list to give.",
+                    config.host
+                ));
+            }
+            return Err(reasons.join(" "));
         }
         let kept: Option<Vec<Value>> =
             std::fs::read_to_string(self.kept_list()).ok().and_then(|text| serde_json::from_str(&text).ok());
-        kept.map(|listed| self.hold(&listed)).unwrap_or_default()
+        if let Some(listed) = kept.filter(|listed| !listed.is_empty()) {
+            return Ok(self.hold(&listed));
+        }
+        if reasons.is_empty() {
+            return Err("No jawata workspace is running. Start one in the jawata studio, then call again.".to_string());
+        }
+        Err(reasons.join(" "))
     }
 
     fn kept_list(&self) -> PathBuf {
         self.routes_file.with_file_name("forwarder-tools.json")
     }
 
-    /// The list of the first engine that answers, kept on disk too; none when no engine answers.
-    fn engine_tools(&self) -> Option<Vec<Value>> {
+    /// The list of the first engine that answers, kept on disk too. An engine that gives no list is asked once more after a pause; when
+    /// none answers, one sentence per engine asked, saying why it did not.
+    fn engine_tools(&self) -> Result<Vec<Value>, Vec<String>> {
         // agent mode asks its host engine only
         let engines: Vec<Arc<Engine>> = match &self.agent {
             Some(config) => self.engines().into_iter().filter(|engine| engine.name == config.host).collect(),
             None => self.engines(),
         };
+        let mut reasons = Vec::new();
         for engine in engines {
-            let Ok(reply) = self.ask(&engine, "tools/list", json!({}), Some(OWN_QUESTION)) else { continue };
-            let Some(listed) = reply["result"]["tools"].as_array() else { continue };
-            if self.agent.is_none() {
-                // written beside and renamed over: several sessions keep the same file
-                let next = self.kept_list().with_extension(format!("{}.next", std::process::id()));
-                if std::fs::write(&next, Value::from(listed.clone()).to_string()).is_ok() {
-                    let _ = std::fs::rename(&next, self.kept_list());
+            let mut asked = self.list_of(&engine);
+            if asked.is_err() {
+                std::thread::sleep(LIST_RETRY_PAUSE);
+                asked = self.list_of(&engine);
+            }
+            match asked {
+                Ok(listed) => {
+                    if self.agent.is_none() {
+                        // written beside and renamed over: several sessions keep the same file
+                        let next = self.kept_list().with_extension(format!("{}.next", std::process::id()));
+                        if std::fs::write(&next, Value::from(listed.clone()).to_string()).is_ok() {
+                            let _ = std::fs::rename(&next, self.kept_list());
+                        }
+                    }
+                    return Ok(self.hold(&listed));
+                }
+                Err(why) => {
+                    reasons.push(format!("The engine of workspace `{}` did not answer the tool list ({why}).", engine.name))
                 }
             }
-            return Some(self.hold(listed));
         }
-        None
+        Err(reasons)
+    }
+
+    /// One `tools/list` ask of an engine: its list, or why it gave none (the failure, or the error the engine answered with).
+    fn list_of(&self, engine: &Engine) -> Result<Vec<Value>, String> {
+        let reply = self.ask(engine, "tools/list", json!({}), Some(OWN_QUESTION))?;
+        if let Some(message) = reply["error"]["message"].as_str() {
+            return Err(message.to_string());
+        }
+        reply["result"]["tools"].as_array().cloned().ok_or_else(|| "it answered no tool list".to_string())
     }
 
     /// Takes an engine's list as the client is given it: each tool able to name a project.
@@ -442,7 +484,8 @@ impl Forwarder {
         let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let engines = self.engines();
         if self.known.lock().unwrap().tools.is_empty() {
-            self.tools();
+            // the answer is not needed here: a call goes on whether or not a list was given, and the reason is for the client's list only
+            let _ = self.tools();
         }
         let mut passed = params.clone();
         if !self.known.lock().unwrap().declare_key.contains(&tool) {
@@ -585,6 +628,19 @@ mod tests {
         meta: Value,
     }
 
+    /// How a stand-in answers `tools/list`.
+    #[derive(Clone, Copy)]
+    enum ListMode {
+        /// its list, as usual
+        Lists,
+        /// HTTP status 500 every time
+        Status500,
+        /// HTTP status 500 the first time, its list after that
+        Status500Once,
+        /// the JSON-RPC error with this message, and no result
+        Error(&'static str),
+    }
+
     struct Engine {
         name: &'static str,
         url: String,
@@ -601,11 +657,17 @@ mod tests {
 
         /// A stand-in whose list also carries a Java tool, `search_symbols`, marked as Java in its `_meta`.
         fn start_marked(name: &'static str, key: &'static str, path: String, marked: bool) -> Engine {
+            Engine::start_with(name, key, path, marked, ListMode::Lists)
+        }
+
+        /// A stand-in whose `tools/list` answers as `list` says.
+        fn start_with(name: &'static str, key: &'static str, path: String, marked: bool, list: ListMode) -> Engine {
             let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
             let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
             let seen = Arc::new(Mutex::new(Vec::new()));
             let detail = Arc::new(Mutex::new(Vec::new()));
             let (listening, log, record) = (Arc::clone(&server), Arc::clone(&seen), Arc::clone(&detail));
+            let list_asks = Arc::new(Mutex::new(0usize));
             let listening = std::thread::spawn(move || {
                 for mut request in listening.incoming_requests() {
                     let session = request
@@ -618,6 +680,14 @@ mod tests {
                     let mut body = String::new();
                     request.as_reader().read_to_string(&mut body).unwrap();
                     let message: Value = serde_json::from_str(&body).unwrap();
+                    // the number of this `tools/list` request, counted in arrival order; 0 for any other method
+                    let list_ask = if message["method"] == "tools/list" {
+                        let mut count = list_asks.lock().unwrap();
+                        *count += 1;
+                        *count
+                    } else {
+                        0
+                    };
                     let log = Arc::clone(&log);
                     let record = Arc::clone(&record);
                     let key = key.to_string();
@@ -656,7 +726,20 @@ mod tests {
                             ("tools/call", "project") => text(json!({"success": true, "data": {"projects": [{"projectKey": key, "projectPath": path}]}})),
                             _ => text(json!({"success": true, "data": {"engine": name, "arguments": arguments, "session": session, "undoChangeId": format!("undo-{name}")}})),
                         };
-                        let mut response = tiny_http::Response::from_string(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string());
+                        let fault = match (method, list, list_ask) {
+                            ("tools/list", ListMode::Status500, _) | ("tools/list", ListMode::Status500Once, 1) => Some(500),
+                            _ => None,
+                        };
+                        let body = match (method, list) {
+                            ("tools/list", ListMode::Error(text)) => {
+                                json!({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": text}})
+                            }
+                            _ => json!({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                        };
+                        let mut response = tiny_http::Response::from_string(body.to_string());
+                        if let Some(code) = fault {
+                            response = response.with_status_code(code);
+                        }
                         if method == "initialize" {
                             response.add_header(tiny_http::Header::from_bytes("Mcp-Session-Id", format!("session-of-{name}")).unwrap());
                         }
@@ -846,20 +929,29 @@ mod tests {
         assert_eq!(by_path["engine"], OWN, "{by_path}");
     }
 
-    /// 28hb-304 S13, his ruling 2026-12-18: an agent started in a folder no open window holds and no workspace touches gets no engine for any
-    /// tool, over real HTTP; a window that opens later is known at its next call, and the folder of a window is served as before.
+    /// 5.3 correction (his ruling 2026-12-19: restriction by role only, access the union): a session of a folder no window holds and no
+    /// workspace touches is answered by the own engine from its first call.
     #[test]
-    fn a_session_of_a_folder_no_window_holds_gets_no_engine_and_a_window_opened_later_is_known() {
+    fn a_session_of_a_folder_no_window_holds_is_served_by_the_own_engine_for_every_tool() {
         let setup = Setup::with_the_own_engine("own-engine-stray");
         let stray = setup.forwarder(Some("/q/elsewhere"));
         for tool in ["hire", "files", "experience"] {
-            let answered = call(&stray, tool, json!({}));
-            let text = answered["result"]["content"][0]["text"].as_str().or_else(|| answered["error"]["message"].as_str()).unwrap_or("");
-            assert!(text.contains("no jawata engine serves it"), "{tool}: {answered}");
+            assert_eq!(data(&call(&stray, tool, json!({})))["engine"], OWN, "{tool}");
         }
-        std::fs::write(setup.dir.join("windows").join("window-b.txt"), "/q/elsewhere\n").unwrap();
-        assert_eq!(data(&call(&stray, "hire", json!({})))["engine"], OWN, "a window opened since was not known");
         assert_eq!(data(&call(&setup.forwarder(Some("/q/website/docs")), "files", json!({})))["engine"], OWN);
+    }
+
+    /// 5.3 correction, over real HTTP: a session of a folder no window holds is answered by the own engine for each tool it asks, and no
+    /// answer says that no engine serves the folder.
+    #[test]
+    fn window_engine_a_session_of_a_folder_no_window_holds_is_served_by_the_own_engine_for_every_tool() {
+        let setup = Setup::with_the_own_engine("own-engine-every");
+        let stray = setup.forwarder(Some("/q/elsewhere"));
+        for tool in ["hire", "files", "shell", "experience", "health_check"] {
+            let answered = call(&stray, tool, json!({}));
+            assert_eq!(data(&answered)["engine"], OWN, "{tool}: {answered}");
+            assert!(!answered.to_string().contains("no jawata engine serves it"), "{tool}: {answered}");
+        }
     }
 
     /// 28hb-304 section 7c, the end-to-end proof over real HTTP, his window: a person's session and a hire's session in /w/plans, a folder of
@@ -959,7 +1051,11 @@ mod tests {
         let hello = forwarder.handle(&request("initialize", json!({}))).unwrap();
         assert_eq!(hello["result"]["capabilities"]["tools"]["listChanged"], true, "{hello}");
         let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
-        assert_eq!(listed["result"]["tools"], json!([]), "the control: nothing to list yet");
+        assert!(listed.get("result").is_none(), "the control: nothing to list yet, and no empty list in silence: {listed}");
+        assert!(
+            listed["error"]["message"].as_str().unwrap_or_default().contains("No jawata workspace is running"),
+            "{listed}"
+        );
         forwarder.check_list();
         assert!(forwarder.take_outgoing().is_empty(), "nothing changed yet");
 
@@ -997,17 +1093,16 @@ mod tests {
     }
 
     /// Audit round 2, R2-2: the person's forwarder tells the route whether the engines mark a tool as Java. A folder in the list of his
-    /// window (workspace one) and of a window without Java (the own engine): a Java call that names nothing is asked which one is meant, a
-    /// Java call that names the project goes there, a call not about Java goes to the workspace.
+    /// window (workspace one) and of a window without Java (the own engine): since 5.3 no call is asked which one is meant, so a Java call
+    /// that names nothing, a Java call that names the project and a call not about Java are all answered by the workspace with Java.
     #[test]
-    fn a_java_call_in_a_folder_of_a_window_with_java_and_one_without_is_asked_over_http() {
+    fn a_java_call_in_a_folder_of_a_window_with_java_and_one_without_goes_to_the_workspace_over_http() {
         let setup = Setup::with_his_window("java-flag");
         std::fs::write(setup.dir.join("windows").join("window-plans.txt"), "/w/plans\n").unwrap();
         let person = setup.forwarder(Some("/w/plans"));
         person.handle(&request("tools/list", json!({}))).unwrap();
-        let asked = call(&person, "search_symbols", json!({"query": "X"}));
-        let text = asked["result"]["content"][0]["text"].as_str().unwrap_or("");
-        assert!(asked["result"]["isError"] == true && text.contains("window without Java") && text.contains("key-one"), "{asked}");
+        let answered = call(&person, "search_symbols", json!({"query": "X"}));
+        assert_eq!(data(&answered)["engine"], "one", "a Java call naming nothing, from a folder of a window with Java and of one without, was not answered by the workspace: {answered}");
         assert_eq!(data(&call(&person, "search_symbols", json!({"query": "X", "projectKey": "key-one"})))["engine"], "one");
         assert_eq!(data(&call(&person, "hire", json!({})))["engine"], "one");
     }
@@ -1057,6 +1152,70 @@ mod tests {
         setup.write_routes();
         assert_eq!(data(&call(&forwarder, "compile_workspace", json!({})))["engine"], "two");
         assert!(setup.engines[1].seen.lock().unwrap().iter().any(|line| line.starts_with("initialize")), "a new engine is opened again");
+    }
+
+    /// A host that does not answer and never gave a list: the client is told why, not an empty list.
+    #[test]
+    fn tools_list_agent_host_that_does_not_answer_says_why() {
+        let mut setup = Setup::new("tools-list-gone");
+        drop(setup.engines.remove(0));
+        let listed = agent_forwarder(&setup, "one", None).handle(&request("tools/list", json!({}))).unwrap();
+        assert!(listed.get("result").is_none(), "no empty list in silence: {listed}");
+        let message = listed["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("`one`") && message.contains("did not answer the tool list"), "{listed}");
+    }
+
+    /// A host that answers HTTP 500, or the JSON-RPC error "the host is broken": the reason carries what it answered.
+    #[test]
+    fn tools_list_agent_host_that_answers_an_error_says_what_it_answered() {
+        let mut setup = Setup::new("tools-list-500");
+        setup.engines[0] = Engine::start_with("one", "key-one", "/w/one".into(), false, ListMode::Status500);
+        setup.write_routes();
+        let listed = agent_forwarder(&setup, "one", None).handle(&request("tools/list", json!({}))).unwrap();
+        assert!(listed.get("result").is_none(), "{listed}");
+        assert!(listed["error"]["message"].as_str().unwrap_or_default().contains("500"), "{listed}");
+
+        let mut broken = Setup::new("tools-list-broken");
+        broken.engines[0] = Engine::start_with("one", "key-one", "/w/one".into(), false, ListMode::Error("the host is broken"));
+        broken.write_routes();
+        let listed = agent_forwarder(&broken, "one", None).handle(&request("tools/list", json!({}))).unwrap();
+        assert!(listed.get("result").is_none(), "{listed}");
+        assert!(listed["error"]["message"].as_str().unwrap_or_default().contains("the host is broken"), "{listed}");
+    }
+
+    /// A host whose first `tools/list` fails and whose second answers: the host is asked again, and the list is answered.
+    #[test]
+    fn tools_list_agent_host_is_asked_again_after_a_failed_ask() {
+        let mut setup = Setup::new("tools-list-again");
+        setup.engines[0] = Engine::start_with("one", "key-one", "/w/one".into(), false, ListMode::Status500Once);
+        setup.write_routes();
+        let listed = agent_forwarder(&setup, "one", None).handle(&request("tools/list", json!({}))).unwrap();
+        assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(2), "the list, after the second ask: {listed}");
+        assert_eq!(asked_of(&setup.engines[0], "tools/list", "").len(), 2, "exactly two tools/list requests");
+    }
+
+    /// A host that gave its list and is then dropped: the last list it gave is answered again.
+    #[test]
+    fn tools_list_agent_host_keeps_the_last_list_when_it_is_dropped() {
+        let mut setup = Setup::new("tools-list-kept");
+        let forwarder = agent_forwarder(&setup, "one", None);
+        let first = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        assert_eq!(first["result"]["tools"].as_array().map(Vec::len), Some(2), "{first}");
+        drop(setup.engines.remove(0));
+        let second = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        assert!(second.get("error").is_none(), "{second}");
+        assert_eq!(second["result"]["tools"], first["result"]["tools"], "the last list it gave is kept");
+    }
+
+    /// The person's client with no engine named and no list kept on disk is told that no workspace is running.
+    #[test]
+    fn tools_list_person_mode_with_nothing_running_says_so() {
+        let mut setup = Setup::new("tools-list-nothing");
+        setup.engines.clear();
+        setup.write_routes();
+        let listed = setup.forwarder(None).handle(&request("tools/list", json!({}))).unwrap();
+        assert!(listed.get("result").is_none(), "{listed}");
+        assert!(listed["error"]["message"].as_str().unwrap_or_default().contains("No jawata workspace is running"), "{listed}");
     }
 
     fn agent_config(host: &str, java: Option<&str>) -> AgentConfig {

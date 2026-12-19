@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::route::{ask_which, by_name, of_folder, undecided, Handles, Route, Workspace};
+use crate::route::{by_name, of_folder, undecided, Handles, Route, Workspace};
 
 /// What agent mode is started with: the agent's own session, the engine that hosts it and the chat window it runs in.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,7 +65,8 @@ pub fn route_java(config: &AgentConfig, workspaces: &[Workspace], arguments: &Va
     // windows without Java does; the host answers only when it is neither, so the host's projects are never given to a chat whose folder
     // shares nothing with them
     // audit F1, F2: a folder several engines hold (windows of a workspace and of the own engine, or projects of several workspaces below it) is
-    // decided by the host, which is the engine of the chat's window, when it is one of them; else the call is asked which one
+    // decided by the host, which is the engine of the chat's window, when it is one of them; else (5.3, restriction by role only, access the
+    // union) by the first of them that is not the own engine, else the first listed. The call is never refused and never asked which one.
     if !config.cwd.is_empty() {
         if let Some(index) = of_folder(workspaces, &config.cwd) {
             return Route::One(index);
@@ -74,9 +75,8 @@ pub fn route_java(config: &AgentConfig, workspaces: &[Workspace], arguments: &Va
         if let Some(host) = undecided.iter().copied().find(|i| workspaces[*i].name == config.host) {
             return Route::One(host);
         }
-        if undecided.len() > 1 {
-            let why = format!("This agent's folder `{}` belongs to several jawata engines and nothing in this call says which one is meant.", config.cwd);
-            return ask_which(workspaces, &undecided, &why);
+        if let Some(index) = undecided.iter().copied().find(|i| !workspaces[*i].own).or_else(|| undecided.first().copied()) {
+            return Route::One(index);
         }
         if let Some(own) = workspaces.iter().position(|w| w.own) {
             return Route::One(own);
@@ -204,7 +204,7 @@ mod tests {
 
     /// Audit F1: a folder in the list of a window of workspace one and in the list of a window without Java. The host is the engine of the
     /// chat's window, so it decides: a hire of the window with Java gets one's Java, a hire of the window without Java gets the own engine,
-    /// and a host that is neither is asked which one.
+    /// and a host that is neither gets the first of the engines sharing the folder that is not the own engine.
     #[test]
     fn agent_route_java_a_folder_of_two_engines_windows_goes_to_the_host_when_it_is_one_of_them() {
         let mut all = two_and_the_own_engine();
@@ -213,17 +213,17 @@ mod tests {
         assert_eq!(route_java(&chat_in("/w/plans", "one"), &all, &json!({}), &Handles::default()), Route::One(0));
         assert_eq!(route_java(&chat_in("/w/plans", "the-own-engine"), &all, &json!({}), &Handles::default()), Route::One(2));
         let asked = route_java(&chat_in("/w/plans", "two"), &all, &json!({}), &Handles::default());
-        assert!(matches!(&asked, Route::Refused(why) if why.contains("one (projectKey: key-one)") && !why.contains("two (")), "{asked:?}");
+        assert_eq!(asked, Route::One(0), "{asked:?}");
     }
 
     /// Audit F2: a folder above the projects of two workspaces went to the own engine, which holds no project (PROJECT_NOT_LOADED); the host
-    /// decides when it is one of the two, else the call is asked which one.
+    /// decides when it is one of the two, else the first listed of them answers, and the call is never asked which one.
     #[test]
-    fn agent_route_java_a_folder_above_two_workspaces_goes_to_the_host_or_is_asked() {
+    fn agent_route_java_a_folder_above_two_workspaces_goes_to_the_host_or_the_first_listed() {
         let all = two_and_the_own_engine();
         assert_eq!(route_java(&chat_in("/", "two"), &all, &json!({}), &Handles::default()), Route::One(1));
         let asked = route_java(&chat_in("/", "the-own-engine"), &all, &json!({}), &Handles::default());
-        assert!(matches!(&asked, Route::Refused(why) if why.contains("key-one") && why.contains("key-two")), "{asked:?}");
+        assert_eq!(asked, Route::One(0), "{asked:?}");
     }
 
     #[test]
