@@ -87,17 +87,23 @@ pub(crate) fn resident_answers(port: u16, token: &str) -> bool {
 /// touching the process). Windows: a `tasklist` filter. A discovered orphan that
 /// has since died must NOT be reported as a live-but-unmanaged runtime.
 pub(crate) fn process_alive(pid: u32) -> bool {
+    process_alive_via(pid, &run_signal_command)
+}
+
+/// `process_alive` with the command runner passed in, so that a test proves what would have been run without running it.
+pub(crate) fn process_alive_via(pid: u32, run: &SignalRunner<'_>) -> bool {
+    if pid < 1 || pid > pid_limit() {
+        return false;
+    }
     #[cfg(not(windows))]
     {
-        Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .status()
+        run("kill", &["-0".to_string(), pid.to_string()])
             .map(|status| status.success())
             .unwrap_or(false)
     }
     #[cfg(windows)]
     {
+        let _ = run;
         Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
@@ -111,16 +117,52 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 /// done nothing: a failure is reported (issue #1, step 2 — "Stop must act or
 /// report honestly").
 pub(crate) fn kill_pid(pid: u32) -> Result<(), String> {
+    kill_pid_via(pid, &run_signal_command)
+}
+
+/// `kill_pid` with the command runner passed in, so that a test proves what would have been run without running it.
+pub(crate) fn kill_pid_via(pid: u32, run: &SignalRunner<'_>) -> Result<(), String> {
+    let limit = pid_limit();
+    if pid < 1 || pid > limit {
+        return Err(format!("refusing to signal process number {pid}: a process number is from 1 to {limit}"));
+    }
     #[cfg(not(windows))]
-    let result = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+    let result = run("kill", &["-9".to_string(), pid.to_string()]);
     #[cfg(windows)]
-    let result = Command::new("taskkill")
-        .args(["/F", "/PID", &pid.to_string()])
-        .status();
+    let result = run("taskkill", &["/F".to_string(), "/PID".to_string(), pid.to_string()]);
     match result {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("kill of pid {pid} exited with {status}")),
         Err(error) => Err(format!("failed to kill pid {pid}: {error}")),
+    }
+}
+
+/// The runner of a signal command: the program and its arguments in, how it ended out. The one real runner is `run_signal_command`; a test
+/// passes a stub of this shape, so that no `kill` is ever started by it.
+pub(crate) type SignalRunner<'a> = dyn Fn(&str, &[String]) -> std::io::Result<std::process::ExitStatus> + 'a;
+
+/// The real runner: starts the program with its arguments and waits for it.
+pub(crate) fn run_signal_command(program: &str, args: &[String]) -> std::io::Result<std::process::ExitStatus> {
+    Command::new(program).args(args).status()
+}
+
+/// The highest process number a signal may name: the kernel's `pid_max` on Linux (4194304 when it cannot be read),
+/// 99999 on macOS, and 4194304 elsewhere.
+pub(crate) fn pid_limit() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/pid_max")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(4_194_304)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        99_999
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        4_194_304
     }
 }
 
@@ -2065,6 +2107,98 @@ fn write_runtime_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stub runner for the signal tests: it records each program and its arguments, and answers with an exit code
+    /// given by the test. It never starts a process.
+    #[cfg(unix)]
+    fn a_signal_runner_exiting_with(code: i32) -> impl Fn(&str, &[String]) -> std::io::Result<std::process::ExitStatus> {
+        move |_program: &str, _args: &[String]| {
+            Ok(std::os::unix::process::ExitStatusExt::from_raw(code << 8))
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_kill_refuses_numbers_outside_the_range() {
+        for pid in [0u32, 4_294_967_295, 2_147_483_648, pid_limit() + 1] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            let result = kill_pid_via(pid, &runner);
+            assert!(result.is_err(), "kill of pid {pid} was not refused");
+            assert!(result.unwrap_err().contains(&pid.to_string()), "the refusal does not name pid {pid}");
+            assert_eq!(calls.borrow().len(), 0, "the stub runner was called for pid {pid}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_alive_refuses_numbers_outside_the_range() {
+        for pid in [0u32, 4_294_967_295, 2_147_483_648, pid_limit() + 1] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            assert!(!process_alive_via(pid, &runner), "pid {pid} was taken for alive");
+            assert_eq!(calls.borrow().len(), 0, "the stub runner was called for pid {pid}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_kill_sends_kill_9_for_an_in_range_number() {
+        for pid in [4242u32, pid_limit()] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            assert!(kill_pid_via(pid, &runner).is_ok(), "kill of in-range pid {pid} was refused");
+            assert_eq!(
+                *calls.borrow(),
+                vec![("kill".to_string(), vec!["-9".to_string(), pid.to_string()])],
+                "the stub did not get exactly kill -9 {pid}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_alive_asks_kill_0_once_per_in_range_number() {
+        for pid in [4242u32, pid_limit()] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner_ok = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            assert!(process_alive_via(pid, &runner_ok), "exit code 0 was not taken for alive (pid {pid})");
+            assert_eq!(
+                *calls.borrow(),
+                vec![("kill".to_string(), vec!["-0".to_string(), pid.to_string()])],
+                "the stub did not get exactly kill -0 {pid} once"
+            );
+
+            calls.borrow_mut().clear();
+            let runner_gone = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(1)(program, args)
+            };
+            assert!(!process_alive_via(pid, &runner_gone), "exit code 1 was taken for alive (pid {pid})");
+            assert_eq!(calls.borrow().len(), 1, "the stub was not called once for pid {pid}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signal_pid_limit_is_the_linux_pid_max() {
+        let text = std::fs::read_to_string("/proc/sys/kernel/pid_max").expect("pid_max is readable on Linux");
+        let pid_max: u32 = text.trim().parse().expect("pid_max is a number");
+        assert_eq!(pid_limit(), pid_max, "pid_limit is not the pid_max of this kernel");
+        assert!(pid_limit() >= 32768, "pid_limit is below 32768");
+    }
     use crate::config::AppPaths;
     use std::path::PathBuf;
 
