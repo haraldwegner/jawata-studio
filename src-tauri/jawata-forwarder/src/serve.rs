@@ -996,6 +996,22 @@ mod tests {
         assert_eq!(answered_by(&started), "one", "no roots: the folder it was started in");
     }
 
+    /// Audit round 2, R2-2: the person's forwarder tells the route whether the engines mark a tool as Java. A folder in the list of his
+    /// window (workspace one) and of a window without Java (the own engine): a Java call that names nothing is asked which one is meant, a
+    /// Java call that names the project goes there, a call not about Java goes to the workspace.
+    #[test]
+    fn a_java_call_in_a_folder_of_a_window_with_java_and_one_without_is_asked_over_http() {
+        let setup = Setup::with_his_window("java-flag");
+        std::fs::write(setup.dir.join("windows").join("window-plans.txt"), "/w/plans\n").unwrap();
+        let person = setup.forwarder(Some("/w/plans"));
+        person.handle(&request("tools/list", json!({}))).unwrap();
+        let asked = call(&person, "search_symbols", json!({"query": "X"}));
+        let text = asked["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(asked["result"]["isError"] == true && text.contains("window without Java") && text.contains("key-one"), "{asked}");
+        assert_eq!(data(&call(&person, "search_symbols", json!({"query": "X", "projectKey": "key-one"})))["engine"], "one");
+        assert_eq!(data(&call(&person, "hire", json!({})))["engine"], "one");
+    }
+
     /// Audit F5: a client's folder that is a folder of an open window and no Java project now decides as a project folder does: it is the
     /// session's folder, and the window's workspace answers; a client folder no window and no workspace holds is passed over as before.
     #[test]
