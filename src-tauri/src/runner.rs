@@ -1057,16 +1057,26 @@ fn reap_process_tree(child: &mut Child) {
         // `--` is load-bearing: without it a negative pgid parses as a
         // (bogus) signal spec on some kill implementations. Guard pid>1 so
         // a pathological id can never address init's group.
-        if pid > 1 {
-            let _ = Command::new("kill")
-                .arg("-9")
-                .arg("--")
-                .arg(format!("-{pid}"))
-                .status();
-        }
+        let _ = reap_group_via(pid, &crate::runtime_manager::run_signal_command);
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Signals the process group `pid` with `kill -9 -- -<pid>` through `run`.
+/// A number that is not a group of a started process (0, 1, above the
+/// system's process-number limit) is refused and no command runs.
+#[cfg(unix)]
+fn reap_group_via(pid: u32, run: &crate::runtime_manager::SignalRunner<'_>) -> Result<(), String> {
+    let limit = crate::runtime_manager::pid_limit();
+    if pid <= 1 || pid > limit {
+        return Err(format!("refusing to signal process group {pid}: a group number is from 2 to {limit}"));
+    }
+    match run("kill", &["-9".to_string(), "--".to_string(), format!("-{pid}")]) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("kill of group {pid} exited with {status}")),
+        Err(error) => Err(format!("failed to kill group {pid}: {error}")),
+    }
 }
 
 // ============================================================
@@ -2549,6 +2559,65 @@ pub fn due_seats<'a>(
 // ============================================================
 // Tests
 // ============================================================
+
+#[cfg(all(test, unix))]
+mod reap_group_tests {
+    use super::*;
+    use crate::runtime_manager::pid_limit;
+    use std::cell::RefCell;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    type Calls = RefCell<Vec<(String, Vec<String>)>>;
+
+    /// A stub runner: records each call and answers the given exit code. It never starts a program.
+    fn stub(code: i32, calls: &Calls) -> impl Fn(&str, &[String]) -> std::io::Result<ExitStatus> + '_ {
+        move |program: &str, args: &[String]| {
+            calls.borrow_mut().push((program.to_string(), args.to_vec()));
+            Ok(ExitStatus::from_raw(code << 8))
+        }
+    }
+
+    #[test]
+    fn reap_group_refuses_numbers_that_are_no_group_and_runs_nothing() {
+        let calls: Calls = RefCell::new(Vec::new());
+        for pid in [0u32, 1, 4_294_967_295, 2_147_483_648, pid_limit() + 1] {
+            let error = reap_group_via(pid, &stub(0, &calls))
+                .expect_err("a number that is no group must be refused");
+            assert!(error.contains(&pid.to_string()), "the refusal names the number: {error}");
+        }
+        assert_eq!(calls.borrow().len(), 0, "no command runs for a refused number");
+    }
+
+    #[test]
+    fn reap_group_signals_the_group_of_a_started_pid() {
+        let calls: Calls = RefCell::new(Vec::new());
+        assert!(reap_group_via(4242, &stub(0, &calls)).is_ok());
+        assert_eq!(
+            *calls.borrow(),
+            vec![("kill".to_string(), vec!["-9".to_string(), "--".to_string(), "-4242".to_string()])]
+        );
+    }
+
+    #[test]
+    fn reap_group_signals_the_group_at_the_process_number_limit() {
+        let calls: Calls = RefCell::new(Vec::new());
+        let limit = pid_limit();
+        assert!(reap_group_via(limit, &stub(0, &calls)).is_ok());
+        assert_eq!(
+            *calls.borrow(),
+            vec![("kill".to_string(), vec!["-9".to_string(), "--".to_string(), format!("-{limit}")])]
+        );
+    }
+
+    #[test]
+    fn reap_group_answers_err_when_the_kill_fails() {
+        let calls: Calls = RefCell::new(Vec::new());
+        let error = reap_group_via(4242, &stub(1, &calls)).expect_err("a failed kill is an error");
+        assert!(error.contains("4242"), "the error names the group: {error}");
+        assert_eq!(calls.borrow().len(), 1);
+    }
+}
 
 #[cfg(test)]
 mod tests {

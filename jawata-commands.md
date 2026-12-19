@@ -27,5 +27,8 @@ fails on its first option.
 | clean-worktree | . | `bash build/clean-worktree.sh <folder>` | worker | A clean checkout of main beside this one, with the built page and the bundled programs linked in, so a test run is over the step's own change and nothing else. Remove it with `git worktree remove --force <folder>`. |
 | gates | . | `bash build/with-node.sh bash build/run-gates.sh` | tester | Green for this repository: the sidecar, the whole Rust workspace's tests, the page's check and tests, and the gates. At a checkpoint, not per step. |
 | release-gate | . | `bash build/with-node.sh bash build/release-gate.sh` | release manager | The gate before a release. |
+| forwarder-build | src-tauri | `cargo build -p jawata-forwarder` | worker | Builds the forwarder alone (`src-tauri/target/debug/jawata-forwarder`), so a script that runs the forwarder runs the checkout's own. |
+| windows-without-java-guard | . | `bash build/windows-without-java-guard.sh <folder of an engine distribution>` | worker | The standing guard of the empty tool list: starts a throwaway engine over an empty workspace named `windows-without-java`, asks `tools/list` through the checkout's forwarder in agent mode, and fails unless the list holds `health_check`, `files` and `hire`. It ends its engine by the recorded pid and removes its folders under /tmp. |
+| stop-all-sandbox | . | `bash build/stop-all-sandbox.sh` | worker | The one ignored test `stop_all_sandbox_ends_the_three_earlier_runs_and_no_other`, run inside `unshare --user --map-root-user --pid --fork --mount-proc` with its marker `JAWATA_SANDBOX=1`, cargo's output in a log under /tmp; the exit code is the test's. |
 
 Not in the table on purpose: `npm run tauri dev` and `npm run dev`. A test never takes the development path.

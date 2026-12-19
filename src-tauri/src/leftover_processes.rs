@@ -12,12 +12,16 @@ pub(crate) struct Proc {
     pub pid: u32,
     pub ppid: u32,
     pub args: String,
+    /// The identity the listing carried (boot id and start time); None when the listing did not carry one.
+    pub identity: Option<String>,
 }
 
-/// What `end_leftovers_with` did: the numbers it ended and, for each it could not end, the reason.
+/// What `end_leftovers_with` did: the numbers it ended, the numbers it skipped because their identity changed since the listing, and,
+/// for each it could not end, the reason.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct LeftoverReport {
     pub ended: Vec<u32>,
+    pub skipped: Vec<u32>,
     pub failed: Vec<(u32, String)>,
 }
 
@@ -64,7 +68,13 @@ fn parse_line(line: &str) -> Option<Proc> {
         Some((ppid_text, args)) => (ppid_text, args.trim_start()),
         None => (rest, ""),
     };
-    Some(Proc { pid: pid_text.parse().ok()?, ppid: ppid_text.parse().ok()?, args: args.trim_end().to_string() })
+    Some(Proc { pid: pid_text.parse().ok()?, ppid: ppid_text.parse().ok()?, args: args.trim_end().to_string(), identity: None })
+}
+
+/// Fills in the identity the listing carries for one process.
+fn with_identity(mut proc_: Proc) -> Proc {
+    proc_.identity = crate::runtime_manager::process_identity(proc_.pid);
+    proc_
 }
 
 /// Lists every process of the machine.
@@ -77,7 +87,7 @@ pub(crate) fn list_processes() -> Result<Vec<Proc>, String> {
     if !out.status.success() {
         return Err(format!("ps exited with {}", out.status));
     }
-    Ok(parse_ps(&String::from_utf8_lossy(&out.stdout)))
+    Ok(parse_ps(&String::from_utf8_lossy(&out.stdout)).into_iter().map(with_identity).collect())
 }
 
 /// Lists every process of the machine.
@@ -91,7 +101,7 @@ pub(crate) fn list_processes() -> Result<Vec<Proc>, String> {
     if !out.status.success() {
         return Err(format!("powershell exited with {}", out.status));
     }
-    Ok(parse_powershell(&String::from_utf8_lossy(&out.stdout)))
+    Ok(parse_powershell(&String::from_utf8_lossy(&out.stdout)).into_iter().map(with_identity).collect())
 }
 
 /// The processes that are leftovers of the earlier runs: an engine (`-jar` and `-data` under the root, strictly below it) or an earlier
@@ -146,12 +156,22 @@ fn is_earlier_studio(args: &str, studio_exe_name: &str) -> bool {
 }
 
 /// Ends each selected process once, through `end`, and reports what ended and what did not.
-pub(crate) fn end_leftovers_with(selected: &[Proc], end: &dyn Fn(u32) -> Result<(), String>) -> LeftoverReport {
+pub(crate) fn end_leftovers_with(
+    selected: &[Proc],
+    end: &dyn Fn(u32) -> Result<(), String>,
+    identity_now: &dyn Fn(u32) -> Option<String>,
+) -> LeftoverReport {
     let mut seen = HashSet::new();
     let mut report = LeftoverReport::default();
     for proc_ in selected {
         if !seen.insert(proc_.pid) {
             continue;
+        }
+        if let Some(listed) = &proc_.identity {
+            if identity_now(proc_.pid).as_ref() != Some(listed) {
+                report.skipped.push(proc_.pid);
+                continue;
+            }
         }
         match end(proc_.pid) {
             Ok(()) => report.ended.push(proc_.pid),
@@ -165,7 +185,7 @@ pub(crate) fn end_leftovers_with(selected: &[Proc], end: &dyn Fn(u32) -> Result<
 pub(crate) fn end_leftovers(earlier: &Earlier) -> Result<LeftoverReport, String> {
     let procs = list_processes()?;
     let selected = select_leftovers(&procs, earlier);
-    Ok(end_leftovers_with(&selected, &|pid| crate::runtime_manager::kill_pid(pid)))
+    Ok(end_leftovers_with(&selected, &|pid| crate::runtime_manager::kill_pid(pid), &crate::runtime_manager::process_identity))
 }
 
 /// May a test end processes here? Only inside the sandbox: the marker `JAWATA_SANDBOX=1` is set and the own pid is below 1000.
@@ -182,7 +202,11 @@ mod tests {
     const STUDIO: &str = "jawata-studio-leftover-test";
 
     fn proc_(pid: u32, ppid: u32, args: &str) -> Proc {
-        Proc { pid, ppid, args: args.to_string() }
+        Proc { pid, ppid, args: args.to_string(), identity: None }
+    }
+
+    fn proc_with_identity(pid: u32, ppid: u32, args: &str, identity: &str) -> Proc {
+        Proc { pid, ppid, args: args.to_string(), identity: Some(identity.to_string()) }
     }
 
     fn earlier(root: &str, own_pid: u32) -> Earlier {
@@ -255,10 +279,78 @@ mod tests {
             calls.borrow_mut().push(pid);
             if pid == 12 { Err("no".to_string()) } else { Ok(()) }
         };
-        let report = end_leftovers_with(&selected, &end);
+        let report = end_leftovers_with(&selected, &end, &|_| None);
         assert_eq!(report.ended, vec![11, 13]);
         assert_eq!(report.failed, vec![(12, "no".to_string())]);
         assert_eq!(calls.into_inner(), vec![11, 12, 13]);
+    }
+
+    #[test]
+    fn leftover_identity_changed_since_the_listing_is_skipped_and_not_ended() {
+        let selected = vec![proc_with_identity(21, 1, "a", "a")];
+        let calls = RefCell::new(Vec::new());
+        let end = |pid: u32| -> Result<(), String> {
+            calls.borrow_mut().push(pid);
+            Ok(())
+        };
+        let report = end_leftovers_with(&selected, &end, &|_| Some("b".to_string()));
+        assert!(calls.into_inner().is_empty(), "end was called: {report:?}");
+        assert_eq!(report.skipped, vec![21], "report: {report:?}");
+        assert!(report.ended.is_empty() && report.failed.is_empty(), "report: {report:?}");
+    }
+
+    #[test]
+    fn leftover_identity_unchanged_since_the_listing_is_ended_and_not_skipped() {
+        let selected = vec![proc_with_identity(22, 1, "a", "a")];
+        let calls = RefCell::new(Vec::new());
+        let end = |pid: u32| -> Result<(), String> {
+            calls.borrow_mut().push(pid);
+            Ok(())
+        };
+        let report = end_leftovers_with(&selected, &end, &|_| Some("a".to_string()));
+        assert_eq!(calls.into_inner(), vec![22]);
+        assert_eq!(report.ended, vec![22], "report: {report:?}");
+        assert!(report.skipped.is_empty(), "report: {report:?}");
+    }
+
+    #[test]
+    fn leftover_identity_gone_since_the_listing_is_skipped_and_not_ended() {
+        let selected = vec![proc_with_identity(23, 1, "a", "a")];
+        let calls = RefCell::new(Vec::new());
+        let end = |pid: u32| -> Result<(), String> {
+            calls.borrow_mut().push(pid);
+            Ok(())
+        };
+        let report = end_leftovers_with(&selected, &end, &|_| None);
+        assert!(calls.into_inner().is_empty(), "end was called: {report:?}");
+        assert_eq!(report.skipped, vec![23], "report: {report:?}");
+    }
+
+    #[test]
+    fn leftover_identity_not_listed_with_an_identity_is_ended_whatever_it_answers_now() {
+        let selected = vec![proc_(24, 1, "a")];
+        let calls = RefCell::new(Vec::new());
+        let end = |pid: u32| -> Result<(), String> {
+            calls.borrow_mut().push(pid);
+            Ok(())
+        };
+        let report = end_leftovers_with(&selected, &end, &|_| Some("b".to_string()));
+        assert_eq!(calls.into_inner(), vec![24]);
+        assert_eq!(report.ended, vec![24], "report: {report:?}");
+        assert!(report.skipped.is_empty(), "report: {report:?}");
+    }
+
+    #[test]
+    fn leftover_identity_pid_listed_twice_is_ended_or_skipped_once() {
+        let selected = vec![proc_with_identity(25, 1, "a", "a"), proc_with_identity(25, 1, "a", "a")];
+        let calls = RefCell::new(Vec::new());
+        let end = |pid: u32| -> Result<(), String> {
+            calls.borrow_mut().push(pid);
+            Ok(())
+        };
+        let report = end_leftovers_with(&selected, &end, &|_| Some("b".to_string()));
+        assert!(calls.into_inner().is_empty());
+        assert_eq!(report.skipped, vec![25], "report: {report:?}");
     }
 
     #[test]

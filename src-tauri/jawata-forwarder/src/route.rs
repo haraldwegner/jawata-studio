@@ -344,8 +344,8 @@ mod tests {
         all
     }
 
-    /// 28hb-304 S13, his ruling 2026-12-18: an agent started in a folder that no open editor window holds and no workspace touches is a
-    /// command line in a stray folder, and no engine serves it, for any tool. A window's folder, a folder inside it and a folder above it
+    /// 28hb-304, his ruling 2026-12-18: an agent started in a folder that no open editor window holds and no workspace touches is a
+    /// command line in a stray folder; it is not refused, the studio's own engine serves it, for every tool (5.3). A window's folder, a folder inside it and a folder above it
     /// are the window's.
     #[test]
     fn a_folder_no_window_holds_and_no_workspace_touches_gets_the_own_engine_for_every_tool() {
@@ -434,7 +434,7 @@ mod tests {
     }
 
     /// The controls of the window rule: a window without Java still goes to the own engine; a folder no window holds and no workspace touches
-    /// is still refused, with a sentence that is now true; a workspace that shares nothing with the window (orb) is given nothing.
+    /// is not refused, the call goes to the own engine (5.3); a workspace that shares nothing with the window (orb) is given nothing.
     #[test]
     fn the_window_rule_leaves_the_own_engine_the_stray_folder_and_unrelated_workspaces_as_they_were() {
         let all = his_window();
