@@ -468,7 +468,8 @@ impl Forwarder {
             None => {
                 let workspaces = self.workspaces(&engines);
                 let folder = self.folder(&workspaces);
-                route(&workspaces, &tool, &arguments, folder.as_deref(), &self.handles.lock().unwrap())
+                let java = self.known.lock().unwrap().java.contains(&tool);
+                route(&workspaces, &tool, &arguments, folder.as_deref(), &self.handles.lock().unwrap(), java)
             }
         };
         match chosen {
@@ -993,6 +994,20 @@ mod tests {
         assert_eq!(answered_by(&named), "one", "the folder the environment names stands");
         let started = setup.forwarder(None).started_in(Some("/w/one".into()));
         assert_eq!(answered_by(&started), "one", "no roots: the folder it was started in");
+    }
+
+    /// Audit F5: a client's folder that is a folder of an open window and no Java project now decides as a project folder does: it is the
+    /// session's folder, and the window's workspace answers; a client folder no window and no workspace holds is passed over as before.
+    #[test]
+    fn a_clients_folder_that_is_a_window_folder_decides_the_workspace() {
+        let setup = Setup::with_his_window("roots-window");
+        let forwarder = setup.forwarder(None).started_in(Some("/q/website".into()));
+        forwarder.handle(&request("initialize", json!({"capabilities": {"roots": {"listChanged": true}}})));
+        forwarder.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let asked = forwarder.take_outgoing();
+        let reply = json!({"jsonrpc": "2.0", "id": asked[0]["id"], "result": {"roots": [{"uri": "file:///elsewhere"}, {"uri": "file:///w/plans"}]}});
+        assert!(forwarder.handle(&reply).is_none());
+        assert_eq!(data(&call(&forwarder, "files", json!({})))["engine"], "one", "the window folder among the client's folders did not decide");
     }
 
     #[test]

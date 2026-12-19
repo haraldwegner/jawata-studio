@@ -141,17 +141,29 @@ pub(crate) fn of_folder(workspaces: &[Workspace], folder: &str) -> Option<usize>
 }
 
 /// 28hb-304 section 7c, his rule (showstopper plan section 2): a session's folders are its window's and those of the workspaces sharing one.
-/// The studio files the list of a window's folders in the folder of the workspace its launch chose for the window, and that workspace's
-/// engine serves the window's folders; so a folder of a window, inside one or above one, belongs to the workspaces whose folder holds such a
-/// list. The own engine counts only when no workspace does.
+/// The studio files the list of a window's folders in the folder of the workspace its launch chose for the window (the own engine's for a
+/// window without Java), and that engine serves the window's folders; so a folder of a window, inside one or above one, belongs to every
+/// engine whose folder holds such a list, the own engine included: which of several is meant is decided by the caller, never by a preference.
 fn of_windows(workspaces: &[Workspace], folder: &str) -> Vec<usize> {
-    let holding: Vec<usize> = (0..workspaces.len()).filter(|i| shares_a_folder(&workspaces[*i].windows, folder)).collect();
-    let not_own: Vec<usize> = holding.iter().copied().filter(|i| !workspaces[*i].own).collect();
-    if not_own.is_empty() {
-        holding
+    (0..workspaces.len()).filter(|i| shares_a_folder(&workspaces[*i].windows, folder)).collect()
+}
+
+/// The engines between which a folder that no single workspace takes is undecided: the workspaces with projects below it when there are
+/// several, else every engine whose window lists hold it.
+pub(crate) fn undecided(workspaces: &[Workspace], folder: &str) -> Vec<usize> {
+    let below: Vec<usize> =
+        (0..workspaces.len()).filter(|i| workspaces[*i].projects.iter().any(|p| Path::new(&p.path).starts_with(folder))).collect();
+    if below.len() > 1 {
+        below
     } else {
-        not_own
+        of_windows(workspaces, folder)
     }
+}
+
+/// The refusal that asks which of `among` a call means, listing only the workspaces among them that hold projects.
+pub(crate) fn ask_which(workspaces: &[Workspace], among: &[usize], why: &str) -> Route {
+    let listed: Vec<Workspace> = among.iter().map(|i| workspaces[*i].clone()).filter(|w| !w.own).collect();
+    refusal(&listed, why)
 }
 
 /// The workspaces that have a project at or below the folder.
@@ -217,8 +229,8 @@ pub fn by_name(workspaces: &[Workspace], arguments: &Value, by_folder: Option<us
     None
 }
 
-/// Which workspace answers this call.
-pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_folder: Option<&str>, handles: &Handles) -> Route {
+/// Which workspace answers this call. `java` says whether the engines mark the tool as answering about Java.
+pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_folder: Option<&str>, handles: &Handles, java: bool) -> Route {
     if workspaces.is_empty() {
         return refusal(workspaces, "");
     }
@@ -240,13 +252,23 @@ pub fn route(workspaces: &[Workspace], tool: &str, arguments: &Value, session_fo
             let windows = of_windows(workspaces, folder);
             if windows.is_empty() && workspaces.iter().any(|w| w.own) {
                 return Route::Refused(format!(
-                    "This session's folder `{folder}` is held by no open editor window and by no jawata workspace, so no jawata engine serves it. \
+                    "This session's folder `{folder}` is in no window list and no project of a running jawata engine, so no jawata engine serves it. \
                      Open the folder in VS Code with the jawata extension, or start the agent in a folder of a jawata workspace."
                 ));
             }
-            if windows.len() > 1 && class_of(tool, arguments) == Some(Class::Located) {
-                let holding: Vec<Workspace> = windows.iter().map(|i| workspaces[*i].clone()).collect();
-                return refusal(&holding, &format!("The session's folder `{folder}` is held by open editor windows of several jawata workspaces and nothing in this `{tool}` call says which one is meant."));
+            if windows.len() > 1 {
+                let with_projects: Vec<usize> = windows.iter().copied().filter(|i| !workspaces[*i].own).collect();
+                let without_java = windows.len() > with_projects.len();
+                // a folder of a window with Java and of a window without (audit F1): each engine serves the folder, so a call that is not about
+                // Java goes to the workspace; a Java call that names nothing is asked, because a person's session names no window and the own
+                // engine has no Java
+                if !java && with_projects.len() == 1 {
+                    return Route::One(with_projects[0]);
+                }
+                if java || class_of(tool, arguments) == Some(Class::Located) {
+                    let also = if without_java { " and of a window without Java" } else { "" };
+                    return ask_which(workspaces, &windows, &format!("The session's folder `{folder}` is a folder of open editor windows of {} jawata workspace(s){also}, and nothing in this `{tool}` call says which one is meant.", with_projects.len()));
+                }
             }
         }
     }
@@ -289,7 +311,7 @@ mod tests {
     }
 
     fn asked(tool: &str, arguments: Value, folder: Option<&str>) -> Route {
-        route(&three(), tool, &arguments, folder, &Handles::default())
+        route(&three(), tool, &arguments, folder, &Handles::default(), false)
     }
 
     #[test]
@@ -357,11 +379,11 @@ mod tests {
     fn a_folder_no_window_holds_and_no_workspace_touches_gets_no_engine() {
         let all = three_and_the_own_engine();
         for tool in ["hire", "files", "shell", "experience", "health_check", "search_symbols"] {
-            let routed = route(&all, tool, &json!({}), Some("/q/elsewhere"), &Handles::default());
+            let routed = route(&all, tool, &json!({}), Some("/q/elsewhere"), &Handles::default(), false);
             assert!(matches!(&routed, Route::Refused(why) if why.contains("/q/elsewhere") && why.contains("no jawata engine serves it")), "{tool}: {routed:?}");
         }
         for folder in ["/q/website", "/q/website/docs", "/q"] {
-            assert_eq!(route(&all, "hire", &json!({}), Some(folder), &Handles::default()), Route::One(3), "{folder}");
+            assert_eq!(route(&all, "hire", &json!({}), Some(folder), &Handles::default(), false), Route::One(3), "{folder}");
         }
     }
 
@@ -372,10 +394,10 @@ mod tests {
     fn a_folder_no_workspace_touches_is_served_by_the_own_engine_for_every_tool() {
         let all = three_and_the_own_engine();
         for tool in ["hire", "hire_wait", "files", "shell", "git", "plan_board", "publish", "rename_symbol", "search_symbols"] {
-            assert_eq!(route(&all, tool, &json!({}), Some("/q/website"), &Handles::default()), Route::One(3), "{tool}");
+            assert_eq!(route(&all, tool, &json!({}), Some("/q/website"), &Handles::default(), false), Route::One(3), "{tool}");
         }
         // a file of that folder named by the call goes to the same engine
-        assert_eq!(route(&all, "files", &json!({"path": "/q/website/docs/a.md"}), Some("/q/website"), &Handles::default()), Route::One(3));
+        assert_eq!(route(&all, "files", &json!({"path": "/q/website/docs/a.md"}), Some("/q/website"), &Handles::default(), false), Route::One(3));
     }
 
     /// The controls of the same rule: a folder a workspace holds, or lies above, goes to that workspace as before, and so does a folder above
@@ -383,21 +405,21 @@ mod tests {
     #[test]
     fn the_own_engine_serves_no_folder_a_workspace_touches() {
         let all = three_and_the_own_engine();
-        assert_eq!(route(&all, "files", &json!({}), Some("/a/beta/src"), &Handles::default()), Route::One(0));
-        assert_eq!(route(&all, "hire", &json!({}), Some("/j"), &Handles::default()), Route::One(2));
-        assert!(matches!(route(&all, "rename_symbol", &json!({}), Some("/a"), &Handles::default()), Route::Refused(_)));
-        assert!(matches!(route(&all, "rename_symbol", &json!({}), None, &Handles::default()), Route::Refused(_)));
+        assert_eq!(route(&all, "files", &json!({}), Some("/a/beta/src"), &Handles::default(), false), Route::One(0));
+        assert_eq!(route(&all, "hire", &json!({}), Some("/j"), &Handles::default(), false), Route::One(2));
+        assert!(matches!(route(&all, "rename_symbol", &json!({}), Some("/a"), &Handles::default(), false), Route::Refused(_)));
+        assert!(matches!(route(&all, "rename_symbol", &json!({}), None, &Handles::default(), false), Route::Refused(_)));
     }
 
     /// A folder above several workspaces (a command line started higher up, to the root at most) is asked which one is meant, and the sentence
     /// names the workspaces below that folder and no other.
     #[test]
     fn a_folder_above_several_workspaces_is_asked_which_and_names_only_those_below() {
-        let routed = route(&three(), "rename_symbol", &json!({}), Some("/a"), &Handles::default());
+        let routed = route(&three(), "rename_symbol", &json!({}), Some("/a"), &Handles::default(), false);
         let Route::Refused(why) = routed else { panic!("{routed:?}") };
         assert!(why.contains("`/a`") && why.contains("beta (projectKey: beta)") && why.contains("old (projectKey: beta-old)"), "{why}");
         assert!(!why.contains("jats"), "{why}");
-        let at_root = route(&three(), "rename_symbol", &json!({}), Some("/"), &Handles::default());
+        let at_root = route(&three(), "rename_symbol", &json!({}), Some("/"), &Handles::default(), false);
         let Route::Refused(all) = at_root else { panic!("{at_root:?}") };
         assert!(all.contains("beta") && all.contains("old") && all.contains("jats"), "{all}");
     }
@@ -408,7 +430,7 @@ mod tests {
     fn the_own_engine_is_found_by_its_marker_and_not_by_its_name() {
         let mut named = three();
         named.push(workspace("windows-without-java", &[]));
-        assert!(matches!(route(&named, "hire", &json!({}), Some("/q/website"), &Handles::default()), Route::Refused(_)));
+        assert!(matches!(route(&named, "hire", &json!({}), Some("/q/website"), &Handles::default(), false), Route::Refused(_)));
     }
 
     /// His window "jawata-dev (Workspace)" as the studio records it: the list of its folders is filed in the folder of workspace jawata-dev,
@@ -434,13 +456,13 @@ mod tests {
         let all = his_window();
         for folder in ["/w/jawata-plans", "/w/jawata-plans/sprint-28"] {
             for tool in ["hire", "hire_wait", "files", "shell", "plan_board", "search_symbols", "compile_workspace", "rename_symbol"] {
-                assert_eq!(route(&all, tool, &json!({}), Some(folder), &Handles::default()), Route::One(0), "{folder} {tool}");
+                assert_eq!(route(&all, tool, &json!({}), Some(folder), &Handles::default(), false), Route::One(0), "{folder} {tool}");
             }
         }
         // a file of that folder named by the call goes the same way
-        assert_eq!(route(&all, "files", &json!({"path": "/w/jawata-plans/a.md"}), Some("/w/jawata-plans"), &Handles::default()), Route::One(0));
+        assert_eq!(route(&all, "files", &json!({"path": "/w/jawata-plans/a.md"}), Some("/w/jawata-plans"), &Handles::default(), false), Route::One(0));
         // the union: a project of another workspace that shares a folder with the window is still served by that workspace when named
-        assert_eq!(route(&all, "search_symbols", &json!({"filePath": "/w/java-design-patterns/A.java"}), Some("/w/jawata-plans"), &Handles::default()), Route::One(1));
+        assert_eq!(route(&all, "search_symbols", &json!({"filePath": "/w/java-design-patterns/A.java"}), Some("/w/jawata-plans"), &Handles::default(), false), Route::One(1));
     }
 
     /// The controls of the window rule: a window without Java still goes to the own engine; a folder no window holds and no workspace touches
@@ -448,12 +470,31 @@ mod tests {
     #[test]
     fn the_window_rule_leaves_the_own_engine_the_stray_folder_and_unrelated_workspaces_as_they_were() {
         let all = his_window();
-        assert_eq!(route(&all, "hire", &json!({}), Some("/q/website"), &Handles::default()), Route::One(3));
-        let stray = route(&all, "hire", &json!({}), Some("/q/elsewhere"), &Handles::default());
+        assert_eq!(route(&all, "hire", &json!({}), Some("/q/website"), &Handles::default(), false), Route::One(3));
+        let stray = route(&all, "hire", &json!({}), Some("/q/elsewhere"), &Handles::default(), false);
         assert!(matches!(&stray, Route::Refused(why) if why.contains("no jawata engine serves it")), "{stray:?}");
+        // orb shares nothing with the window: the window's folders and its projects go to jawata-dev, and orb's only by orb's own paths
         for folder in ["/w/jawata-plans", "/w/jawata-mcp/src"] {
-            assert_ne!(route(&all, "compile_workspace", &json!({}), Some(folder), &Handles::default()), Route::One(2), "{folder}");
+            assert_eq!(route(&all, "compile_workspace", &json!({}), Some(folder), &Handles::default(), false), Route::One(0), "{folder}");
         }
+        assert_eq!(route(&all, "compile_workspace", &json!({"filePath": "/o/orb/A.java"}), Some("/w/jawata-plans"), &Handles::default(), false), Route::One(2));
+    }
+
+    /// Audit F1: one folder in the list of his window (filed in jawata-dev) and in the list of a window without Java (filed in the own engine).
+    /// A person's session names no window, so the folder's engine is not guessed for a Java call that names nothing: it is asked, and a call
+    /// that names the project goes there. A call that is not about Java goes to the workspace, since both engines serve the folder.
+    #[test]
+    fn a_folder_of_a_window_with_java_and_of_a_window_without_is_not_given_the_workspaces_java_unasked() {
+        let mut all = his_window();
+        all[3].windows = vec!["/q/website".into(), "/w/jawata-plans".into()];
+        let asked = route(&all, "search_symbols", &json!({"query": "X"}), Some("/w/jawata-plans"), &Handles::default(), true);
+        let Route::Refused(why) = asked else { panic!("a Java call was given a workspace's Java unasked: {asked:?}") };
+        assert!(why.contains("window without Java") && why.contains("jawata-dev (projectKey: jawata-mcp)") && !why.contains("any-name-at-all"), "{why}");
+        assert_eq!(route(&all, "search_symbols", &json!({"projectKey": "jawata-mcp"}), Some("/w/jawata-plans"), &Handles::default(), true), Route::One(0));
+        for tool in ["hire", "files", "shell", "plan_board"] {
+            assert_eq!(route(&all, tool, &json!({}), Some("/w/jawata-plans"), &Handles::default(), false), Route::One(0), "{tool}");
+        }
+        assert_eq!(route(&all, "files", &json!({"path": "/w/jawata-plans/a.md"}), Some("/w/jawata-plans"), &Handles::default(), false), Route::One(0));
     }
 
     /// One folder in the windows of two workspaces: a tool that changes code is not guessed, and the sentence names those two and no other.
@@ -461,16 +502,16 @@ mod tests {
     fn a_folder_in_windows_of_two_workspaces_is_asked_which_one() {
         let mut all = his_window();
         all[2].windows = vec!["/w/jawata-plans".into()];
-        let routed = route(&all, "rename_symbol", &json!({}), Some("/w/jawata-plans"), &Handles::default());
+        let routed = route(&all, "rename_symbol", &json!({}), Some("/w/jawata-plans"), &Handles::default(), false);
         let Route::Refused(why) = routed else { panic!("{routed:?}") };
         assert!(why.contains("jawata-dev (projectKey: jawata-mcp)") && why.contains("orb (projectKey: orb)") && !why.contains("patterns"), "{why}");
-        assert_eq!(route(&all, "experience", &json!({}), Some("/w/jawata-plans"), &Handles::default()), Route::One(0));
+        assert_eq!(route(&all, "experience", &json!({}), Some("/w/jawata-plans"), &Handles::default(), false), Route::One(0));
     }
 
     #[test]
     fn with_one_workspace_running_everything_goes_there() {
         let one = vec![workspace("solo", &[("solo", "/s")])];
-        assert_eq!(route(&one, "rename_symbol", &json!({}), None, &Handles::default()), Route::One(0));
+        assert_eq!(route(&one, "rename_symbol", &json!({}), None, &Handles::default(), false), Route::One(0));
     }
 
     #[test]
@@ -478,7 +519,7 @@ mod tests {
         let mut handles = Handles::default();
         handles.record(&json!({"success": true, "data": {"filesModified": [], "undoChangeId": "u-1"}}), "old");
         handles.record(&json!({"data": {"query_id": "q-1", "candidates": []}}), "jats");
-        let ask = |tool: &str, arguments: Value| route(&three(), tool, &arguments, Some("/a/beta"), &handles);
+        let ask = |tool: &str, arguments: Value| route(&three(), tool, &arguments, Some("/a/beta"), &handles, false);
         assert_eq!(ask("refactoring", json!({"action": "undo", "undoChangeId": "u-1"})), Route::One(1));
         assert_eq!(ask("experience", json!({"kind": "decide", "query_id": "q-1"})), Route::One(2));
         // an unknown handle falls through to the next rule
