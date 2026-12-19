@@ -57,6 +57,7 @@ mod seat_file;
 #[cfg(test)]
 mod seat_tool_lists;
 mod runtime_manager;
+mod leftover_processes;
 mod seat_settings;
 mod startup_problem;
 mod vscode_deploy;

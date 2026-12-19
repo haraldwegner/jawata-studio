@@ -102,6 +102,53 @@ impl ManagerService {
     }
 }
 
+impl ManagerService {
+    /// The projects Stop all walks: the stored projects, and the own engine once it has a state.
+    pub(crate) fn workspaces_stop_all_walks(&self) -> Vec<ProjectRecord> {
+        let mut projects = self.config_store.list_projects();
+        if self.config_store.get_workspace_state(OWN_ENGINE_NAME).is_some() {
+            projects.push(self.own_engine_project());
+        }
+        projects
+    }
+
+    /// Ends the leftovers of earlier runs and answers one text per failure. In a test build it does nothing unless the sandbox holds
+    /// (`sandbox_ok`), so no ordinary test run lists or ends a process.
+    pub(crate) fn end_earlier_runs(&self) -> Vec<String> {
+        if cfg!(test) && !crate::leftover_processes::sandbox_ok(std::env::var("JAWATA_SANDBOX").ok().as_deref(), std::process::id()) {
+            return Vec::new();
+        }
+        let studio_exe_name = match std::env::current_exe().ok().and_then(|path| path.file_name().map(|name| name.to_string_lossy().to_string())) {
+            Some(name) => name,
+            None => return vec!["could not name the studio program, so the processes of earlier runs were not looked for".to_string()],
+        };
+        let earlier = crate::leftover_processes::Earlier {
+            workspace_root: self.config_store.get_settings().workspace_root(),
+            studio_exe_name,
+            own_pid: std::process::id(),
+            protected_programs: crate::leftover_processes::protected_programs_from(&|name| std::env::var(name).ok()),
+        };
+        match crate::leftover_processes::end_leftovers(&earlier) {
+            Ok(report) => {
+                if !report.ended.is_empty() {
+                    crate::studio_log::say(&format!("Stop all ended the processes of earlier runs: {:?}", report.ended));
+                }
+                sweep_errors(&report)
+            }
+            Err(error) => vec![format!("could not list the processes of earlier runs: {error}")],
+        }
+    }
+}
+
+/// One text per failed pid, naming the pid and the reason; nothing for a clean report.
+pub(crate) fn sweep_errors(report: &crate::leftover_processes::LeftoverReport) -> Vec<String> {
+    report
+        .failed
+        .iter()
+        .map(|(pid, reason)| format!("process {pid} of an earlier run could not be ended: {reason}"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +346,98 @@ mod tests {
         assert_eq!(service.own_engine_tray_line(), None);
         service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
         assert_eq!(service.own_engine_tray_line().as_deref(), Some("Windows without Java — stopped"));
+    }
+
+    #[test]
+    fn stop_all_service_over_reads_no_eclipse_notes_outside_its_dir() {
+        let dir = unique_tempdir("stop-all-isolation");
+        let service = service_over(&dir);
+        let notes = service.eclipse_notes_dir.clone();
+        assert!(notes.as_ref().is_some_and(|path| path.starts_with(&dir)), "the eclipse notes folder is {notes:?}, not under {}", dir.display());
+    }
+
+    #[test]
+    fn stop_all_walks_holds_the_own_engine_only_after_its_state_exists() {
+        let dir = unique_tempdir("stop-all-walk");
+        let service = service_over(&dir);
+        orb(&service, &dir);
+        let names = |s: &ManagerService| -> Vec<String> { s.workspaces_stop_all_walks().into_iter().map(|p| p.name).collect() };
+        let before = names(&service);
+        assert!(before.contains(&"orb".to_string()), "the stored project: {before:?}");
+        assert!(!before.contains(&OWN_ENGINE_NAME.to_string()), "no own state yet: {before:?}");
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        let after = names(&service);
+        assert!(after.contains(&"orb".to_string()), "the stored project: {after:?}");
+        assert!(after.contains(&OWN_ENGINE_NAME.to_string()), "the own engine after its state: {after:?}");
+    }
+
+    #[test]
+    fn stop_all_sweep_errors_names_each_failed_pid_and_nothing_for_a_clean_report() {
+        let failed = crate::leftover_processes::LeftoverReport { ended: vec![5], failed: vec![(7, "no permission".to_string())] };
+        let errors = sweep_errors(&failed);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains('7') && errors[0].contains("no permission"), "{errors:?}");
+        let clean = crate::leftover_processes::LeftoverReport { ended: vec![5], failed: vec![] };
+        assert!(sweep_errors(&clean).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn stop_all_sandbox_ends_the_three_earlier_runs_and_no_other() {
+        use crate::leftover_processes::sandbox_ok;
+        use crate::runtime_manager::{kill_pid, process_alive};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Child, Command};
+
+        // Ends the stand-ins by their recorded pids when the test ends, even when an assertion fails.
+        struct Stands(Vec<Child>);
+        impl Drop for Stands {
+            fn drop(&mut self) {
+                for child in self.0.iter_mut() {
+                    if matches!(child.try_wait(), Ok(None)) {
+                        let _ = kill_pid(child.id());
+                        let _ = child.wait();
+                    }
+                }
+            }
+        }
+        // Polls for the exit of a child for at most five seconds, without blocking the test.
+        fn reaped_within(child: &mut Child) -> bool {
+            for _ in 0..50 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            false
+        }
+
+        assert!(sandbox_ok(std::env::var("JAWATA_SANDBOX").ok().as_deref(), std::process::id()));
+        let dir = unique_tempdir("stop-all-sandbox");
+        let service = service_over(&dir);
+        let root = service.config_store.get_settings().workspace_root();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let studio = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        let with_arg0 = |arg0: String| Command::new("sleep").arg0(arg0).arg("600").spawn().unwrap();
+        let mut stands = Stands(vec![
+            with_arg0(format!("java -jar /x/engine.jar -data {}/old-engine -port 9", root.display())),
+            with_arg0(format!("java -jar /x/engine.jar -data {}/windows-without-java -port 9", root.display())),
+            with_arg0(format!("{}/{}", bin.display(), studio)),
+            with_arg0("java -jar /x/engine.jar -data /elsewhere/workspaces/x -port 9".to_string()),
+            Command::new("sleep").arg("600").spawn().unwrap(),
+        ]);
+        let pids: Vec<u32> = stands.0.iter().map(|child| child.id()).collect();
+
+        let answer = service.stop_all_runtimes();
+        assert!(answer.is_ok(), "stop_all_runtimes: {:?}", answer.as_ref().err());
+        for index in 0..3 {
+            assert!(reaped_within(&mut stands.0[index]), "stand-in {} is still running after Stop all", pids[index]);
+            assert!(!process_alive(pids[index]), "pid {} is still alive", pids[index]);
+        }
+        for pid in &pids[3..] {
+            assert!(process_alive(*pid), "pid {pid} was ended but must survive");
+        }
     }
 }

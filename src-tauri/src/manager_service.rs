@@ -1202,7 +1202,7 @@ impl ManagerService {
 
     /// Stops all currently running runtimes.
     pub fn stop_all_runtimes(&self) -> Result<ManagerDashboard, String> {
-        let projects = self.config_store.list_projects();
+        let projects = self.workspaces_stop_all_walks();
         let mut errors = Vec::new();
 
         for project in projects {
@@ -1215,6 +1215,9 @@ impl ManagerService {
                 Err(error) => errors.push(format!("{}: {error}", project.name)),
             }
         }
+
+        // 5.7: engines and studios of earlier runs are not in the handle map; they are ended here, also when a workspace failed to stop.
+        errors.extend(self.end_earlier_runs());
 
         if !errors.is_empty() {
             return Err(format!(
@@ -15118,6 +15121,9 @@ mod tests {
         );
         // D5: the registration rows look for the ACP clients under the sandbox, never the real home.
         service.client_roots = Some((dir.join("home"), dir.join("home").join("cfg")));
+        // 5.7: the Eclipse notes are read from the sandbox too, never from the real cache folder. Reading them asks the process check about the
+        // process numbers they hold, and a test must name no process number that is not its own and read nothing of his home.
+        service.eclipse_notes_dir = Some(dir.join("eclipse-notes"));
         // Stage 21 (c): the VS Code part finds no `code`, no folder and no network unless a test says otherwise.
         service.editor_env = Some(crate::vscode_deploy::EditorEnv::sandbox());
         // 28h-bugfixes D2: a deploy writes only the one server, whose program must be there; a stand-in, inside the sandbox.
