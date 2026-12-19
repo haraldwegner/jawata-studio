@@ -532,7 +532,7 @@ impl ManagerService {
             canary: Arc::new(RwLock::new(Vec::new())),
             release_sync_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_release_sync: Arc::new(Mutex::new(None)),
-            eclipse_notes_dir: eclipse_notes::default_notes_dir(),
+            eclipse_notes_dir: eclipse_notes_folder(),
             client_roots: dirs::home_dir().map(|home| {
                 let config = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
                 (home, config)
@@ -8419,6 +8419,17 @@ fn seats_brains_file() -> std::path::PathBuf {
     home.join(".local").join("share").join("jawata").join("seats-brains")
 }
 
+/// The folder `ManagerService::new` reads the Eclipse notes from: the OS cache folder's engines folder, and in a test build
+/// the same place under the stand-in home, so a test never reads the notes of the machine's real home (their process numbers
+/// would be asked `kill -0`).
+fn eclipse_notes_folder() -> Option<PathBuf> {
+    #[cfg(test)]
+    let folder = Some(test_home().join(".cache").join("jawata-studio").join("engines"));
+    #[cfg(not(test))]
+    let folder = eclipse_notes::default_notes_dir();
+    folder
+}
+
 /// The engine's plans-folder key, read from the one file that holds it (src-tauri/plans-folder-key.txt).
 fn plans_folder_key() -> &'static str {
     include_str!("../plans-folder-key.txt").trim()
@@ -12874,6 +12885,26 @@ mod tests {
     fn the_seat_choices_file_of_a_test_build_is_under_the_stand_in_home() {
         let expected = test_home().join(".local").join("share").join("jawata").join("seats-brains");
         assert!(seats_brains_file() == expected, "the seat choices file is under the stand-in home");
+    }
+
+    /// A service built with `ManagerService::new` in a test build reads its Eclipse notes from under the stand-in home, never
+    /// from the OS cache folder of the machine's real home (whose notes name real process numbers it would ask `kill -0` about).
+    #[test]
+    fn the_eclipse_notes_folder_of_a_test_build_is_under_the_stand_in_home() {
+        let dir = unique_tempdir("eclipse-notes-stand-in");
+        let store = crate::config::ConfigStore::in_directory(&dir).expect("the store");
+        let paths = store.paths();
+        let service = ManagerService::new(
+            store,
+            crate::release_manager::ReleaseManager::new().expect("http clients"),
+            crate::runtime_manager::RuntimeManager::new(paths),
+        );
+        let notes = service.eclipse_notes_dir.clone().expect("a notes folder is set");
+        assert!(notes.starts_with(test_home()), "the notes folder {notes:?} is under the stand-in home {:?}", test_home());
+        if let Some(real_cache) = dirs::cache_dir() {
+            assert!(!notes.starts_with(&real_cache), "the notes folder {notes:?} is not under the real cache folder {real_cache:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A client that keeps nothing under the agent folder (codex keeps its own TOML): its deploy creates no `.claude` folder
