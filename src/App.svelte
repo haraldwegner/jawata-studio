@@ -193,7 +193,7 @@
         `To only change agent deployment, use the deploy controls instead.`,
     );
   }
-  $: held = heldButtons({ isBusy: $appStore.isBusy, startBusy: $appStore.startBusy, startRunning: $appStore.startRunning, deployBusy: $appStore.deployBusy });
+  $: held = heldButtons({ isBusy: $appStore.isBusy, startBusy: $appStore.startBusy, startRunning: $appStore.startRunning, deployBusy: $appStore.deployBusy ?? false });
   $: runtimeSource = $appStore.settings?.globalRuntimeSource;
   $: runtimeSubtitle = (() => {
     const ver =
