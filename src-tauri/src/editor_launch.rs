@@ -621,11 +621,11 @@ fn serve(host: &dyn EditorHost, ui: &dyn EditorUi, window: &str, launch: u64, fo
 }
 
 /// The one line the person sees when a window of the own engine gets Java. The text lives only here; the ux seat replaces it later.
-pub const WINDOW_NOW_HAS_JAVA_LINE: &str = "The window {window} now has Java: workspace `{workspace}` created, its engine is starting";
+pub const WINDOW_NOW_HAS_JAVA_LINE: &str = "Java project found: this window now has its own studio workspace `{workspace}`; Java tools answer once its import finishes.";
 
-/// The line for a window whose first folder is named `window`, given the workspace `workspace` created for it.
-fn window_now_has_java_line(window: &str, workspace: &str) -> String {
-    WINDOW_NOW_HAS_JAVA_LINE.replace("{window}", window).replace("{workspace}", workspace)
+/// The line for the workspace `workspace` created for a window that gets Java.
+fn window_now_has_java_line(workspace: &str) -> String {
+    WINDOW_NOW_HAS_JAVA_LINE.replace("{workspace}", workspace)
 }
 
 /// Waits until the resident of `workspace` answers and only then writes `ready`, which carries the launch's plans folder when it had one.
@@ -794,7 +794,7 @@ pub fn run_numbered_launch_for(
                     // Asked before record_folders moves the window's list: a window whose list sat under the own engine gets the line.
                     let from_own = !window.is_empty() && host.window_folders(crate::door::OWN_ENGINE_NAME, window).is_some();
                     let line = if from_own {
-                        window_now_has_java_line(&basename_of(folders.first().map(String::as_str).unwrap_or("")), &name)
+                        window_now_has_java_line(&name)
                     } else {
                         String::new()
                     };
@@ -1619,7 +1619,9 @@ mod tests {
         assert!(host.window_folders(crate::door::OWN_ENGINE_NAME, "w").is_none(), "no list of the window is left under the own engine");
         let file = host.handoff(&strings(&[folder_s.as_str()])).unwrap();
         assert_eq!(file.state, HandoffState::Ready);
-        assert_eq!(file.message, window_now_has_java_line("QuantefaktWeb", "QuantefaktWeb"));
+        assert!(!WINDOW_NOW_HAS_JAVA_LINE.contains("{window}"), "the line names no window: {WINDOW_NOW_HAS_JAVA_LINE}");
+        assert!(file.message.contains("QuantefaktWeb"), "{:?}", file.message);
+        assert_eq!(file.message, WINDOW_NOW_HAS_JAVA_LINE.replace("{workspace}", "QuantefaktWeb"));
     }
 
     #[test]
@@ -1640,7 +1642,8 @@ mod tests {
         assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
         assert!(host.calls().contains(&format!("add QuantefaktWeb-2 {project}")), "the second name is taken: {:?}", host.calls());
         let file = host.handoff(&strings(&[folder_s.as_str()])).unwrap();
-        assert_eq!(file.message, window_now_has_java_line("QuantefaktWeb", "QuantefaktWeb-2"));
+        assert!(file.message.contains("QuantefaktWeb-2"), "{:?}", file.message);
+        assert_eq!(file.message, WINDOW_NOW_HAS_JAVA_LINE.replace("{workspace}", "QuantefaktWeb-2"));
     }
 
     #[test]
