@@ -327,6 +327,12 @@ pub fn unique_workspace_name(base: &str, taken: &[String]) -> String {
         .expect("an unbounded range has a free name")
 }
 
+fn in_linked_git_worktree(project_path: &str) -> bool {
+    std::path::Path::new(project_path)
+        .ancestors()
+        .any(|dir| std::fs::symlink_metadata(dir.join(".git")).map(|meta| meta.is_file()).unwrap_or(false))
+}
+
 fn basename_of(folder: &str) -> String {
     Path::new(folder.trim())
         .file_name()
@@ -812,7 +818,7 @@ pub fn run_numbered_launch_for(
                 kept
             };
             let unchanged = !window.is_empty() && host.window_folders(&workspace, window).is_some_and(|recorded| normalised(&recorded) == normalised(folders));
-            if !free.is_empty() && unchanged {
+            if !free.is_empty() && unchanged && !free.iter().any(|c| in_linked_git_worktree(&c.project_path)) {
                 match host.add_projects(&workspace, &free) {
                     Err(error) => crate::studio_log::say(&format!("editor launch: the projects of {workspace} could not be added: {error}")),
                     Ok(skipped) => {
@@ -2344,6 +2350,60 @@ mod tests {
         let made = host.workspaces.lock().unwrap().clone();
         let held = &made.iter().find(|(n, _)| n == "W").expect("W still there").1;
         assert!(held.contains(&"/p/n1".to_string()) && held.contains(&"/p/n2".to_string()), "both new projects are in W: {held:?}");
+    }
+
+    #[test]
+    fn a_free_project_in_a_linked_worktree_is_asked_about_and_not_added_silently() {
+        let s = Scratch::new("linked-worktree");
+        let win = s.0.join("win");
+        let (a, wt) = (win.join("a"), win.join("wt"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: /tmp/nowhere").unwrap();
+        let text = |p: &std::path::Path| p.to_string_lossy().to_string();
+        let (win_s, a_s, wt_s) = (text(&win), text(&a), text(&wt));
+        let host = FakeHost::new(&s.0).with_workspace("W", &[a_s.as_str()]).with_scan(&win_s, &[a_s.as_str(), wt_s.as_str()]).script(vec![Readiness::Ready]);
+        host.remember_folders("W", "w", &strings(&[win_s.as_str()]));
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&[win_s.as_str()]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert_eq!(ui.asked.borrow().len(), 1, "the linked worktree is asked about once: {:?}", ui.asked.borrow());
+        assert!(!host.calls().iter().any(|c| c.starts_with("add ")), "nothing is added before the answer: {:?}", host.calls());
+    }
+
+    #[test]
+    fn a_free_project_under_a_git_directory_is_still_added_without_asking() {
+        let s = Scratch::new("git-directory");
+        let win = s.0.join("win");
+        let (a, wt) = (win.join("a"), win.join("wt"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(wt.join(".git")).unwrap();
+        let text = |p: &std::path::Path| p.to_string_lossy().to_string();
+        let (win_s, a_s, wt_s) = (text(&win), text(&a), text(&wt));
+        let host = FakeHost::new(&s.0).with_workspace("W", &[a_s.as_str()]).with_scan(&win_s, &[a_s.as_str(), wt_s.as_str()]).script(vec![Readiness::Ready]);
+        host.remember_folders("W", "w", &strings(&[win_s.as_str()]));
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&[win_s.as_str()]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert!(ui.asked.borrow().is_empty(), "nothing is asked: {:?}", ui.asked.borrow());
+        assert!(host.calls().contains(&format!("add W {wt_s}")), "the project is added silently: {:?}", host.calls());
+    }
+
+    #[test]
+    fn a_path_under_a_git_file_is_a_linked_worktree_and_one_under_a_git_directory_is_not() {
+        let s = Scratch::new("worktree-test");
+        let (file_wt, dir_wt, plain) = (s.0.join("file-wt"), s.0.join("dir-wt"), s.0.join("plain"));
+        std::fs::create_dir_all(file_wt.join("src")).unwrap();
+        std::fs::write(file_wt.join(".git"), "gitdir: /tmp/nowhere").unwrap();
+        std::fs::create_dir_all(dir_wt.join(".git")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        let text = |p: &std::path::Path| p.to_string_lossy().to_string();
+        assert!(in_linked_git_worktree(&text(&file_wt)), "a folder with a .git file is a linked worktree");
+        assert!(in_linked_git_worktree(&text(&file_wt.join("src"))), "a path below it is in the linked worktree");
+        assert!(!in_linked_git_worktree(&text(&dir_wt)), "a .git directory is not a linked worktree");
+        assert!(!in_linked_git_worktree(&text(&plain)), "a path with no .git is not a linked worktree");
     }
 
     #[test]
