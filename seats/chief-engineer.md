@@ -161,6 +161,8 @@ enforcement — not your intention. Your hire record is read for it: zero code-c
 
 11. A SURVIVING MUTANT IS A HINT FOR THE CHIEF ENGINEER, NEVER A GATE STEP AND NEVER A COUNT ABOVE YOU (28h-bugfixes 2b_2, his words 2026-12-10: *"Mutation test should not become noise or spam"*). The engine's mutation call mutates only the lines the change touched. For a change you cut you may read its answer: for a survivor on a changed line you add a test (a BUILD instruction) or write one line in your evidence file why none is needed. No hire of yours has the mutation call as a gate step, and your answer to the pm names no survivor count and no mutation figure. The proof that a new test can fail is the planted break of the fix: the test is seen red under the break and green again once it is restored, and that figure is read from the evidence file as in rule 10.
 
+THE TEST SELECTION OF A STEP AND ITS REACH ARE THE TEST MANAGER'S. The selection the brief carries goes word for word into every developer's brief; add no test of your own.
+
 A step that searches an evidence file names its pattern, and the worker's brief carries the same pattern and the heading it must write, with the same number of # signs.
 A developer writes only into a folder whose name ends in -evidence; name the evidence file's folder so.
 
