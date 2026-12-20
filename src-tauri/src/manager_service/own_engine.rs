@@ -226,6 +226,30 @@ mod tests {
     }
 
     #[test]
+    fn a_window_moved_from_the_own_engine_to_a_new_workspace_keeps_its_list_only_there() {
+        let dir = unique_tempdir("own-move");
+        let service = service_over(&dir);
+        let app = dir.join("app");
+        fs::create_dir_all(app.join("src/main/java")).unwrap();
+        fs::write(app.join("pom.xml"), "<project/>").unwrap();
+        fs::write(app.join("src/main/java/App.java"), "class App {}").unwrap();
+        let app_path = app.display().to_string();
+        let candidates = service.scan_folder_for_projects(&app_path).expect("a candidate");
+        service.editor_add_projects("newws", &candidates).expect("the project is added");
+        let root = service.config_store.get_settings().workspace_root();
+        let workspace_file = fs::read_to_string(root.join("newws").join("workspace.json")).expect("the workspace file");
+        assert!(workspace_file.contains(&app_path), "{workspace_file}");
+        let folders = vec![app_path.clone()];
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w", &folders);
+        let own_list = root.join(OWN_ENGINE_NAME).join(crate::runtime_manager::EDITOR_FOLDERS_DIR).join("w.txt");
+        assert!(own_list.exists(), "the own engine keeps the list first");
+        service.editor_remember_folders("newws", "w", &folders);
+        assert!(!own_list.exists(), "the list is gone from the own engine");
+        assert_eq!(service.editor_window_folders("newws", "w"), Some(folders.clone()));
+        assert_eq!(service.editor_window_folders(OWN_ENGINE_NAME, "w"), None);
+    }
+
+    #[test]
     fn own_engine_prepare_writes_an_empty_workspace_json_in_its_own_folder() {
         let dir = unique_tempdir("own-prepare");
         let service = service_over(&dir);

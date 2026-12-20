@@ -616,12 +616,20 @@ fn serve(host: &dyn EditorHost, ui: &dyn EditorUi, window: &str, launch: u64, fo
     }
     let first = request_start_once(host, workspace);
     if settle_start(host, ui, folders, workspace, pacing, first) {
-        wait_until_ready(host, ui, folders, workspace, plans_folder, pacing);
+        wait_until_ready(host, ui, folders, workspace, plans_folder, pacing, "");
     }
 }
 
+/// The one line the person sees when a window of the own engine gets Java. The text lives only here; the ux seat replaces it later.
+pub const WINDOW_NOW_HAS_JAVA_LINE: &str = "The window {window} now has Java: workspace `{workspace}` created, its engine is starting";
+
+/// The line for a window whose first folder is named `window`, given the workspace `workspace` created for it.
+fn window_now_has_java_line(window: &str, workspace: &str) -> String {
+    WINDOW_NOW_HAS_JAVA_LINE.replace("{window}", window).replace("{workspace}", workspace)
+}
+
 /// Waits until the resident of `workspace` answers and only then writes `ready`, which carries the launch's plans folder when it had one.
-fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String], workspace: &str, plans_folder: Option<&str>, pacing: Pacing) {
+fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String], workspace: &str, plans_folder: Option<&str>, pacing: Pacing, message: &str) {
     let dir = host.handoff_dir();
     let mut waited = Duration::ZERO;
     loop {
@@ -656,7 +664,7 @@ fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String]
                 url,
                 key,
                 state: HandoffState::Ready,
-                message: String::new(),
+                message: message.to_string(),
                 plans_folder: plans_folder.map(str::to_string),
                 project_markers: project_marker_globs(),
             };
@@ -783,6 +791,13 @@ pub fn run_numbered_launch_for(
                         crate::studio_log::say(&format!("editor launch: not registered in {name}: {line}"));
                     }
                     ui.workspaces_changed();
+                    // Asked before record_folders moves the window's list: a window whose list sat under the own engine gets the line.
+                    let from_own = !window.is_empty() && host.window_folders(crate::door::OWN_ENGINE_NAME, window).is_some();
+                    let line = if from_own {
+                        window_now_has_java_line(&basename_of(folders.first().map(String::as_str).unwrap_or("")), &name)
+                    } else {
+                        String::new()
+                    };
                     record_folders(host, window, launch, &name, folders);
                     if !give_plans_folder(host, ui, folders, &name, plans_folder) {
                         drop(create_guard);
@@ -791,7 +806,7 @@ pub fn run_numbered_launch_for(
                     let first = request_start_once(host, &name);
                     drop(create_guard);
                     if settle_start(host, ui, folders, &name, pacing, first) {
-                        wait_until_ready(host, ui, folders, &name, plans_folder, pacing);
+                        wait_until_ready(host, ui, folders, &name, plans_folder, pacing, &line);
                     }
                 }
             }
@@ -1359,7 +1374,7 @@ mod tests {
         let host = FakeHost::new(&s.0).script(vec![Readiness::Ready]);
         let ui = FakeUi::default();
         let folders = strings(&["/a/b", "/c"]);
-        wait_until_ready(&host, &ui, &folders, "shop", None, QUICK);
+        wait_until_ready(&host, &ui, &folders, "shop", None, QUICK, "");
         let path = handoff_path(&s.0, &handoff_id(&folders));
         let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["state"], "ready", "precondition: the launch ended ready");
@@ -1464,6 +1479,8 @@ mod tests {
         }
         fn remember_folders(&self, workspace: &str, window: &str, folders: &[String]) {
             self.remembered.borrow_mut().push(format!("{workspace} {window} {}", folders.join(",")));
+            // The real move: a window's lists live under one workspace only, so recording it there clears it everywhere else.
+            self.recorded.borrow_mut().retain(|(w, win), _| win != window || w == workspace);
             self.recorded.borrow_mut().insert((workspace.to_string(), window.to_string()), folders.to_vec());
         }
         fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
@@ -1580,6 +1597,87 @@ mod tests {
         launch(&host, &ui, &book, &["/p"]);
         let looks = host.seen_at_look.borrow().clone();
         assert_eq!(looks.first(), Some(&None), "the old ready file was removed before the first look: {looks:?}");
+    }
+
+    #[test]
+    fn a_project_in_a_window_of_the_own_engine_creates_its_workspace_and_says_so() {
+        let s = Scratch::new("own-window");
+        let folder = s.0.join("QuantefaktWeb");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder_s = folder.to_string_lossy().to_string();
+        let project = format!("{folder_s}/api");
+        let host = FakeHost::new(&s.0)
+            .with_scan(&folder_s, &[project.as_str()])
+            .script(vec![Readiness::Waiting, Readiness::Ready]);
+        host.remember_folders(crate::door::OWN_ENGINE_NAME, "w", &strings(&[folder_s.as_str()]));
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&[folder_s.as_str()]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert!(host.calls().contains(&format!("add QuantefaktWeb {project}")), "the workspace is created: {:?}", host.calls());
+        assert!(host.calls().contains(&"start QuantefaktWeb".to_string()), "its start is requested: {:?}", host.calls());
+        assert!(host.window_folders(crate::door::OWN_ENGINE_NAME, "w").is_none(), "no list of the window is left under the own engine");
+        let file = host.handoff(&strings(&[folder_s.as_str()])).unwrap();
+        assert_eq!(file.state, HandoffState::Ready);
+        assert_eq!(file.message, window_now_has_java_line("QuantefaktWeb", "QuantefaktWeb"));
+    }
+
+    #[test]
+    fn a_taken_name_gives_the_created_workspace_a_second_name_in_the_line() {
+        let s = Scratch::new("own-window-taken");
+        let folder = s.0.join("QuantefaktWeb");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder_s = folder.to_string_lossy().to_string();
+        let project = format!("{folder_s}/api");
+        let host = FakeHost::new(&s.0)
+            .with_workspace("QuantefaktWeb", &["/elsewhere/z"])
+            .with_scan(&folder_s, &[project.as_str()])
+            .script(vec![Readiness::Waiting, Readiness::Ready]);
+        host.remember_folders(crate::door::OWN_ENGINE_NAME, "w", &strings(&[folder_s.as_str()]));
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&[folder_s.as_str()]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert!(host.calls().contains(&format!("add QuantefaktWeb-2 {project}")), "the second name is taken: {:?}", host.calls());
+        let file = host.handoff(&strings(&[folder_s.as_str()])).unwrap();
+        assert_eq!(file.message, window_now_has_java_line("QuantefaktWeb", "QuantefaktWeb-2"));
+    }
+
+    #[test]
+    fn a_window_not_recorded_under_the_own_engine_is_given_no_line() {
+        let s = Scratch::new("plain-window");
+        let folder = s.0.join("shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder_s = folder.to_string_lossy().to_string();
+        let project = format!("{folder_s}/api");
+        let host = FakeHost::new(&s.0)
+            .with_scan(&folder_s, &[project.as_str()])
+            .script(vec![Readiness::Waiting, Readiness::Ready]);
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&[folder_s.as_str()]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        let file = host.handoff(&strings(&[folder_s.as_str()])).unwrap();
+        assert_eq!(file.state, HandoffState::Ready);
+        assert!(file.message.is_empty(), "no line for a window that was not of the own engine: {:?}", file.message);
+    }
+
+    #[test]
+    fn a_lone_java_file_in_a_window_of_the_own_engine_creates_no_workspace() {
+        let s = Scratch::new("own-lone");
+        let folder = s.0.join("QuantefaktWeb");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder_s = folder.to_string_lossy().to_string();
+        let host = FakeHost::new(&s.0)
+            .with_scan(&folder_s, &[])
+            .script(vec![Readiness::Ready]);
+        host.remember_folders(crate::door::OWN_ENGINE_NAME, "w", &strings(&[folder_s.as_str()]));
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&[folder_s.as_str()]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert!(!host.calls().iter().any(|c| c.starts_with("add ")), "no project is added: {:?}", host.calls());
+        assert!(host.workspaces.borrow().is_empty(), "no workspace is made");
     }
 
     #[test]
