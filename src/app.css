@@ -913,6 +913,10 @@ button:disabled {
   cursor: not-allowed;
 }
 
+.settings-save-footer .save-settings-button.nothing-to-save:disabled {
+  cursor: default;
+}
+
 .list {
   max-height: 56rem;
   overflow-y: auto;

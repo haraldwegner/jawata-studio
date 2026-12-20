@@ -1343,7 +1343,7 @@ impl ConfigStore {
         settings.auto_check_for_updates = input.auto_check_for_updates;
 
         if input.data_root.trim().is_empty() {
-            return Err("dataRoot must not be empty".into());
+            return Err("Data root must not be empty".into());
         }
         settings.data_root = input.data_root.trim().to_string();
         crate::backups::set_backups_root(&settings.data_root);
@@ -3388,6 +3388,37 @@ mod tests {
         let parsed = read_projects(&path).unwrap();
         assert_eq!(parsed.workspaces.len(), 1);
         assert_eq!(sibling_backup_count(&dir), 0, "no orphans → no backup, no rewrite");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_settings_ux_5_an_empty_data_root_is_refused_in_the_labels_words() {
+        let dir = unique_tempdir("save-settings-ux-5");
+        let store = ConfigStore::from_paths(paths_in(&dir)).unwrap();
+        let s = store.get_settings();
+        let input = UpdateSettingsInput {
+            update_policy: s.update_policy.clone(),
+            auto_check_for_updates: s.auto_check_for_updates,
+            data_root: "   ".to_string(),
+            global_runtime_source: s.global_runtime_source.clone(),
+            use_system_tray: s.use_system_tray,
+            autostart_on_boot: s.autostart_on_boot,
+            mcp_client_paths: s.mcp_client_paths.clone(),
+            mcp_merge_mode: s.mcp_merge_mode.clone(),
+            mcp_backup_before_write: s.mcp_backup_before_write,
+            deploy_targets: s.deploy_targets.clone(),
+            release_repo: None,
+            auto_seed_on_deploy: None,
+            experience_store_mode: None,
+            memory_roots: None,
+            backup_retention: None,
+            experience_backup_depth: None,
+            experience_stories_dir: None,
+        };
+        assert_eq!(
+            store.update_settings(input).err(),
+            Some("Data root must not be empty".to_string())
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,12 +1,15 @@
-export function saveSettingsTitle(state: { hydrated: boolean; held: boolean; dirty: boolean }): string {
+export function saveSettingsTitle(state: { hydrated: boolean; held: boolean; dirty: boolean; saving: boolean }): string {
   if (!state.hydrated) {
     return "Held while the settings load";
   }
+  if (state.saving) {
+    return "Saving your changes…";
+  }
   if (state.held) {
-    return "Held while another action runs";
+    return "Wait: another action is still running. Save works again when it ends.";
   }
   if (!state.dirty) {
     return "Nothing to save: no setting has changed";
   }
-  return "Save the changed settings. A workspace uses them at its next start.";
+  return "Save your changes.";
 }

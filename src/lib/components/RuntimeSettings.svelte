@@ -1123,15 +1123,16 @@
 <div class="panel settings-save-footer">
   <div class="settings-save-status-wrap">
     {#if footerStatusText}
-      <span class={`settings-save-status ${visibleSaveStatus}`}>{footerStatusText}</span>
+      <span class={`settings-save-status ${visibleSaveStatus}`} title={footerStatusText}>{footerStatusText}</span>
     {/if}
   </div>
   <button
     class:primary={isDirty && !interactionDisabled}
     class="save-settings-button"
+    class:nothing-to-save={hasHydratedSettings && !disabled && saveStatus !== "saving" && !isDirty}
     disabled={interactionDisabled || !isDirty}
     on:click={handleSave}
-    title={saveSettingsTitle({ held: disabled, hydrated: hasHydratedSettings, dirty: isDirty })}
+    title={saveSettingsTitle({ held: disabled, hydrated: hasHydratedSettings, dirty: isDirty, saving: saveStatus === "saving" })}
     type="button"
   >
     Save settings
