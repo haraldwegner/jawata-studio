@@ -24,6 +24,7 @@
   import { confirmDestructive } from "./lib/dialog";
   import { LOGIN_FAILED_EVENT, loginFailures, type LoginFailure } from "./lib/loginFailures";
   import { loadPinned, savePinned } from "./lib/pinnedWorkspaces";
+  import { heldButtons } from "./lib/holds";
 
   const appStore = createAppStore();
   let managerAppVersion = "";
@@ -192,6 +193,7 @@
         `To only change agent deployment, use the deploy controls instead.`,
     );
   }
+  $: held = heldButtons({ isBusy: $appStore.isBusy, startBusy: $appStore.startBusy, startRunning: $appStore.startRunning, deployBusy: $appStore.deployBusy });
   $: runtimeSource = $appStore.settings?.globalRuntimeSource;
   $: runtimeSubtitle = (() => {
     const ver =
@@ -520,7 +522,7 @@
           <div class="dashboard-column dashboard-column-stack">
             <WorkspaceList
               activeWorkspaceName={activeWorkspaceName}
-              disabled={$appStore.isBusy || $appStore.startBusy}
+              disabled={held.listEdit}
               knownWorkspaces={knownWorkspaces}
               onSelect={activateWorkspace}
               onRename={(oldName, newName) => appStore.renameWorkspaceEntry(oldName, newName)}
@@ -548,7 +550,7 @@
               projectCount={($appStore.projects ?? []).length}
               ready={!!$appStore.settings}
               activeWorkspaceName={activeWorkspaceName}
-              disabled={$appStore.isBusy || $appStore.startBusy}
+              disabled={held.other}
               on:imported={() => appStore.load()}
             />
           </div>
@@ -567,6 +569,8 @@
               startBusy={$appStore.startBusy}
               onSelect={(projectId) => appStore.selectProject(projectId)}
               onStart={(projectId) => appStore.startProject(projectId)}
+              onStartWorkspaces={(workspaceNames) => appStore.startWorkspaces(workspaceNames)}
+              startRunning={$appStore.startRunning ?? false}
               onStartAll={() => appStore.startAllProjects()}
               onStop={(projectId) => appStore.stopProject(projectId)}
               onStopAll={() => appStore.stopAllProjects()}
@@ -626,7 +630,7 @@
       {#if $appStore.settings}
         <RuntimeSettings
           bootstrap={$appStore.bootstrap}
-          disabled={$appStore.isBusy || $appStore.startBusy}
+          disabled={held.other}
           installedRuntime={$appStore.installedRuntime}
           lastCleanupSummary={$appStore.lastCleanupSummary}
           lastServiceProbe={$appStore.lastServiceProbe}
@@ -667,7 +671,7 @@
     <section class="dashboard-main">
       {#if $appStore.settings}
         <MemoryView
-          disabled={$appStore.isBusy || $appStore.startBusy}
+          disabled={held.other}
           settings={$appStore.settings}
           on:refresh={() => appStore.load()}
         />
@@ -682,7 +686,7 @@
     <!-- Sprint 28b (D2/D10): the field view. Passive — it renders the local
          recording and carries the /report tile's two switches. -->
     <section class="dashboard-main">
-      <FieldView disabled={$appStore.isBusy || $appStore.startBusy} />
+      <FieldView disabled={held.other} />
     </section>
   {:else if currentView === 'seats'}
     <!-- Sprint 28g (D19/D20): the seats view. A change is written by the view, then the SEAT
@@ -690,7 +694,7 @@
          rewrote every client's MCP configuration and started a store load per toggle (C11-4). -->
     <section class="dashboard-main">
       <SeatsView
-        disabled={$appStore.isBusy || $appStore.deployBusy || $appStore.startBusy}
+        disabled={held.other || held.deploy}
         on:changed={() => appStore.deploySeats()}
       />
     </section>
@@ -699,7 +703,7 @@
          a deploy runs so the three lines reach the seat files the engine reads. -->
     <section class="dashboard-main">
       <WorkflowView
-        disabled={$appStore.isBusy || $appStore.deployBusy || $appStore.startBusy}
+        disabled={held.other || held.deploy}
         on:changed={() => appStore.deploySeats()}
       />
     </section>

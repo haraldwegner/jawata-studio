@@ -15,7 +15,7 @@
   import { deployStatusLines } from "../deployStatus";
   import { deployLabels } from "../deployLabels";
   import { heldButtons } from "../holds";
-  import { deriveWorkspacePhase, phaseWord, workspaceDetail, type Phase } from "../workspacePhase";
+  import { deriveWorkspacePhase, phaseWord, workspaceWait, type Phase } from "../workspacePhase";
   import { rowUnreadableTitle, unreadableTitle } from "../unreadableTitle";
 
   interface ContextMenuItem {
@@ -79,7 +79,11 @@
   export let deployBusy = false;
   /** B4: a start runs under its own flag; Deploy, Remove, Stop and Stop all stay usable while it runs. */
   export let startBusy = false;
-  $: held = heldButtons({ isBusy: disabled, startBusy, deployBusy });
+  /** The backend's fact that a start runs, read by the status poll. */
+  export let startRunning = false;
+  /** Starts the named workspaces in one backend call; the backend joins a start already running for them. */
+  export let onStartWorkspaces: (workspaceNames: string[]) => void;
+  $: held = heldButtons({ isBusy: disabled, startBusy, startRunning, deployBusy });
   export let deployError: string | undefined;
   export let lastDeployResult: DeployToAgentsResult | undefined;
 
@@ -216,7 +220,7 @@
   }
 
   function bulkStart() {
-    for (const p of selectedProjects) onStart(p.id);
+    onStartWorkspaces([...new Set(selectedProjects.map((p) => p.workspaceName))]);
     clearSelection();
   }
 
@@ -385,13 +389,13 @@
       items: [
         { label: "Start project", disabled: held.start, onSelect: () => onStart(project.id) },
         { label: "Stop project", disabled: held.stop, onSelect: () => onStop(project.id) },
-        { label: "Rename project", disabled: held.other, onSelect: () => startRenameProject(project) },
-        { label: "Move to workspace…", disabled: held.other, onSelect: () => openMoveDropdown(project) },
+        { label: "Rename project", disabled: held.listEdit, onSelect: () => startRenameProject(project) },
+        { label: "Move to workspace…", disabled: held.listEdit, onSelect: () => openMoveDropdown(project) },
         {
           // A project leaves only a stopped workspace (his rule on running workspaces, 2026-10-22).
           label: projectWorkspaceLive ? "Delete project (stop its workspace first)" : "Delete project",
           danger: true,
-          disabled: projectWorkspaceLive || held.other,
+          disabled: projectWorkspaceLive || held.listEdit,
           onSelect: () => onDelete(project.id),
         },
       ],
@@ -411,12 +415,12 @@
       items: [
         { label: "Start workspace", disabled: held.start, onSelect: () => startWorkspace(workspace.projects) },
         { label: "Stop workspace", disabled: held.stop, onSelect: () => stopWorkspace(workspace.projects) },
-        { label: "Rename workspace", disabled: held.other, onSelect: () => startRenameWorkspace(workspace.name) },
+        { label: "Rename workspace", disabled: held.listEdit, onSelect: () => startRenameWorkspace(workspace.name) },
         {
           // A running workspace cannot be deleted (his ruling 2026-10-22): stop it first.
           label: workspaceRuns ? "Delete workspace (stop it first)" : "Delete workspace",
           danger: true,
-          disabled: workspaceRuns || held.other,
+          disabled: workspaceRuns || held.listEdit,
           onSelect: () => handleDeleteWorkspace(workspace.name, workspace.projects.length),
         },
       ],
@@ -568,11 +572,8 @@
   }
 
   function startWorkspace(workspaceProjects: ProjectRecord[]) {
-    // First member triggers the spawn; subsequent members join the
-    // running process (runtime_manager dedupes via membership).
-    for (const project of workspaceProjects) {
-      onStart(project.id);
-    }
+    // One backend call for the workspace: the backend joins its members to one start.
+    onStartWorkspaces([...new Set(workspaceProjects.map((project) => project.workspaceName))]);
   }
 
   function stopWorkspace(workspaceProjects: ProjectRecord[]) {
@@ -649,7 +650,7 @@
         name,
         projects: ws_projects,
         phase: deriveWorkspacePhase(ws_phases),
-        detail: workspaceDetail(ws_projects.map((p) => runtimeStatuses[p.id])),
+        wait: workspaceWait(ws_projects.map((p) => runtimeStatuses[p.id])),
         runningCount: ws_running,
         // Explicitly `=== false`: "not observed" must never read as "unreadable".
         unreadable: workspaceReadable[name] === false,
@@ -730,7 +731,7 @@
       {#if !bulkMoveOpen}
         <button
           class="primary"
-          disabled={held.other}
+          disabled={held.listEdit}
           on:click={() => {
             bulkMoveOpen = true;
             bulkMoveSelection = otherWorkspaces[0] ?? "__new__";
@@ -744,7 +745,7 @@
       {:else}
         <select
           bind:value={bulkMoveSelection}
-          disabled={held.other}
+          disabled={held.listEdit}
           title="Pick the destination workspace"
         >
           {#each otherWorkspaces as ws}
@@ -755,7 +756,7 @@
         {#if bulkMoveSelection === "__new__"}
           <input
             bind:value={bulkMoveNewName}
-            disabled={held.other}
+            disabled={held.listEdit}
             placeholder="New workspace name"
             title="Type the new workspace name. Enter to apply, Esc to cancel."
             on:keydown={(e) => {
@@ -765,7 +766,7 @@
           />
         {/if}
         <button
-          disabled={held.other}
+          disabled={held.listEdit}
           on:click={bulkMoveCommit}
           title="Apply the move to all selected projects"
           type="button"
@@ -773,7 +774,7 @@
           Apply
         </button>
         <button
-          disabled={held.other}
+          disabled={held.listEdit}
           on:click={() => (bulkMoveOpen = false)}
           title="Close the move dropdown without changing the selection"
           type="button"
@@ -861,7 +862,7 @@
                 <button
                   aria-label={`Rename workspace ${workspace.name}`}
                   class="workspace-name"
-                  disabled={held.other}
+                  disabled={held.listEdit}
                   on:click={() => startRenameWorkspace(workspace.name)}
                   title="Click to rename"
                   type="button"
@@ -871,7 +872,7 @@
               {/if}
               <span class={`badge workspace-status ${workspace.phase}`}>
                 <span class={`status-lamp ${workspace.phase}`}></span>
-                {phaseWord(workspace.phase, workspace.detail)}
+                {phaseWord(workspace.phase, workspace.wait)}
               </span>
               {#if workspace.unreadable}
                 <!-- jawata-studio#24. Beside the phase, never instead of it: the
@@ -892,7 +893,7 @@
             <div class="actions workspace-actions">
               {#if workspaceIsUp(workspace.projects, runtimeStatuses)}
                 <button
-                  disabled={held.other}
+                  disabled={held.stop}
                   on:click={() => stopWorkspace(workspace.projects)}
                   title="Stop the jawata process for this workspace"
                   type="button"
@@ -901,7 +902,7 @@
                 </button>
               {:else}
                 <button
-                  disabled={held.other}
+                  disabled={held.start}
                   on:click={() => startWorkspace(workspace.projects)}
                   title="Start the jawata process for this workspace (loads every project under its name)"
                   type="button"
@@ -933,7 +934,7 @@
                   class:selected-row={selectedProjectIds.has(project.id)}
                   class:dragging={draggingProjectIds.has(project.id)}
                   class="project-card nested"
-                  draggable={!held.other}
+                  draggable={!held.listEdit}
                   on:contextmenu={(e) => openProjectContextMenu(e, project)}
                   on:dragstart={(e) => handleProjectDragStart(e, project)}
                   on:dragend={handleProjectDragEnd}
@@ -981,7 +982,7 @@
                           title={`${status?.detail ?? "stopped"}${status?.pid ? `\nprocess id ${status.pid}` : ""}\nRight-click the project for rename, move and delete.`}
                         >
                           <span class={`status-lamp ${status?.phase ?? "stopped"}`}></span>
-                          {phaseWord(status?.phase, status?.detail)}
+                          {phaseWord(status?.phase, status)}
                         </span>
                         {#if unreadableRow}
                           <!-- jawata-studio#37. BESIDE the phase, never instead of it —
@@ -1024,7 +1025,7 @@
                       <span class="move-dropdown-label">Move to:</span>
                       <select
                         bind:value={moveSelection}
-                        disabled={held.other}
+                        disabled={held.listEdit}
                         title="Pick a destination workspace for this project"
                       >
                         {#each otherWorkspaces as ws}
@@ -1035,7 +1036,7 @@
                       {#if moveSelection === "__new__"}
                         <input
                           bind:value={moveNewName}
-                          disabled={held.other}
+                          disabled={held.listEdit}
                           placeholder="New workspace name"
                           title="Name the new workspace. Enter to save, Esc to cancel."
                           on:keydown={(e) => {
@@ -1045,13 +1046,13 @@
                         />
                       {/if}
                       <button
-                        disabled={held.other}
+                        disabled={held.listEdit}
                         on:click={() => commitMove(project)}
                         title="Move this project to the selected workspace"
                         type="button"
                       >Save</button>
                       <button
-                        disabled={held.other}
+                        disabled={held.listEdit}
                         on:click={cancelMove}
                         title="Cancel the move"
                         type="button"

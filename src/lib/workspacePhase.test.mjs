@@ -2,7 +2,7 @@
 // "waiting to start", but the workspace's own word above them still read "stopped".
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deriveWorkspacePhase, phaseWord, workspaceDetail } from "./workspacePhase.ts";
+import { deriveWorkspacePhase, phaseWord, workspaceWait } from "./workspacePhase.ts";
 
 test("a workspace whose projects wait their turn in a fleet start reads waiting to start, not stopped", () => {
   const phase = deriveWorkspacePhase(["queued", "queued"]);
@@ -20,24 +20,51 @@ test("CONTROL: the rest of the rule stands", () => {
   assert.equal(phaseWord(undefined), "stopped");
 });
 
-test("B4: a waiting row's word carries the workspace it waits for and the seconds left", () => {
+test("a waiting row names the workspace it waits for and the seconds left", () => {
   assert.equal(
-    phaseWord("queued", "waiting for orb-strategy, 40 s of 60"),
+    phaseWord("queued", { waitingFor: "orb-strategy", secondsLeft: 40, waitLimitSecs: 60 }),
     "waiting for orb-strategy, 40 s of 60",
-    "the detail of a waiting row is ignored",
+    "the typed fields of the active wait are not shown with their seconds",
   );
-  assert.equal(phaseWord("queued"), "waiting to start", "the word without a detail is unchanged");
-  assert.equal(phaseWord("running", "x"), "running", "a running row keeps its word whatever detail it is given");
+  assert.equal(
+    phaseWord("queued", { waitingFor: "orb-strategy", secondsLeft: null, waitLimitSecs: 60 }),
+    "waiting for orb-strategy",
+    "a row behind the active wait does not name its predecessor without seconds",
+  );
 });
 
-test("a workspace row carries the detail of its waiting project", () => {
+test("a queued row with no wait reads waiting to start", () => {
+  assert.equal(phaseWord("queued", { waitingFor: null }), "waiting to start", "a null wait is not read as waiting to start");
+  assert.equal(phaseWord("queued", {}), "waiting to start", "an empty wait is not read as waiting to start");
+  assert.equal(phaseWord("queued"), "waiting to start", "the word without a wait is unchanged");
+});
+
+test("the text of a detail is not read as the wait", () => {
   assert.equal(
-    workspaceDetail([{ phase: "stopped", detail: "stopped" }, { phase: "queued", detail: "waiting for orb-strategy, 40 s of 60" }]),
-    "waiting for orb-strategy, 40 s of 60",
-    "the detail of the waiting project is not carried to the workspace row",
+    phaseWord("queued", { detail: "waiting for orb-strategy, 40 s of 60" }),
+    "waiting to start",
+    "a detail text starting with waiting for is still read as the wait",
   );
-  assert.equal(workspaceDetail([{ phase: "running", detail: "up" }]), undefined, "a running project's detail is carried to the row");
-  assert.equal(workspaceDetail([undefined]), undefined, "an absent status gives a detail");
-  assert.equal(workspaceDetail([]), undefined, "an empty workspace gives a detail");
-  assert.equal(workspaceDetail([{ phase: "queued", detail: "" }]), undefined, "a queued project with an empty detail gives a detail");
+});
+
+test("a running or stopped row keeps its word whatever wait it is given", () => {
+  assert.equal(phaseWord("running", { waitingFor: "x", secondsLeft: 1, waitLimitSecs: 60 }), "running", "a running row takes the wait's word");
+  assert.equal(phaseWord("stopped", { waitingFor: "x", secondsLeft: 1, waitLimitSecs: 60 }), "stopped", "a stopped row takes the wait's word");
+});
+
+test("a workspace's wait is the typed wait of its first waiting project", () => {
+  assert.deepEqual(
+    workspaceWait([{ phase: "stopped" }, { phase: "queued", waitingFor: "orb-strategy", secondsLeft: 40, waitLimitSecs: 60 }]),
+    { waitingFor: "orb-strategy", secondsLeft: 40, waitLimitSecs: 60 },
+    "the typed wait of the waiting project is not carried to the workspace row",
+  );
+  assert.equal(
+    workspaceWait([{ phase: "running", waitingFor: "x", secondsLeft: 1, waitLimitSecs: 60 }]),
+    undefined,
+    "a running project's wait is carried to the row",
+  );
+  assert.equal(workspaceWait([undefined]), undefined, "an absent status gives a wait");
+  assert.equal(workspaceWait([]), undefined, "an empty workspace gives a wait");
+  assert.equal(workspaceWait([{ phase: "queued", waitingFor: null }]), undefined, "a queued project with no wait gives a wait");
+  assert.equal(workspaceWait([{ phase: "queued", waitingFor: "" }]), undefined, "a queued project with an empty wait gives a wait");
 });

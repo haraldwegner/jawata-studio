@@ -19,16 +19,30 @@ export function deriveWorkspacePhase(phases: Phase[]): Phase {
   return "stopped";
 }
 
-/** The word a row shows for a phase: a workspace waiting its turn in a fleet start reads as the tray says it ("waiting to start"). */
-export function phaseWord(phase: string | undefined, detail?: string): string {
-  if (phase === "queued" && detail && detail.startsWith("waiting for ")) return detail;
+/** The wait of a workspace queued in a fleet start, from the status's typed fields (R-A7; the detail text is never parsed). */
+export interface Wait {
+  waitingFor?: string | null;
+  secondsLeft?: number | null;
+  waitLimitSecs?: number | null;
+}
+
+/** The word a row shows for a phase: a queued row names the workspace it waits for, with the seconds left when it is the active wait; else "waiting to start". */
+export function phaseWord(phase: string | undefined, wait?: Wait): string {
+  if (phase === "queued" && wait?.waitingFor) {
+    if (typeof wait.secondsLeft === "number" && typeof wait.waitLimitSecs === "number") {
+      return `waiting for ${wait.waitingFor}, ${wait.secondsLeft} s of ${wait.waitLimitSecs}`;
+    }
+    return `waiting for ${wait.waitingFor}`;
+  }
   return phase === "queued" ? "waiting to start" : (phase ?? "stopped");
 }
 
-/** The detail a workspace row carries: the detail of its first waiting project that has one. */
-export function workspaceDetail(statuses: ({ phase?: string; detail?: string } | undefined)[]): string | undefined {
+/** The wait a workspace row carries: the typed wait of its first waiting project that names one. */
+export function workspaceWait(statuses: ({ phase?: string } & Wait | undefined)[]): Wait | undefined {
   for (const status of statuses) {
-    if (status?.phase === "queued" && status.detail) return status.detail;
+    if (status?.phase === "queued" && status.waitingFor) {
+      return { waitingFor: status.waitingFor, secondsLeft: status.secondsLeft, waitLimitSecs: status.waitLimitSecs };
+    }
   }
   return undefined;
 }

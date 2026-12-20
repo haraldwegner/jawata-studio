@@ -305,6 +305,16 @@ Active Connections\r
     }
 }
 
+/// Whether a workspace's engine is up, still coming up, or has stopped or failed (C1.1-4 F1). The wait before the next workspace and
+/// the editor both read it: an engine is `Ready` only with its READY line, never on the phase word alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineReadiness {
+    Ready,
+    Coming,
+    Stopped,
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RuntimePhase {
@@ -313,7 +323,7 @@ pub enum RuntimePhase {
     Running,
     Failed,
     /// 28h-bugfixes 2b_0 S4: stopped, and waiting its turn in a fleet start, which brings the workspaces up one at a time. Only
-    /// what the screens read carries it ([`RuntimeStatusRecord::read_with_the_queue`]); the one place a status is stored
+    /// what the screens read carries it ([`RuntimeStatusRecord::read_with_the_queue_waits`]); the one place a status is stored
     /// (`persist_snapshot`) stores it as stopped, so no snapshot ever holds it; and it is not live, since nothing of the workspace runs yet.
     Queued,
 }
@@ -360,12 +370,25 @@ pub struct RuntimeStatusRecord {
     /// runtime-state.json files (pre-v0.14.0) deserialize cleanly.
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// Sprint 4 R-A7: the wait of a queued row as typed fields (the workspace waited for, the seconds left, the limit).
+    /// None for a status that waits for nothing; never stored (`persist_snapshot` clears it).
+    #[serde(default)]
+    pub wait: Option<StatusWait>,
+}
+
+/// The wait a queued row reads, as typed fields: serialized as `waitingFor`, `secondsLeft` and `waitLimitSecs` (R-A7).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusWait {
+    pub waiting_for: String,
+    pub seconds_left: Option<u64>,
+    pub limit_secs: u64,
 }
 
 impl Serialize for RuntimeStatusRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut record = serializer.serialize_struct("RuntimeStatusRecord", 13)?;
+        let mut record = serializer.serialize_struct("RuntimeStatusRecord", 16)?;
         record.serialize_field("projectId", &self.project_id)?;
         record.serialize_field("phase", &self.phase)?;
         record.serialize_field("live", &self.phase.is_live())?;
@@ -379,6 +402,9 @@ impl Serialize for RuntimeStatusRecord {
         record.serialize_field("serviceMode", &self.service_mode)?;
         record.serialize_field("detail", &self.detail)?;
         record.serialize_field("exitCode", &self.exit_code)?;
+        record.serialize_field("waitingFor", &self.wait.as_ref().map(|wait| &wait.waiting_for))?;
+        record.serialize_field("secondsLeft", &self.wait.as_ref().and_then(|wait| wait.seconds_left))?;
+        record.serialize_field("waitLimitSecs", &self.wait.as_ref().map(|wait| wait.limit_secs))?;
         record.end()
     }
 }
@@ -421,18 +447,8 @@ impl RuntimeStatusRecord {
             runtime_label,
             detail,
             exit_code: None,
+            wait: None,
         }
-    }
-
-    /// This status as a screen reads it while a fleet start holds `queued` (28h-bugfixes 2b_0 S4, 28hb-106): a stopped project
-    /// whose workspace waits its turn reads [`RuntimePhase::Queued`], in the words the tray uses for it. Any other phase speaks
-    /// for itself: one that runs, starts or failed is not waiting, whatever the queue says.
-    pub fn read_with_the_queue(mut self, queued: &[String]) -> Self {
-        if self.phase == RuntimePhase::Stopped && queued.iter().any(|waiting| waiting == &self.workspace_name) {
-            self.phase = RuntimePhase::Queued;
-            self.detail = crate::field_view::QUEUED_DETAIL.to_string();
-        }
-        self
     }
 
     /// This status as a screen reads it while a fleet start holds the waits in `waits` (B4): a stopped workspace that waits
@@ -444,7 +460,17 @@ impl RuntimeStatusRecord {
                 self.detail = if wait.waiting_for.is_empty() {
                     crate::field_view::QUEUED_DETAIL.to_string()
                 } else {
-                    crate::manager_service::wait_row_text(&wait.waiting_for, wait.left_secs, wait.limit_secs)
+                    wait.row_text()
+                };
+                // R-A7: the same wait as typed fields, for the screen to read beside the detail text.
+                self.wait = if wait.waiting_for.is_empty() {
+                    None
+                } else {
+                    Some(StatusWait {
+                        waiting_for: wait.waiting_for.clone(),
+                        seconds_left: wait.left_secs,
+                        limit_secs: wait.limit_secs,
+                    })
                 };
             }
         }
@@ -457,8 +483,19 @@ impl RuntimeStatusRecord {
 pub struct QueueWait {
     pub workspace: String,
     pub waiting_for: String,
-    pub left_secs: u64,
+    /// Some(seconds left) for the active row; None for a row behind it, which names its predecessor only (R-A8).
+    pub left_secs: Option<u64>,
     pub limit_secs: u64,
+}
+
+impl QueueWait {
+    /// The status detail of a waiting row: the workspace it waits for, with the seconds LEFT of the limit on the active row only (B4, R-A8).
+    pub fn row_text(&self) -> String {
+        match self.left_secs {
+            None => format!("waiting for {}", self.waiting_for),
+            Some(left) => format!("waiting for {}, {} s of {}", self.waiting_for, left, self.limit_secs),
+        }
+    }
 }
 
 /// Reference to a project's runtime — identifies which workspace process
@@ -1055,6 +1092,7 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail: "Process launched. Waiting for fork READY line on stdout.".into(),
             exit_code: None,
+            wait: None,
         };
 
         let mut members = HashSet::new();
@@ -1233,6 +1271,7 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail,
             exit_code: None,
+            wait: None,
         };
 
         self.persist_snapshot(status.clone())?;
@@ -1266,6 +1305,24 @@ impl RuntimeManager {
             .filter(|(_, handle)| !handle.ready.load(Ordering::Acquire))
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    /// Whether the workspace's engine is up (C1.1-4 F1): `Ready` only when its phase is Running and its READY line came (the
+    /// ready flag). The 2 s phase guess is not read as up here, so the wait before the next workspace and the editor cannot
+    /// end on it.
+    pub fn engine_readiness(&self, reference: &RuntimeReference) -> EngineReadiness {
+        let status = match self.get_runtime_status(reference) {
+            Ok(status) => status,
+            Err(error) => return EngineReadiness::Failed(error),
+        };
+        match status.phase {
+            RuntimePhase::Failed => EngineReadiness::Failed(status.detail),
+            RuntimePhase::Running if !self.workspaces_not_yet_ready().iter().any(|w| w == &reference.workspace_name) => {
+                EngineReadiness::Ready
+            }
+            RuntimePhase::Stopped | RuntimePhase::Queued => EngineReadiness::Stopped,
+            _ => EngineReadiness::Coming,
+        }
     }
 
     pub fn stop_workspace_runtime(&self, workspace_name: &str) -> Result<(), String> {
@@ -1355,6 +1412,7 @@ impl RuntimeManager {
                 service_mode: "manager-process".into(),
                 detail: "Runtime has not been started yet.".into(),
                 exit_code: None,
+                wait: None,
             }))
     }
 
@@ -1788,6 +1846,7 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail: detail.into(),
             exit_code: None,
+            wait: None,
         }
     }
 
@@ -1830,6 +1889,7 @@ impl RuntimeManager {
                 service_mode: "manager-process".into(),
                 detail,
                 exit_code,
+                wait: None,
             };
             self.persist_snapshot(failed)?;
             return Ok(None);
@@ -1862,6 +1922,7 @@ impl RuntimeManager {
             detail: "Joined live workspace runtime; tools/list reflects current workspace.json."
                 .into(),
             exit_code: None,
+            wait: None,
         };
         drop(handles);
         self.persist_snapshot(status.clone())?;
@@ -1902,6 +1963,7 @@ impl RuntimeManager {
                 service_mode: "manager-process".into(),
                 detail,
                 exit_code,
+                wait: None,
             };
             handles.remove(&reference.workspace_name);
             drop(handles);
@@ -1911,7 +1973,8 @@ impl RuntimeManager {
 
         // Sprint 15 Stage 10: same precedence as try_join_running_workspace —
         // ready-signal first, then the 2s legacy heuristic for stub-command
-        // test paths.
+        // test paths. The 2s guess serves stub commands and is never read as "up":
+        // the wait and the editor ask `engine_readiness`, which needs the ready flag.
         let phase = if handle.ready.load(Ordering::Acquire) {
             RuntimePhase::Running
         } else if handle.started_at.elapsed() < Duration::from_secs(2) {
@@ -1932,6 +1995,7 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail: "Live workspace runtime.".into(),
             exit_code: None,
+            wait: None,
         };
         Ok(Some(status))
     }
@@ -1942,6 +2006,8 @@ impl RuntimeManager {
         if status.phase == RuntimePhase::Queued {
             status.phase = RuntimePhase::Stopped;
         }
+        // R-A7: a wait is a reading of the moment; nothing stored carries one.
+        status.wait = None;
         let snapshots = {
             let mut snapshots = self
                 .snapshots
@@ -2253,6 +2319,7 @@ mod tests {
             service_mode: "manager-process".into(),
             detail: "d".into(),
             exit_code: Some(3),
+            wait: None,
         }
     }
 
@@ -2264,6 +2331,71 @@ mod tests {
         let _ = manager.persist_snapshot(record_in(RuntimePhase::Queued));
         let stored = manager.snapshots.lock().unwrap().get("p-1").map(|s| s.phase.clone());
         assert_eq!(Some(RuntimePhase::Stopped), stored, "a queued status was stored as it is: a later reader would take it for stored state");
+    }
+
+    /// R-A8: a row behind the active wait names its predecessor and carries no seconds.
+    #[test]
+    fn a_row_behind_the_active_wait_reads_waiting_for_its_predecessor_without_seconds() {
+        let row = QueueWait { workspace: "second-ws".into(), waiting_for: "first-ws".into(), left_secs: None, limit_secs: 60 };
+        assert_eq!(row.row_text(), "waiting for first-ws", "a row behind the active wait has no seconds");
+    }
+
+    /// R-A8: the active row reads its workspace and its seconds left.
+    #[test]
+    fn the_active_row_reads_waiting_for_with_the_seconds_left() {
+        let row = QueueWait { workspace: "patterns".into(), waiting_for: "orb-strategy".into(), left_secs: Some(40), limit_secs: 60 };
+        assert_eq!(row.row_text(), "waiting for orb-strategy, 40 s of 60", "the active row names its seconds left of the limit");
+    }
+
+    /// R-A7: the wait of a queued row is typed fields in its serialized status, not a text prefix.
+    #[test]
+    fn a_waiting_status_serializes_the_wait_as_typed_fields() {
+        let stopped = record_in(RuntimePhase::Stopped);
+        let wait = QueueWait {
+            workspace: stopped.workspace_name.clone(),
+            waiting_for: "orb-strategy".into(),
+            left_secs: Some(40),
+            limit_secs: 60,
+        };
+        let json = serde_json::to_value(stopped.read_with_the_queue_waits(&[wait])).unwrap();
+        assert_eq!(json["phase"], "queued", "{json}");
+        assert_eq!(json["waitingFor"], "orb-strategy", "{json}");
+        assert_eq!(json["secondsLeft"], 40, "{json}");
+        assert_eq!(json["waitLimitSecs"], 60, "{json}");
+    }
+
+    #[test]
+    fn a_status_that_waits_for_nothing_serializes_null_wait_fields() {
+        let json = serde_json::to_value(record_in(RuntimePhase::Stopped)).unwrap();
+        assert!(json["waitingFor"].is_null(), "{json}");
+        assert!(json["secondsLeft"].is_null(), "{json}");
+        assert!(json["waitLimitSecs"].is_null(), "{json}");
+    }
+
+    #[test]
+    fn a_status_stored_without_the_wait_fields_still_reads() {
+        let mut value = serde_json::to_value(record_in(RuntimePhase::Stopped)).unwrap();
+        let object = value.as_object_mut().unwrap();
+        for key in ["waitingFor", "secondsLeft", "waitLimitSecs"] {
+            object.remove(key);
+        }
+        let read: RuntimeStatusRecord = serde_json::from_value(value).expect("an older status reads");
+        assert!(read.wait.is_none(), "an older status reads with no wait");
+    }
+
+    /// R-A7: a wait is a reading of the moment, so the snapshot the manager stores never holds one.
+    #[test]
+    fn a_queued_status_is_never_stored_with_its_wait() {
+        let manager = RuntimeManager::new(fake_paths());
+        let mut queued = record_in(RuntimePhase::Queued);
+        queued.wait = Some(StatusWait {
+            waiting_for: "orb-strategy".into(),
+            seconds_left: Some(40),
+            limit_secs: 60,
+        });
+        let _ = manager.persist_snapshot(queued);
+        let stored = manager.snapshots.lock().unwrap().get("p-1").map(|s| (s.phase.clone(), s.wait.is_none()));
+        assert_eq!(Some((RuntimePhase::Stopped, true)), stored, "a stored snapshot holds a wait");
     }
 
     #[test]

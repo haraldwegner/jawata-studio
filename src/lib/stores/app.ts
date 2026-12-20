@@ -38,7 +38,7 @@ import {
   type ProjectResolution,
   projectPathKey,
   resolutionStatus,
-  workspaceReadability} from "../api/tauri";
+  workspaceReadability, startWorkspaces as startWorkspacesCommand, fleetStartRunning} from "../api/tauri";
 import { BUDGET_MS, runBusy } from "../busy";
 
 interface AppState extends Partial<ManagerDashboard> {
@@ -46,6 +46,8 @@ interface AppState extends Partial<ManagerDashboard> {
   isBusy: boolean;
   /** B4: a start runs under its own flag, so Deploy, Remove, Stop and Stop all stay usable while it waits. */
   startBusy: boolean;
+  /** The backend's fact that a start runs, read by the status poll (refreshAllProjectStatuses). */
+  startRunning?: boolean;
   error?: string;
   settingsSaveStatus?: "idle" | "saving" | "success" | "error";
   settingsSaveMessage?: string;
@@ -402,6 +404,11 @@ export function createAppStore() {
     await startAction("Starting all services", BUDGET_MS.fleet, startAllRuntimes, syncDashboard);
   }
 
+  /** One backend call for the named workspaces; the backend starts them or joins the start already running for them. */
+  async function startWorkspaces(workspaceNames: string[]) {
+    await startAction("Starting the workspaces", BUDGET_MS.fleet, () => startWorkspacesCommand(workspaceNames), syncDashboard);
+  }
+
   async function stopAllProjects() {
     await busyAction("Stopping all services", BUDGET_MS.fleet, stopAllRuntimes, syncDashboard);
   }
@@ -526,6 +533,14 @@ export function createAppStore() {
         warnings = undefined;
       }
 
+      // The backend's own fact that a start runs; a failed read leaves the previous answer standing.
+      let running: boolean | undefined;
+      try {
+        running = await fleetStartRunning();
+      } catch (e) {
+        console.error("fleet start poll failed", e);
+      }
+
       update((state) => {
         const currentIds = new Set((state.projects ?? []).map((project) => project.id));
         const runtimeStatuses = { ...(state.runtimeStatuses ?? {}) };
@@ -537,6 +552,7 @@ export function createAppStore() {
         return {
           ...state,
           runtimeStatuses,
+          startRunning: running ?? state.startRunning,
           workspaceReadable: readable ?? state.workspaceReadable ?? {},
           // A failed poll leaves the previous answer standing rather than inventing
           // "everything is fine" — the same discipline the readability poll above uses.
@@ -660,6 +676,7 @@ export function createAppStore() {
     downloadLatestRuntime,
     startProject,
     startAllProjects,
+    startWorkspaces,
     stopAllProjects,
     reloadAllProjects,
     stopProject,

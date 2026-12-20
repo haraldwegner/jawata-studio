@@ -1032,6 +1032,8 @@ pub fn run() {
             commands::rename_project,
             commands::delete_project,
             commands::start_all_runtimes,
+            commands::start_workspaces,
+            commands::fleet_start_running,
             commands::stop_all_runtimes,
             commands::reload_all_runtimes,
             commands::set_autostart_on_boot,
@@ -2525,9 +2527,10 @@ mod tray_icon_tests {
 mod ui_thread_tests {
     /// The fleet methods that sleep or poll. A call to one of them from a synchronous command or
     /// from inside the tray's menu handler is a call that blocks the thread the UI runs on.
-    const WAITING_FLEET_CALLS: [&str; 3] = [
+    const WAITING_FLEET_CALLS: [&str; 4] = [
         "manager_service.start_all_runtimes(",
         "manager_service.reload_all_runtimes(",
+        "manager_service.start_workspaces(",
         "manager_service.stop_all_runtimes(",
     ];
 
@@ -2581,7 +2584,7 @@ mod ui_thread_tests {
             if *is_async {
                 continue;
             }
-            for call in &WAITING_FLEET_CALLS[..2] {
+            for call in &WAITING_FLEET_CALLS[..3] {
                 assert!(
                     !body.contains(call),
                     "the command `{name}` is synchronous and calls `{call}` — a synchronous command \
