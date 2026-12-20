@@ -178,6 +178,15 @@ pub struct Handoff {
     /// The plans folder set for the workspace, written with `ready` only when the launch carried one.
     #[serde(rename = "plansFolder", default, skip_serializing_if = "Option::is_none")]
     pub plans_folder: Option<String>,
+    /// The globs of the project markers (`**/pom.xml`, `**/src/main/java`, ...) of the table, written by every state;
+    /// read with an empty list from a file an older studio wrote.
+    #[serde(rename = "projectMarkers", default)]
+    pub project_markers: Vec<String>,
+}
+
+/// The globs a handoff carries: `**/` and the path of each entry of the project-marker table, in the table's order.
+fn project_marker_globs() -> Vec<String> {
+    crate::manager_service::PROJECT_MARKERS.iter().map(|m| format!("**/{}", m.path)).collect()
 }
 
 impl Handoff {
@@ -190,6 +199,7 @@ impl Handoff {
             state,
             message: message.to_string(),
             plans_folder: None,
+            project_markers: project_marker_globs(),
         }
     }
 }
@@ -640,6 +650,7 @@ fn wait_until_ready(host: &dyn EditorHost, ui: &dyn EditorUi, folders: &[String]
                 state: HandoffState::Ready,
                 message: String::new(),
                 plans_folder: plans_folder.map(str::to_string),
+                project_markers: project_marker_globs(),
             };
             if let Err(error) = write_handoff(&dir, &ready) {
                 crate::studio_log::say(&format!("editor launch: {error}"));
@@ -1222,6 +1233,7 @@ mod tests {
             plans_folder: None,
             state,
             message: String::new(),
+            project_markers: project_marker_globs(),
         }
     }
 
@@ -1234,7 +1246,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             value,
-            serde_json::json!({"folders": ["/a/b", "/c"], "workspace": "shop", "url": "http://127.0.0.1:7001", "key": "k-1", "state": "ready", "message": ""})
+            serde_json::json!({"folders": ["/a/b", "/c"], "workspace": "shop", "url": "http://127.0.0.1:7001", "key": "k-1", "state": "ready", "message": "", "projectMarkers": expected_project_markers()})
         );
         for (state, word) in [
             (HandoffState::Ready, "ready"),
@@ -1282,6 +1294,40 @@ mod tests {
         let fresh = Scratch::new("mode-fresh");
         let made = write_handoff(&fresh.0, &sample(HandoffState::Ready)).unwrap();
         assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    /// The globs the handoff must carry, rendered from the table (the test holds no copy of the marker names).
+    fn expected_project_markers() -> Vec<String> {
+        crate::manager_service::PROJECT_MARKERS.iter().map(|m| format!("**/{}", m.path)).collect()
+    }
+
+    #[test]
+    fn handoff_carries_project_markers_on_a_none_handoff() {
+        let s = Scratch::new("markers-none");
+        let path = write_handoff(&s.0, &Handoff::waiting(&strings(&["/docs"]), "", HandoffState::None, "")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["projectMarkers"], serde_json::json!(expected_project_markers()), "a none handoff carries the globs rendered from the table");
+    }
+
+    #[test]
+    fn handoff_carries_project_markers_on_a_ready_handoff() {
+        let s = Scratch::new("markers-ready");
+        let host = FakeHost::new(&s.0).script(vec![Readiness::Ready]);
+        let ui = FakeUi::default();
+        let folders = strings(&["/a/b", "/c"]);
+        wait_until_ready(&host, &ui, &folders, "shop", None, QUICK);
+        let path = handoff_path(&s.0, &handoff_id(&folders));
+        let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["state"], "ready", "precondition: the launch ended ready");
+        assert_eq!(value["projectMarkers"], serde_json::json!(expected_project_markers()), "a ready handoff carries the globs rendered from the table");
+    }
+
+    #[test]
+    fn an_older_handoff_without_project_markers_still_reads() {
+        let older = r#"{"folders":["/a/b"],"workspace":"shop","url":"","key":"","state":"ready","message":""}"#;
+        let read: Handoff = serde_json::from_str(older).unwrap();
+        assert_eq!(read.workspace, "shop");
+        assert_eq!(serde_json::to_value(&read).unwrap()["projectMarkers"], serde_json::json!([]), "an older file reads with an empty list");
     }
 
     // ----- the rule, run against a fake studio -----
