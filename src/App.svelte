@@ -523,6 +523,7 @@
             <WorkspaceList
               activeWorkspaceName={activeWorkspaceName}
               disabled={held.listEdit}
+              navDisabled={held.other}
               knownWorkspaces={knownWorkspaces}
               onSelect={activateWorkspace}
               onRename={(oldName, newName) => appStore.renameWorkspaceEntry(oldName, newName)}

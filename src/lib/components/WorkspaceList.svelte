@@ -16,6 +16,9 @@
   export let runtimeStatuses: Record<string, RuntimeStatusRecord> = {};
   export let activeWorkspaceName: string;
   export let disabled = false;
+  /** Holds only the controls that change nothing a running start walks: the row's switch button and "+ New workspace…".
+   * `disabled` keeps Rename, Delete, Delete all and the context menu. */
+  export let navDisabled = false;
   export let onSelect: (workspaceName: string) => void;
   /** Optional: rename a workspace on the left. When omitted the icon
    * is hidden. */
@@ -258,7 +261,7 @@
         >
           <button
             class="workspace-row-select"
-            disabled={disabled}
+            disabled={navDisabled}
             on:click={() => onSelect(ws.name)}
             title="Switch to this workspace (right-click for actions)"
             type="button"
@@ -354,7 +357,7 @@
   {#if !isCreating}
     <button
       class="workspace-add"
-      disabled={disabled}
+      disabled={navDisabled}
       on:click={startCreate}
       on:contextmenu|preventDefault|stopPropagation
       title="Create a new empty workspace"

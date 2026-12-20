@@ -8,6 +8,7 @@ const appSource = readFileSync(new URL("./stores/app.ts", import.meta.url), "utf
 const listSource = readFileSync(new URL("./components/ProjectList.svelte", import.meta.url), "utf8");
 const pageSource = readFileSync(new URL("../App.svelte", import.meta.url), "utf8");
 const tauriSource = readFileSync(new URL("./api/tauri.ts", import.meta.url), "utf8");
+const workspaceListSource = readFileSync(new URL("./components/WorkspaceList.svelte", import.meta.url), "utf8");
 
 // The body of the function `name` (plain or async) up to the next function in the same source.
 function functionAny(source, name) {
@@ -22,6 +23,13 @@ function elementAround(needle) {
   const at = listSource.indexOf(needle);
   assert.notEqual(at, -1, `${needle} is not in ProjectList.svelte`);
   return listSource.slice(listSource.lastIndexOf("<", at), at + 250);
+}
+
+// The markup from the <button that holds `needle` up to the first type="button" after it, in WorkspaceList.svelte.
+function workspaceButtonAround(needle) {
+  const at = workspaceListSource.indexOf(needle);
+  assert.notEqual(at, -1, `${needle} is not in WorkspaceList.svelte`);
+  return workspaceListSource.slice(workspaceListSource.lastIndexOf("<button", at), workspaceListSource.indexOf('type="button"', at));
 }
 
 // The context-menu entry whose label is `needle`, up to its onSelect.
@@ -147,6 +155,23 @@ test("the page's buttons read the holds the main's reading names", () => {
     assert.notEqual(at, -1, `${tag} is not in App.svelte`);
     assert.match(pageSource.slice(at, at + 200), /disabled=\{held\.other \|\| held\.deploy\}/, `${tag} is not given held.other || held.deploy`);
   }
+});
+
+test("the workspace list holds only Rename, Delete and the context menu while a start runs", () => {
+  assert.match(workspaceButtonAround("on:click={() => onSelect(ws.name)}"), /disabled=\{navDisabled\}/, "the workspace row's select button is not held by navDisabled");
+  assert.doesNotMatch(workspaceButtonAround("on:click={() => onSelect(ws.name)}"), /disabled=\{disabled\}/, "the workspace row's select button is still held by disabled");
+  assert.match(workspaceButtonAround("on:click={startCreate}"), /disabled=\{navDisabled\}/, '"+ New workspace" is not held by navDisabled');
+  assert.doesNotMatch(workspaceButtonAround("on:click={startCreate}"), /disabled=\{disabled\}/, '"+ New workspace" is still held by disabled');
+  assert.match(workspaceButtonAround("on:click|stopPropagation={() => promptRename(ws.name)}"), /disabled=\{disabled\}/, "Rename is not held by disabled");
+  assert.match(workspaceButtonAround("on:click|stopPropagation={() => confirmDelete(ws.name, ws.count)}"), /disabled=\{disabled \|\| ws\.live > 0\}/, "Delete is not held by disabled");
+  assert.match(workspaceListSource, /export let navDisabled = false;/, "WorkspaceList does not declare navDisabled");
+  const list = pageSource.indexOf("<WorkspaceList");
+  assert.notEqual(list, -1, "WorkspaceList is not in App.svelte");
+  const window = pageSource.slice(list, list + 200);
+  assert.match(window, /navDisabled=\{held\.other\}/, "WorkspaceList is not given navDisabled=held.other");
+  assert.doesNotMatch(window, /navDisabled=\{held\.listEdit\}/, "WorkspaceList is given navDisabled=held.listEdit");
+  assert.match(window, /disabled=\{held\.listEdit\}/, "WorkspaceList is not given disabled=held.listEdit");
+  assert.match(functionAny(workspaceListSource, "openWorkspaceContextMenu"), /if \(disabled\) return;/, "the context menu does not return on disabled");
 });
 
 test("the workspace row's Stop and Start read their own holds", () => {
