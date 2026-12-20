@@ -917,6 +917,10 @@ button:disabled {
   cursor: default;
 }
 
+.settings-save-footer .save-settings-button.saving-now:disabled {
+  cursor: progress;
+}
+
 .list {
   max-height: 56rem;
   overflow-y: auto;

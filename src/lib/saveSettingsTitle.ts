@@ -1,6 +1,6 @@
 export function saveSettingsTitle(state: { hydrated: boolean; held: boolean; dirty: boolean; saving: boolean }): string {
   if (!state.hydrated) {
-    return "Held while the settings load";
+    return "Wait: the settings are still loading.";
   }
   if (state.saving) {
     return "Saving your changes…";

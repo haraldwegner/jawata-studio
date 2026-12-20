@@ -49,3 +49,15 @@ test("save-settings ux 4: the footer status line has its text as its mouseover",
     "footer status span does not carry title={footerStatusText}",
   );
 });
+
+test("save-settings ux 6: during his own save the disabled button has the progress cursor", () => {
+  assert.ok(
+    buttonBlock().includes('class:saving-now={saveStatus === "saving"}'),
+    'button block does not carry class:saving-now={saveStatus === "saving"}',
+  );
+  const rule = ".settings-save-footer .save-settings-button.saving-now:disabled {";
+  const at = css.indexOf(rule);
+  assert.ok(at >= 0, "app.css has no saving-now:disabled rule");
+  const body = css.slice(at, css.indexOf("}", at));
+  assert.ok(body.includes("cursor: progress"), "saving-now rule does not set cursor: progress");
+});

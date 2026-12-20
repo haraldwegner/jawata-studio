@@ -1491,7 +1491,7 @@ fn validate_runtime_source(runtime_source: &RuntimeSource) -> Result<(), String>
     match runtime_source {
         RuntimeSource::Managed => Ok(()),
         RuntimeSource::LocalJar { jar_path } => {
-            validate_non_empty("runtimeSource.jarPath", jar_path)
+            validate_non_empty("Local JAWATA JAR path", jar_path)
         }
     }
 }
@@ -1522,7 +1522,7 @@ fn sanitize_release_repo(input: String) -> Result<String, String> {
         || trimmed.ends_with('/')
     {
         return Err(format!(
-            "releaseRepo must be of the form '<owner>/<repo>'; got '{trimmed}'"
+            "Custom repo must be of the form '<owner>/<repo>'; got '{trimmed}'"
         ));
     }
     Ok(trimmed.to_string())
@@ -3418,6 +3418,70 @@ mod tests {
         assert_eq!(
             store.update_settings(input).err(),
             Some("Data root must not be empty".to_string())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_settings_last_1_an_empty_jar_path_is_refused_in_the_labels_words() {
+        let dir = unique_tempdir("save-settings-last-1");
+        let store = ConfigStore::from_paths(paths_in(&dir)).unwrap();
+        let s = store.get_settings();
+        let input = UpdateSettingsInput {
+            update_policy: s.update_policy.clone(),
+            auto_check_for_updates: s.auto_check_for_updates,
+            data_root: s.data_root.clone(),
+            global_runtime_source: RuntimeSource::LocalJar {
+                jar_path: "   ".to_string(),
+            },
+            use_system_tray: s.use_system_tray,
+            autostart_on_boot: s.autostart_on_boot,
+            mcp_client_paths: s.mcp_client_paths.clone(),
+            mcp_merge_mode: s.mcp_merge_mode.clone(),
+            mcp_backup_before_write: s.mcp_backup_before_write,
+            deploy_targets: s.deploy_targets.clone(),
+            release_repo: None,
+            auto_seed_on_deploy: None,
+            experience_store_mode: None,
+            memory_roots: None,
+            backup_retention: None,
+            experience_backup_depth: None,
+            experience_stories_dir: None,
+        };
+        assert_eq!(
+            store.update_settings(input).err(),
+            Some("Local JAWATA JAR path must not be empty".to_string())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_settings_last_2_a_malformed_custom_repo_is_refused_in_the_labels_words() {
+        let dir = unique_tempdir("save-settings-last-2");
+        let store = ConfigStore::from_paths(paths_in(&dir)).unwrap();
+        let s = store.get_settings();
+        let input = UpdateSettingsInput {
+            update_policy: s.update_policy.clone(),
+            auto_check_for_updates: s.auto_check_for_updates,
+            data_root: s.data_root.clone(),
+            global_runtime_source: s.global_runtime_source.clone(),
+            use_system_tray: s.use_system_tray,
+            autostart_on_boot: s.autostart_on_boot,
+            mcp_client_paths: s.mcp_client_paths.clone(),
+            mcp_merge_mode: s.mcp_merge_mode.clone(),
+            mcp_backup_before_write: s.mcp_backup_before_write,
+            deploy_targets: s.deploy_targets.clone(),
+            release_repo: Some("nonsense".to_string()),
+            auto_seed_on_deploy: None,
+            experience_store_mode: None,
+            memory_roots: None,
+            backup_retention: None,
+            experience_backup_depth: None,
+            experience_stories_dir: None,
+        };
+        assert_eq!(
+            store.update_settings(input).err(),
+            Some("Custom repo must be of the form '<owner>/<repo>'; got 'nonsense'".to_string())
         );
         let _ = fs::remove_dir_all(&dir);
     }

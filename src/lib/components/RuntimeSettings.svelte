@@ -1130,6 +1130,7 @@
     class:primary={isDirty && !interactionDisabled}
     class="save-settings-button"
     class:nothing-to-save={hasHydratedSettings && !disabled && saveStatus !== "saving" && !isDirty}
+    class:saving-now={saveStatus === "saving"}
     disabled={interactionDisabled || !isDirty}
     on:click={handleSave}
     title={saveSettingsTitle({ held: disabled, hydrated: hasHydratedSettings, dirty: isDirty, saving: saveStatus === "saving" })}

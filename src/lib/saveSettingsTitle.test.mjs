@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const TITLE_NOTHING = "Nothing to save: no setting has changed";
-const TITLE_HELD_LOAD = "Held while the settings load";
+const TITLE_HELD_LOAD = "Wait: the settings are still loading.";
 const TITLE_HELD_OTHER = "Wait: another action is still running. Save works again when it ends.";
 const TITLE_CHANGED = "Save your changes.";
 
