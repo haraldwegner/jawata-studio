@@ -374,6 +374,8 @@ pub trait EditorHost {
     /// Records the folders one editor window holds for the workspace, where the engine reads them on every access question (his word
     /// 2026-11-20). A host that keeps no record does nothing.
     fn remember_folders(&self, _workspace: &str, _window: &str, _folders: &[String]) {}
+    /// The folders the editor window `window` last had recorded for `workspace`; `None` when nothing is recorded or the window has no name.
+    fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>>;
     /// Forgets a window that closed or holds no folder, in every workspace. A host that keeps no record does nothing.
     fn forget_window(&self, _window: &str) {}
     /// Starts a workspace by the start path the studio already has.
@@ -789,7 +791,6 @@ pub fn run_numbered_launch_for(
             }
         }
         Match::Partial { workspace, .. } => {
-            drop(create_guard);
             let have = sets.iter().find(|(name, _)| *name == workspace).map(|(_, keys)| keys.clone()).unwrap_or_default();
             let mut existing = Vec::new();
             let mut free = Vec::new();
@@ -803,6 +804,29 @@ pub fn run_numbered_launch_for(
                     free.push(candidate);
                 }
             }
+            // The window still holds the folders it recorded last, so its new Java projects are added without a question. The create guard
+            // is held until they are added, so two launches of this window cannot lose one in a read-modify-write.
+            let normalised = |folders: &[String]| {
+                let mut kept: Vec<String> = folders.iter().map(|f| f.trim().to_string()).collect();
+                kept.sort();
+                kept
+            };
+            let unchanged = !window.is_empty() && host.window_folders(&workspace, window).is_some_and(|recorded| normalised(&recorded) == normalised(folders));
+            if !free.is_empty() && unchanged {
+                match host.add_projects(&workspace, &free) {
+                    Err(error) => crate::studio_log::say(&format!("editor launch: the projects of {workspace} could not be added: {error}")),
+                    Ok(skipped) => {
+                        for line in skipped {
+                            crate::studio_log::say(&format!("editor launch: not registered in {workspace}: {line}"));
+                        }
+                    }
+                }
+                drop(create_guard);
+                ui.workspaces_changed();
+                serve(host, ui, window, launch, folders, &workspace, plans_folder, pacing);
+                return;
+            }
+            drop(create_guard);
             if free.is_empty() {
                 // Everything the workspace lacks belongs to another workspace and stays there, so there is nothing to
                 // update; the workspace that shares the most is the one the editor gets.
@@ -883,6 +907,9 @@ impl EditorHost for crate::manager_service::ManagerService {
     }
     fn remember_folders(&self, workspace: &str, window: &str, folders: &[String]) {
         self.editor_remember_folders(workspace, window, folders);
+    }
+    fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
+        self.editor_window_folders(workspace, window)
     }
     fn forget_window(&self, window: &str) {
         self.editor_forget_window(window);
@@ -1296,6 +1323,17 @@ mod tests {
         assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
+    #[test]
+    fn a_host_gives_back_exactly_the_folders_a_window_recorded_for_a_workspace() {
+        let s = Scratch::new("window-folders");
+        let host = FakeHost::new(&s.0);
+        host.remember_folders("shop", "w1", &strings(&["/tmp/a", "/tmp/b"]));
+        assert_eq!(host.window_folders("shop", "w1"), Some(strings(&["/tmp/a", "/tmp/b"])), "the folders recorded for that workspace and window");
+        assert_eq!(host.window_folders("other", "w1"), None, "nothing is recorded for another workspace");
+        assert_eq!(host.window_folders("shop", "w2"), None, "an unknown window has no folders");
+        assert_eq!(host.window_folders("shop", ""), None, "a window with no name has no folders");
+    }
+
     /// The globs the handoff must carry, rendered from the table (the test holds no copy of the marker names).
     fn expected_project_markers() -> Vec<String> {
         crate::manager_service::PROJECT_MARKERS.iter().map(|m| format!("**/{}", m.path)).collect()
@@ -1355,6 +1393,8 @@ mod tests {
         remembered: RefCell<Vec<String>>,
         /// Every window whose lists were cleared in every workspace.
         forgotten: RefCell<Vec<String>>,
+        /// The folders last given to `remember_folders`, per (workspace, window).
+        recorded: RefCell<BTreeMap<(String, String), Vec<String>>>,
     }
 
     impl FakeHost {
@@ -1418,9 +1458,17 @@ mod tests {
         }
         fn remember_folders(&self, workspace: &str, window: &str, folders: &[String]) {
             self.remembered.borrow_mut().push(format!("{workspace} {window} {}", folders.join(",")));
+            self.recorded.borrow_mut().insert((workspace.to_string(), window.to_string()), folders.to_vec());
+        }
+        fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
+            if window.is_empty() {
+                return None;
+            }
+            self.recorded.borrow().get(&(workspace.to_string(), window.to_string())).cloned()
         }
         fn forget_window(&self, window: &str) {
             self.forgotten.borrow_mut().push(window.to_string());
+            self.recorded.borrow_mut().retain(|(_, w), _| w != window);
         }
         fn set_plans_folder(&self, workspace: &str, folder: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("plans {workspace} {folder}"));
@@ -2159,10 +2207,21 @@ mod tests {
         dir: PathBuf,
         workspaces: Mutex<Vec<(String, Vec<String>)>>,
         scans: BTreeMap<String, Vec<WorkspaceProjectCandidate>>,
+        /// The folders last given to `remember_folders`, per (workspace, window).
+        recorded: Mutex<BTreeMap<(String, String), Vec<String>>>,
     }
     impl EditorHost for SharedHost {
         fn handoff_dir(&self) -> PathBuf {
             self.dir.clone()
+        }
+        fn remember_folders(&self, workspace: &str, window: &str, folders: &[String]) {
+            self.recorded.lock().unwrap().insert((workspace.to_string(), window.to_string()), folders.to_vec());
+        }
+        fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
+            if window.is_empty() {
+                return None;
+            }
+            self.recorded.lock().unwrap().get(&(workspace.to_string(), window.to_string())).cloned()
         }
         fn workspaces(&self) -> Vec<(String, Vec<String>)> {
             self.workspaces.lock().unwrap().clone()
@@ -2203,7 +2262,7 @@ mod tests {
         let mut scans = BTreeMap::new();
         scans.insert("/a/shop".to_string(), vec![candidate("/a/shop/x")]);
         scans.insert("/b/shop".to_string(), vec![candidate("/b/shop/x")]);
-        let host = SharedHost { dir: s.0.clone(), workspaces: Mutex::new(vec![]), scans };
+        let host = SharedHost { dir: s.0.clone(), workspaces: Mutex::new(vec![]), scans, recorded: Mutex::new(BTreeMap::new()) };
 
         std::thread::scope(|scope| {
             for folder in ["/a/shop", "/b/shop"] {
@@ -2220,6 +2279,71 @@ mod tests {
         assert_eq!(made.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["shop", "shop-2"], "two workspaces with distinct names: {made:?}");
         assert!(made.iter().all(|(_, projects)| projects.len() == 1), "each holds only its own project: {made:?}");
         assert_ne!(made[0].1, made[1].1, "and not the same one");
+    }
+
+    /// The bound every launch in the silent-add tests must finish within.
+    const LAUNCH_BOUND: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_window_with_unchanged_folders_adds_its_new_project_without_asking() {
+        let s = Scratch::new("silent-add");
+        let host = FakeHost::new(&s.0).with_workspace("W", &["/p/a"]).with_scan("/p", &["/p/a", "/p/new"]).script(vec![Readiness::Ready]);
+        host.remember_folders("W", "w", &strings(&["/p"]));
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&["/p"]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert!(ui.asked.borrow().is_empty(), "the same folders are not asked about: {:?}", ui.asked.borrow());
+        assert!(host.calls().contains(&"add W /p/new".to_string()), "the new project is added silently: {:?}", host.calls());
+    }
+
+    #[test]
+    fn a_window_with_changed_folders_still_asks_once_and_adds_nothing_before_the_answer() {
+        let s = Scratch::new("changed-folders");
+        let host = FakeHost::new(&s.0).with_workspace("W", &["/p/a"]).with_scan("/p", &["/p/a", "/p/new"]).with_scan("/q", &[]).script(vec![Readiness::Ready]);
+        host.remember_folders("W", "w", &strings(&["/p"]));
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&["/p", "/q"]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert_eq!(ui.asked.borrow().len(), 1, "changed folders are asked about once");
+        assert!(!host.calls().iter().any(|c| c.starts_with("add ")), "nothing is added before the answer: {:?}", host.calls());
+    }
+
+    #[test]
+    fn a_lone_java_file_with_no_build_file_creates_nothing() {
+        let s = Scratch::new("lone-java");
+        let host = FakeHost::new(&s.0).with_workspace("W", &["/p/a"]).with_scan("/p", &[]).script(vec![Readiness::Ready]);
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let started = std::time::Instant::now();
+        run_editor_launch(&host, &ui, &book, "w", &strings(&["/p"]), QUICK);
+        assert!(started.elapsed() < LAUNCH_BOUND, "the launch ends within the bound");
+        assert!(!host.calls().iter().any(|c| c.starts_with("add ")), "no project is added: {:?}", host.calls());
+        assert!(ui.asked.borrow().is_empty(), "nothing is asked");
+        assert_eq!(host.workspaces.borrow().len(), 1, "no workspace is made");
+    }
+
+    #[test]
+    fn two_interleaved_launches_of_one_window_end_with_both_new_projects_in_its_workspace() {
+        let s = Scratch::new("interleaved");
+        let mut scans = BTreeMap::new();
+        scans.insert("/p".to_string(), vec![candidate("/p/a"), candidate("/p/n1"), candidate("/p/n2")]);
+        let host = SharedHost { dir: s.0.clone(), workspaces: Mutex::new(vec![("W".to_string(), strings(&["/p/a"]))]), scans, recorded: Mutex::new(BTreeMap::new()) };
+        host.remember_folders("W", "w", &strings(&["/p"]));
+        let started = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let host = &host;
+                scope.spawn(move || {
+                    let (ui, book) = (FakeUi::default(), PromptBook::default());
+                    run_editor_launch(host, &ui, &book, "w", &strings(&["/p"]), QUICK);
+                });
+            }
+        });
+        assert!(started.elapsed() < LAUNCH_BOUND, "both launches end within the bound");
+        let made = host.workspaces.lock().unwrap().clone();
+        let held = &made.iter().find(|(n, _)| n == "W").expect("W still there").1;
+        assert!(held.contains(&"/p/n1".to_string()) && held.contains(&"/p/n2".to_string()), "both new projects are in W: {held:?}");
     }
 
     #[test]

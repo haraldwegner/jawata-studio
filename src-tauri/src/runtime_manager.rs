@@ -544,6 +544,16 @@ pub fn remember_editor_folders(workspace_dir: &std::path::Path, window: &str, fo
     cleared
 }
 
+/// The folders [`remember_editor_folders`] last recorded for `window` in the workspace whose folder is `workspace_dir`; `None` when nothing
+/// is recorded or the window has no name.
+pub fn editor_window_folders(workspace_dir: &std::path::Path, window: &str) -> Option<Vec<String>> {
+    if window.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(workspace_dir.join(EDITOR_FOLDERS_DIR).join(window_file(window))).ok()?;
+    Some(text.lines().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect())
+}
+
 /// The file in `windows_dir` that keeps the process of an editor window's extensions, `<window>.pid`.
 fn window_process_file(windows_dir: &std::path::Path, window: &str) -> std::path::PathBuf {
     windows_dir.join(window_file(window).replace(".txt", ".pid"))

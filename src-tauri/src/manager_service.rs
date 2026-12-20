@@ -2871,6 +2871,12 @@ impl ManagerService {
         }
     }
 
+    /// The folders the window last recorded for the workspace (see [`Self::editor_remember_folders`]); `None` when none is recorded.
+    pub(crate) fn editor_window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
+        let dir = self.config_store.get_settings().workspace_root().join(workspace);
+        crate::runtime_manager::editor_window_folders(&dir, window)
+    }
+
     /// Forgets a closed editor window's folders in every workspace, so its agents stop reaching them, and the process kept for it.
     pub(crate) fn editor_forget_window(&self, window: &str) {
         if let Err(error) = crate::runtime_manager::forget_editor_window(&self.config_store.get_settings().workspace_root(), window) {
@@ -12854,6 +12860,17 @@ mod tests {
         let named = derive_hook_settings_path("claude").expect("the .claude folder exists, so the settings file is named");
         assert!(Path::new(&named).ends_with(Path::new(".claude").join("settings.json")), "{named}");
         let _ = fs::remove_dir_all(&agent);
+    }
+
+    #[test]
+    fn a_window_list_the_service_wrote_reads_back_the_same_folders() {
+        let dir = unique_tempdir("window-folders-service");
+        let service = service_over(&dir);
+        let folders = vec!["/tmp/a".to_string(), "/tmp/b".to_string()];
+        service.editor_remember_folders("shop", "w1", &folders);
+        assert_eq!(service.editor_window_folders("shop", "w1"), Some(folders), "the folders the window recorded");
+        assert_eq!(service.editor_window_folders("shop", "w2"), None, "an unknown window has no folders");
+        assert_eq!(service.editor_window_folders("shop", ""), None, "a window with no name has no folders");
     }
 
     /// Claude Code installed (its `.claude` folder exists): every jawata entry in the settings file names a program in the hooks home, and the six roles each have one.
