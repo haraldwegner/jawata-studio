@@ -5045,16 +5045,47 @@ fn is_ignored_candidate_path(path: &Path) -> bool {
     false
 }
 
+/// What a project marker says about a folder: a build file, a Java source folder, the Eclipse project file, or an Eclipse signal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectMarkerRole {
+    BuildFile,
+    JavaSourceFolder,
+    EclipseProjectFile,
+    EclipseSignal,
+}
+
+/// One file or folder a Java project is recognised by: its path relative to the project folder, with `/` separators, and its role.
+pub(crate) struct ProjectMarker {
+    pub(crate) path: &'static str,
+    pub(crate) role: ProjectMarkerRole,
+}
+
+/// The markers `detect_java_project_kind` reads: every build file name, the Java source folders, and the Eclipse files.
+pub(crate) const PROJECT_MARKERS: &[ProjectMarker] = &[
+    ProjectMarker { path: "pom.xml", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "build.gradle", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "build.gradle.kts", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "settings.gradle", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "settings.gradle.kts", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "src/main/java", role: ProjectMarkerRole::JavaSourceFolder },
+    ProjectMarker { path: "src/test/java", role: ProjectMarkerRole::JavaSourceFolder },
+    ProjectMarker { path: ".project", role: ProjectMarkerRole::EclipseProjectFile },
+    ProjectMarker { path: ".classpath", role: ProjectMarkerRole::EclipseSignal },
+    ProjectMarker { path: "META-INF/MANIFEST.MF", role: ProjectMarkerRole::EclipseSignal },
+    ProjectMarker { path: "plugin.xml", role: ProjectMarkerRole::EclipseSignal },
+    ProjectMarker { path: "feature.xml", role: ProjectMarkerRole::EclipseSignal },
+];
+
+/// Whether one of the markers with this role exists in the folder.
+fn any_project_marker(path: &Path, role: ProjectMarkerRole) -> bool {
+    PROJECT_MARKERS
+        .iter()
+        .any(|marker| marker.role == role && path.join(marker.path).exists())
+}
+
 fn detect_java_project_kind(path: &Path) -> Option<String> {
-    let has = |name: &str| path.join(name).exists();
-    let has_manifest = path.join("META-INF").join("MANIFEST.MF").exists();
-    let has_java_src = path.join("src").join("main").join("java").exists()
-        || path.join("src").join("test").join("java").exists();
-    let has_build_files = has("pom.xml")
-        || has("build.gradle")
-        || has("build.gradle.kts")
-        || has("settings.gradle")
-        || has("settings.gradle.kts");
+    let has_build_files = any_project_marker(path, ProjectMarkerRole::BuildFile);
+    let has_java_src = any_project_marker(path, ProjectMarkerRole::JavaSourceFolder);
     let has_local_jars = has_local_jar_files(path);
 
     // Maven/Gradle entries must contain Java sources or local jar artifacts.
@@ -5064,12 +5095,8 @@ fn detect_java_project_kind(path: &Path) -> Option<String> {
 
     // Eclipse/PDE must be an actual workspace project, not just a plugin/runtime folder.
     // Require .project and at least one Java/PDE signal.
-    if has(".project")
-        && (has(".classpath")
-            || has_manifest
-            || has("plugin.xml")
-            || has("feature.xml")
-            || has_java_src)
+    if any_project_marker(path, ProjectMarkerRole::EclipseProjectFile)
+        && (any_project_marker(path, ProjectMarkerRole::EclipseSignal) || has_java_src)
     {
         return Some("eclipse-pde".into());
     }
