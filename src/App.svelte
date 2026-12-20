@@ -520,7 +520,7 @@
           <div class="dashboard-column dashboard-column-stack">
             <WorkspaceList
               activeWorkspaceName={activeWorkspaceName}
-              disabled={$appStore.isBusy}
+              disabled={$appStore.isBusy || $appStore.startBusy}
               knownWorkspaces={knownWorkspaces}
               onSelect={activateWorkspace}
               onRename={(oldName, newName) => appStore.renameWorkspaceEntry(oldName, newName)}
@@ -548,7 +548,7 @@
               projectCount={($appStore.projects ?? []).length}
               ready={!!$appStore.settings}
               activeWorkspaceName={activeWorkspaceName}
-              disabled={$appStore.isBusy}
+              disabled={$appStore.isBusy || $appStore.startBusy}
               on:imported={() => appStore.load()}
             />
           </div>
@@ -564,6 +564,7 @@
           <div class="dashboard-column">
             <ProjectList
               disabled={$appStore.isBusy}
+              startBusy={$appStore.startBusy}
               onSelect={(projectId) => appStore.selectProject(projectId)}
               onStart={(projectId) => appStore.startProject(projectId)}
               onStartAll={() => appStore.startAllProjects()}
@@ -625,7 +626,7 @@
       {#if $appStore.settings}
         <RuntimeSettings
           bootstrap={$appStore.bootstrap}
-          disabled={$appStore.isBusy}
+          disabled={$appStore.isBusy || $appStore.startBusy}
           installedRuntime={$appStore.installedRuntime}
           lastCleanupSummary={$appStore.lastCleanupSummary}
           lastServiceProbe={$appStore.lastServiceProbe}
@@ -666,7 +667,7 @@
     <section class="dashboard-main">
       {#if $appStore.settings}
         <MemoryView
-          disabled={$appStore.isBusy}
+          disabled={$appStore.isBusy || $appStore.startBusy}
           settings={$appStore.settings}
           on:refresh={() => appStore.load()}
         />
@@ -681,7 +682,7 @@
     <!-- Sprint 28b (D2/D10): the field view. Passive — it renders the local
          recording and carries the /report tile's two switches. -->
     <section class="dashboard-main">
-      <FieldView disabled={$appStore.isBusy} />
+      <FieldView disabled={$appStore.isBusy || $appStore.startBusy} />
     </section>
   {:else if currentView === 'seats'}
     <!-- Sprint 28g (D19/D20): the seats view. A change is written by the view, then the SEAT
@@ -689,7 +690,7 @@
          rewrote every client's MCP configuration and started a store load per toggle (C11-4). -->
     <section class="dashboard-main">
       <SeatsView
-        disabled={$appStore.isBusy || $appStore.deployBusy}
+        disabled={$appStore.isBusy || $appStore.deployBusy || $appStore.startBusy}
         on:changed={() => appStore.deploySeats()}
       />
     </section>
@@ -698,7 +699,7 @@
          a deploy runs so the three lines reach the seat files the engine reads. -->
     <section class="dashboard-main">
       <WorkflowView
-        disabled={$appStore.isBusy || $appStore.deployBusy}
+        disabled={$appStore.isBusy || $appStore.deployBusy || $appStore.startBusy}
         on:changed={() => appStore.deploySeats()}
       />
     </section>

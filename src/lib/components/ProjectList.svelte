@@ -14,7 +14,8 @@
   import ContextMenu from "./ContextMenu.svelte";
   import { deployStatusLines } from "../deployStatus";
   import { deployLabels } from "../deployLabels";
-  import { deriveWorkspacePhase, phaseWord, type Phase } from "../workspacePhase";
+  import { heldButtons } from "../holds";
+  import { deriveWorkspacePhase, phaseWord, workspaceDetail, type Phase } from "../workspacePhase";
   import { rowUnreadableTitle, unreadableTitle } from "../unreadableTitle";
 
   interface ContextMenuItem {
@@ -76,6 +77,9 @@
     vscode: true
   };
   export let deployBusy = false;
+  /** B4: a start runs under its own flag; Deploy, Remove, Stop and Stop all stay usable while it runs. */
+  export let startBusy = false;
+  $: held = heldButtons({ isBusy: disabled, startBusy, deployBusy });
   export let deployError: string | undefined;
   export let lastDeployResult: DeployToAgentsResult | undefined;
 
@@ -379,15 +383,15 @@
     contextMenu = {
       ...menuPosition(event),
       items: [
-        { label: "Start project", onSelect: () => onStart(project.id) },
-        { label: "Stop project", onSelect: () => onStop(project.id) },
-        { label: "Rename project", onSelect: () => startRenameProject(project) },
-        { label: "Move to workspace…", onSelect: () => openMoveDropdown(project) },
+        { label: "Start project", disabled: held.start, onSelect: () => onStart(project.id) },
+        { label: "Stop project", disabled: held.stop, onSelect: () => onStop(project.id) },
+        { label: "Rename project", disabled: held.other, onSelect: () => startRenameProject(project) },
+        { label: "Move to workspace…", disabled: held.other, onSelect: () => openMoveDropdown(project) },
         {
           // A project leaves only a stopped workspace (his rule on running workspaces, 2026-10-22).
           label: projectWorkspaceLive ? "Delete project (stop its workspace first)" : "Delete project",
           danger: true,
-          disabled: projectWorkspaceLive,
+          disabled: projectWorkspaceLive || held.other,
           onSelect: () => onDelete(project.id),
         },
       ],
@@ -405,14 +409,14 @@
     contextMenu = {
       ...menuPosition(event),
       items: [
-        { label: "Start workspace", onSelect: () => startWorkspace(workspace.projects) },
-        { label: "Stop workspace", onSelect: () => stopWorkspace(workspace.projects) },
-        { label: "Rename workspace", onSelect: () => startRenameWorkspace(workspace.name) },
+        { label: "Start workspace", disabled: held.start, onSelect: () => startWorkspace(workspace.projects) },
+        { label: "Stop workspace", disabled: held.stop, onSelect: () => stopWorkspace(workspace.projects) },
+        { label: "Rename workspace", disabled: held.other, onSelect: () => startRenameWorkspace(workspace.name) },
         {
           // A running workspace cannot be deleted (his ruling 2026-10-22): stop it first.
           label: workspaceRuns ? "Delete workspace (stop it first)" : "Delete workspace",
           danger: true,
-          disabled: workspaceRuns,
+          disabled: workspaceRuns || held.other,
           onSelect: () => handleDeleteWorkspace(workspace.name, workspace.projects.length),
         },
       ],
@@ -645,6 +649,7 @@
         name,
         projects: ws_projects,
         phase: deriveWorkspacePhase(ws_phases),
+        detail: workspaceDetail(ws_projects.map((p) => runtimeStatuses[p.id])),
         runningCount: ws_running,
         // Explicitly `=== false`: "not observed" must never read as "unreadable".
         unreadable: workspaceReadable[name] === false,
@@ -690,7 +695,7 @@
     </div>
     <div class="project-list-toolbar segmented-actions">
       <button
-        disabled={disabled || projects.length === 0}
+        disabled={held.startAll || projects.length === 0}
         on:click={() => onStartAll()}
         title="Start every workspace's jawata process"
         type="button"
@@ -698,7 +703,7 @@
         Start all
       </button>
       <button
-        disabled={disabled || projects.length === 0}
+        disabled={held.stopAll || projects.length === 0}
         on:click={() => onStopAll()}
         title="Stop every running jawata process"
         type="button"
@@ -706,7 +711,7 @@
         Stop all
       </button>
       <button
-        disabled={disabled || projects.length === 0}
+        disabled={held.reloadAll || projects.length === 0}
         on:click={() => onReloadAll()}
         title="Stop every jawata process then restart — single round-trip (~30 s max)"
         type="button"
@@ -725,7 +730,7 @@
       {#if !bulkMoveOpen}
         <button
           class="primary"
-          disabled={disabled}
+          disabled={held.other}
           on:click={() => {
             bulkMoveOpen = true;
             bulkMoveSelection = otherWorkspaces[0] ?? "__new__";
@@ -739,7 +744,7 @@
       {:else}
         <select
           bind:value={bulkMoveSelection}
-          disabled={disabled}
+          disabled={held.other}
           title="Pick the destination workspace"
         >
           {#each otherWorkspaces as ws}
@@ -750,7 +755,7 @@
         {#if bulkMoveSelection === "__new__"}
           <input
             bind:value={bulkMoveNewName}
-            disabled={disabled}
+            disabled={held.other}
             placeholder="New workspace name"
             title="Type the new workspace name. Enter to apply, Esc to cancel."
             on:keydown={(e) => {
@@ -760,7 +765,7 @@
           />
         {/if}
         <button
-          disabled={disabled}
+          disabled={held.other}
           on:click={bulkMoveCommit}
           title="Apply the move to all selected projects"
           type="button"
@@ -768,7 +773,7 @@
           Apply
         </button>
         <button
-          disabled={disabled}
+          disabled={held.other}
           on:click={() => (bulkMoveOpen = false)}
           title="Close the move dropdown without changing the selection"
           type="button"
@@ -777,7 +782,7 @@
         </button>
       {/if}
       <button
-        disabled={disabled}
+        disabled={held.start}
         on:click={bulkStart}
         title="Start runtimes for every selected project"
         type="button"
@@ -785,7 +790,7 @@
         Start selected
       </button>
       <button
-        disabled={disabled}
+        disabled={held.stop}
         on:click={bulkStop}
         title="Stop runtimes for every selected project"
         type="button"
@@ -794,7 +799,7 @@
       </button>
       <button
         class="bulk-action-clear"
-        disabled={disabled}
+        disabled={held.other}
         on:click={clearSelection}
         title="Clear the current selection"
         type="button"
@@ -856,7 +861,7 @@
                 <button
                   aria-label={`Rename workspace ${workspace.name}`}
                   class="workspace-name"
-                  disabled={disabled}
+                  disabled={held.other}
                   on:click={() => startRenameWorkspace(workspace.name)}
                   title="Click to rename"
                   type="button"
@@ -866,7 +871,7 @@
               {/if}
               <span class={`badge workspace-status ${workspace.phase}`}>
                 <span class={`status-lamp ${workspace.phase}`}></span>
-                {phaseWord(workspace.phase)}
+                {phaseWord(workspace.phase, workspace.detail)}
               </span>
               {#if workspace.unreadable}
                 <!-- jawata-studio#24. Beside the phase, never instead of it: the
@@ -887,7 +892,7 @@
             <div class="actions workspace-actions">
               {#if workspaceIsUp(workspace.projects, runtimeStatuses)}
                 <button
-                  disabled={disabled}
+                  disabled={held.other}
                   on:click={() => stopWorkspace(workspace.projects)}
                   title="Stop the jawata process for this workspace"
                   type="button"
@@ -896,7 +901,7 @@
                 </button>
               {:else}
                 <button
-                  disabled={disabled}
+                  disabled={held.other}
                   on:click={() => startWorkspace(workspace.projects)}
                   title="Start the jawata process for this workspace (loads every project under its name)"
                   type="button"
@@ -928,7 +933,7 @@
                   class:selected-row={selectedProjectIds.has(project.id)}
                   class:dragging={draggingProjectIds.has(project.id)}
                   class="project-card nested"
-                  draggable={!disabled}
+                  draggable={!held.other}
                   on:contextmenu={(e) => openProjectContextMenu(e, project)}
                   on:dragstart={(e) => handleProjectDragStart(e, project)}
                   on:dragend={handleProjectDragEnd}
@@ -939,7 +944,7 @@
                       type="checkbox"
                       class="project-select-checkbox"
                       checked={selectedProjectIds.has(project.id)}
-                      disabled={disabled}
+                      disabled={held.other}
                       on:click|stopPropagation={(e) => toggleProjectSelection(project.id, e)}
                       title="Select for bulk action (shift-click to extend range)"
                     />
@@ -976,7 +981,7 @@
                           title={`${status?.detail ?? "stopped"}${status?.pid ? `\nprocess id ${status.pid}` : ""}\nRight-click the project for rename, move and delete.`}
                         >
                           <span class={`status-lamp ${status?.phase ?? "stopped"}`}></span>
-                          {phaseWord(status?.phase)}
+                          {phaseWord(status?.phase, status?.detail)}
                         </span>
                         {#if unreadableRow}
                           <!-- jawata-studio#37. BESIDE the phase, never instead of it —
@@ -995,7 +1000,7 @@
                       </div>
                       <div class="actions row-actions">
                         <button
-                          disabled={disabled}
+                          disabled={held.start}
                           on:click={() => onStart(project.id)}
                           title="Start this project (joins the workspace's jawata process)"
                           type="button"
@@ -1003,7 +1008,7 @@
                           Start
                         </button>
                         <button
-                          disabled={disabled}
+                          disabled={held.stop}
                           on:click={() => onStop(project.id)}
                           title="Stop this project (process keeps running for other members; killed when last member leaves)"
                           type="button"
@@ -1019,7 +1024,7 @@
                       <span class="move-dropdown-label">Move to:</span>
                       <select
                         bind:value={moveSelection}
-                        disabled={disabled}
+                        disabled={held.other}
                         title="Pick a destination workspace for this project"
                       >
                         {#each otherWorkspaces as ws}
@@ -1030,7 +1035,7 @@
                       {#if moveSelection === "__new__"}
                         <input
                           bind:value={moveNewName}
-                          disabled={disabled}
+                          disabled={held.other}
                           placeholder="New workspace name"
                           title="Name the new workspace. Enter to save, Esc to cancel."
                           on:keydown={(e) => {
@@ -1040,13 +1045,13 @@
                         />
                       {/if}
                       <button
-                        disabled={disabled}
+                        disabled={held.other}
                         on:click={() => commitMove(project)}
                         title="Move this project to the selected workspace"
                         type="button"
                       >Save</button>
                       <button
-                        disabled={disabled}
+                        disabled={held.other}
                         on:click={cancelMove}
                         title="Cancel the move"
                         type="button"
@@ -1076,7 +1081,7 @@
     <button
       class="primary"
       class:active={showDeployTargetPicker && pendingDeployMode === "deploy"}
-      disabled={disabled || deployBusy}
+      disabled={held.deploy}
       on:click={() => openDeployTargetPicker("deploy")}
       title="Write the jawata entry of every workspace into the config files of the agents you tick next, and into VS Code (and VSCodium or Code - OSS when they are on PATH) its two extensions and their settings. Copilot is turned off in VS Code. Red Hat's Java extension and the extensions that need it are removed, because jawata Java brings its own Testing view and debugger. Run it again after adding or renaming a workspace; it rewrites only what differs."
       type="button"
@@ -1085,7 +1090,7 @@
     </button>
     <button
       class:active={showDeployTargetPicker && pendingDeployMode === "delete"}
-      disabled={disabled || deployBusy}
+      disabled={held.remove}
       on:click={() => openDeployTargetPicker("delete")}
       title="Remove exactly the entries Deploy wrote from the selected agents' config files. Nothing is stopped and no project is removed."
       type="button"
@@ -1106,7 +1111,7 @@
           <label class="checkbox-row compact">
             <input
               bind:checked={deployTargetsDraft[option.key]}
-              disabled={disabled || deployBusy}
+              disabled={held.deploy}
               type="checkbox"
             />
             <span title={option.covers}>{option.label}</span>
@@ -1119,7 +1124,7 @@
           <label class="checkbox-row compact">
             <input
               bind:checked={deployTargetsDraft[option.key]}
-              disabled={disabled || deployBusy}
+              disabled={held.deploy}
               type="checkbox"
             />
             <span title={option.covers}>{option.label}</span>
@@ -1136,9 +1141,9 @@
         </p>
       {/if}
       <div class="actions compact">
-        <button disabled={disabled || deployBusy} on:click={closeDeployTargetPicker} type="button">Cancel</button>
+        <button disabled={held.deploy} on:click={closeDeployTargetPicker} type="button">Cancel</button>
         <button
-          disabled={disabled || deployBusy || selectedDeployTargetCount === 0}
+          disabled={held.deploy || selectedDeployTargetCount === 0}
           title={selectedDeployTargetCount === 0 ? "Tick at least one agent first." : undefined}
           on:click={runDeployWithTargets}
           type="button"

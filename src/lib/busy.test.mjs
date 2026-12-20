@@ -124,7 +124,7 @@ test("the store sets a busy flag only through runBusy", () => {
   assert.equal(count("isBusy: true"), 2, "isBusy is set true in busyAction and updateManagerSettings only");
   assert.equal(count("deployBusy: true"), 1, "deployBusy is set true in deployAction only");
   assert.equal(count("serviceProbeBusy: true"), 1, "serviceProbeBusy is set true in probeServices only");
-  assert.equal(count("runBusy"), 5, "import + busyAction + updateManagerSettings + probeServices + deployAction");
+  assert.equal(count("runBusy"), 6, "import + busyAction + updateManagerSettings + probeServices + deployAction + startAction");
 });
 
 test("28h z84: only an action's own release clears isBusy, so a dashboard refresh cannot make a pressed button live again", () => {

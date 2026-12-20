@@ -44,6 +44,8 @@ import { BUDGET_MS, runBusy } from "../busy";
 interface AppState extends Partial<ManagerDashboard> {
   selectedProjectId?: string;
   isBusy: boolean;
+  /** B4: a start runs under its own flag, so Deploy, Remove, Stop and Stop all stay usable while it waits. */
+  startBusy: boolean;
   error?: string;
   settingsSaveStatus?: "idle" | "saving" | "success" | "error";
   settingsSaveMessage?: string;
@@ -75,6 +77,7 @@ const initialState: AppState = {
   projectUnhealthy: {},
   projectErrors: {},
   isBusy: false,
+  startBusy: false,
   settingsSaveStatus: "idle"
 };
 
@@ -111,14 +114,14 @@ export function createAppStore() {
         state.selectedProjectId && dashboard.projects.some((project) => project.id === state.selectedProjectId)
           ? state.selectedProjectId
           : dashboard.projects[0]?.id,
-      // 28h z84: isBusy is cleared only by the action that set it; a settings-changed refresh arrives while "Start all" still runs.
+      // 28h z84: isBusy and startBusy are cleared only by the action that set them; a settings-changed refresh arrives while "Start all" still runs.
       error: undefined
     }));
   }
 
   /** Sprint 28h Stage 21 (h)3: every action that holds `isBusy` goes through this. The call runs under a
    *  budget and the flag is released in `finally`, so it comes back after an answer, an error, and no answer
-   *  at all (see busy.ts). `fail` defaults to showing the error in the banner. */
+   *  at all (see busy.ts). The start actions use `startAction` (startBusy) instead. `fail` defaults to showing the error in the banner. */
   function busyAction<T>(
     what: string,
     budgetMs: number,
@@ -135,6 +138,26 @@ export function createAppStore() {
       succeed,
       fail,
       release: () => update((state) => ({ ...state, isBusy: false }))
+    });
+  }
+
+  /** B4: the start actions hold `startBusy`, not `isBusy`, built like busyAction: same budget rule, same `fail` default. */
+  function startAction<T>(
+    what: string,
+    budgetMs: number,
+    call: () => Promise<T>,
+    succeed?: (value: T) => void,
+    fail: (error: unknown) => void = (error) =>
+      update((state) => ({ ...state, error: normalizeError(error) }))
+  ) {
+    return runBusy<T>({
+      what,
+      budgetMs,
+      begin: () => update((state) => ({ ...state, startBusy: true, error: undefined })),
+      call,
+      succeed,
+      fail,
+      release: () => update((state) => ({ ...state, startBusy: false }))
     });
   }
 
@@ -366,7 +389,7 @@ export function createAppStore() {
   }
 
   async function startProject(projectId: string) {
-    await busyAction(
+    await startAction(
       "Starting the service",
       BUDGET_MS.fleet,
       () => startRuntime(projectId),
@@ -376,7 +399,7 @@ export function createAppStore() {
   }
 
   async function startAllProjects() {
-    await busyAction("Starting all services", BUDGET_MS.fleet, startAllRuntimes, syncDashboard);
+    await startAction("Starting all services", BUDGET_MS.fleet, startAllRuntimes, syncDashboard);
   }
 
   async function stopAllProjects() {
@@ -387,7 +410,7 @@ export function createAppStore() {
    * then start them all again. Sequenced server-side; the UI sees one
    * round-trip that can take up to ~30 s. */
   async function reloadAllProjects() {
-    await busyAction("Reloading all services", BUDGET_MS.fleet, reloadAllRuntimes, syncDashboard);
+    await startAction("Reloading all services", BUDGET_MS.fleet, reloadAllRuntimes, syncDashboard);
   }
 
   async function stopProject(projectId: string) {

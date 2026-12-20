@@ -20,6 +20,15 @@ export function deriveWorkspacePhase(phases: Phase[]): Phase {
 }
 
 /** The word a row shows for a phase: a workspace waiting its turn in a fleet start reads as the tray says it ("waiting to start"). */
-export function phaseWord(phase: string | undefined): string {
+export function phaseWord(phase: string | undefined, detail?: string): string {
+  if (phase === "queued" && detail && detail.startsWith("waiting for ")) return detail;
   return phase === "queued" ? "waiting to start" : (phase ?? "stopped");
+}
+
+/** The detail a workspace row carries: the detail of its first waiting project that has one. */
+export function workspaceDetail(statuses: ({ phase?: string; detail?: string } | undefined)[]): string | undefined {
+  for (const status of statuses) {
+    if (status?.phase === "queued" && status.detail) return status.detail;
+  }
+  return undefined;
 }

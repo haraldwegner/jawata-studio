@@ -434,6 +434,31 @@ impl RuntimeStatusRecord {
         }
         self
     }
+
+    /// This status as a screen reads it while a fleet start holds the waits in `waits` (B4): a stopped workspace that waits
+    /// reads Queued with the wait's own detail (which names the workspace it waits for and the seconds left).
+    pub fn read_with_the_queue_waits(mut self, waits: &[QueueWait]) -> Self {
+        if self.phase == RuntimePhase::Stopped {
+            if let Some(wait) = waits.iter().find(|wait| wait.workspace == self.workspace_name) {
+                self.phase = RuntimePhase::Queued;
+                self.detail = if wait.waiting_for.is_empty() {
+                    crate::field_view::QUEUED_DETAIL.to_string()
+                } else {
+                    crate::manager_service::wait_row_text(&wait.waiting_for, wait.left_secs, wait.limit_secs)
+                };
+            }
+        }
+        self
+    }
+}
+
+/// One wait of a fleet start: the workspace that waits, the workspace it waits for, and the seconds left of the limit (B4).
+#[derive(Debug, Clone)]
+pub struct QueueWait {
+    pub workspace: String,
+    pub waiting_for: String,
+    pub left_secs: u64,
+    pub limit_secs: u64,
 }
 
 /// Reference to a project's runtime — identifies which workspace process
