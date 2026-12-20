@@ -1,6 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { confirmDestructive } from "../dialog";
+  import { saveSettingsTitle } from "../saveSettingsTitle";
   import { createEventDispatcher, onDestroy, tick } from "svelte";
   import type {
     BootstrapStatus,
@@ -1130,7 +1131,7 @@
     class="save-settings-button"
     disabled={interactionDisabled || !isDirty}
     on:click={handleSave}
-    title="Persist all settings changes to disk"
+    title={saveSettingsTitle({ held: disabled, hydrated: hasHydratedSettings, dirty: isDirty })}
     type="button"
   >
     Save settings
