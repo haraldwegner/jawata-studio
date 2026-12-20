@@ -3285,11 +3285,19 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(report.verdict, Verdict::Reaped("wall_ttl".into()));
-        // The grandchild (background sleep) must be dead too — group kill.
-        std::thread::sleep(Duration::from_millis(200));
+        // The grandchild (background sleep) must be dead too — group kill. Alive means its state in /proc/<pid>/stat is
+        // neither Z (zombie) nor X (dead); a missing or unreadable entry is not alive.
+        fn state_of(pid: &str) -> Option<char> {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let after = &stat[stat.rfind(')')? + 1..];
+            after.trim_start().chars().next()
+        }
         if let Ok(pid) = fs::read_to_string(&marker) {
-            let alive = Path::new(&format!("/proc/{}", pid.trim())).exists();
-            assert!(!alive, "grandchild {} survived the reap", pid.trim());
+            let pid = pid.trim().to_string();
+            std::thread::sleep(Duration::from_millis(200));
+            let later = state_of(&pid);
+            let alive = matches!(later, Some(c) if c != 'Z' && c != 'X');
+            assert!(!alive, "grandchild {} survived the reap (state {:?})", pid, later);
         }
         let journal = fs::read_to_string(&request.journal_path).unwrap();
         assert!(journal.contains("reaped: wall_ttl"), "{journal}");
