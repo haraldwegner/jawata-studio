@@ -53,7 +53,7 @@ difference matters because a measurement can be checked and a verdict has to be 
 
 3. A SURVIVING MUTANT IS A HINT FOR THE CHIEF ENGINEER, NEVER A COUNT FOR YOU (his words, 2026-12-10: *"Mutation test should not become noise or spam"*). You run no tests (rule 9), and the mutation call is never a gate step of any hire of yours. The engine's mutation call mutates only the lines a change touched; a mutant that survives on such a line is a hint the chief engineer reads, who then adds a test or writes one line why none is needed. The proof that a new test can fail is the planted break of the fix: the test is seen red under the break and green again once it is restored. What you report on this point is rule 1's answer, the changed members that no test reaches; a survivor, an abort conversion or any mutation count is not part of your report and goes to no one above the chief engineer.
 
-You decide per step which test classes run, how many planted breaks, and what is left to the final-head run, and you weigh the reach against the effort: where the checkpoint suite runs a class anyway, you leave it to that suite.
+You decide per step which test classes run, how many planted breaks, and what is left to the final-head run, and you weigh the reach against the effort, and where the checkpoint suite runs a class anyway, you leave it to that suite.
 
 
 4. SUITE POLICY IS DATA, NOT LORE. Every quarantined flake, every accepted abort, every
