@@ -620,7 +620,7 @@ fn serve(host: &dyn EditorHost, ui: &dyn EditorUi, window: &str, launch: u64, fo
     }
 }
 
-/// The one line the person sees when a window of the own engine gets Java. The text lives only here; the ux seat replaces it later.
+/// The one line the person sees when a window of the own engine gets Java. The text is the ux seat's final line (evidence R1.1-stage6-ux-evidence.md, last line) and nothing more.
 pub const WINDOW_NOW_HAS_JAVA_LINE: &str = "Java project found: this window now has its own studio workspace `{workspace}`; Java tools answer once its import finishes.";
 
 /// The line for the workspace `workspace` created for a window that gets Java.
@@ -1355,9 +1355,15 @@ mod tests {
         assert_eq!(host.window_folders("shop", ""), None, "a window with no name has no folders");
     }
 
-    /// The globs the handoff must carry, rendered from the table (the test holds no copy of the marker names).
+    /// The globs the handoff must carry: the twelve literal globs, not derived from the table, so the two tests below go red when the producer's rendering changes. Their mirror in the chat is `projectMarker.test.ts STUDIO_MARKER_GLOBS` (the same twelve strings in the same order).
     fn expected_project_markers() -> Vec<String> {
-        crate::manager_service::PROJECT_MARKERS.iter().map(|m| format!("**/{}", m.path)).collect()
+        [
+            "**/pom.xml", "**/build.gradle", "**/build.gradle.kts", "**/settings.gradle", "**/settings.gradle.kts", "**/src/main/java",
+            "**/src/test/java", "**/.project", "**/.classpath", "**/META-INF/MANIFEST.MF", "**/plugin.xml", "**/feature.xml",
+        ]
+        .iter()
+        .map(|glob| glob.to_string())
+        .collect()
     }
 
     #[test]
