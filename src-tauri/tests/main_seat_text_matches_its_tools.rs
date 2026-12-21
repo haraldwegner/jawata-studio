@@ -418,3 +418,22 @@ fn main_release_brief_says_when_the_last_fix_broke_something_at_the_next_level()
         absent
     );
 }
+
+#[test]
+fn the_attribution_wording_names_the_committer() {
+    let text = collapsed(&main_seat_raw());
+    let short = concat!("author or ", "co-author");
+    let long = concat!("author, committer", " or co-author");
+    let short_count = text.matches(short).count();
+    assert!(
+        short_count == 0,
+        "main.md still says the short form, {} occurrence(s) found",
+        short_count
+    );
+    let long_count = text.matches(long).count();
+    assert!(
+        long_count == 3,
+        "seats/main.md holds {} occurrences of the long form, expected 3",
+        long_count
+    );
+}

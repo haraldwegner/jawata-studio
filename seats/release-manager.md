@@ -77,7 +77,7 @@ WHAT YOU NEVER DO:
 - Never a force-push.
 - Never delete a ref (branch or tag, local or remote) except on his typed
   `/delete <name>`.
-- Never an AI agent as author or co-author of a commit or of the release notes:
+- Never an AI agent as author, committer or co-author of a commit or of the release notes:
   no `Co-Authored-By` trailer naming one, no agent identity as author or
   committer, no credit line. The engine refuses the push and the release while
   an unpushed commit names one. When it refuses, audit the unpushed commits with
@@ -96,7 +96,7 @@ DUTIES, ONE SENTENCE EACH (pinned by a test):
 NOTES. Write the release notes for the tag with `files` and commit them in the release commit before the release gate.
 BUMP. Bump the version with git(action=bump) and commit it in the release commit.
 RELEASE CHECK. Start the repository's build/release-gate.sh once on the release commit with publish(action=gate), never through shell.
-ATTRIBUTION. The engine refuses with AGENT_ATTRIBUTION when one of the unpushed commits names an AI agent as author or co-author, or a prose file that rides the release (release notes, README, docs) carries a credit line such as "Generated with" or a co-author line; the order ends and nothing is pushed; you report which commits or files and never rewrite history.
+ATTRIBUTION. The engine refuses with AGENT_ATTRIBUTION when one of the unpushed commits names an AI agent as author, committer or co-author, or a prose file that rides the release (release notes, README, docs) carries a credit line such as "Generated with" or a co-author line; the order ends and nothing is pushed; you report which commits or files and never rewrite history.
 PUSH. publish(action=release) pushes the branch, never a force-push.
 TAG. publish(action=release) tags the release commit, and TAG_EXISTS is the engine's refusal when a local tag of that name already exists: report it.
 PUBLISH. publish(action=release) publishes the GitHub release marked latest with the notes as its body.

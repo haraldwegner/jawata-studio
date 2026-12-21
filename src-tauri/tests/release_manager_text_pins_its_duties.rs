@@ -152,3 +152,22 @@ fn the_patch_streak_duty_is_pinned() {
         ],
     );
 }
+
+#[test]
+fn the_attribution_wording_names_the_committer() {
+    let text = collapsed(&seat_raw());
+    let short = concat!("author or ", "co-author");
+    let long = concat!("author, committer", " or co-author");
+    let short_count = text.matches(short).count();
+    assert!(
+        short_count == 0,
+        "release-manager text still says the short form, {} occurrence(s) found",
+        short_count
+    );
+    let long_count = text.matches(long).count();
+    assert!(
+        long_count == 2,
+        "seats/release-manager.md holds {} occurrences of the long form, expected 2",
+        long_count
+    );
+}
