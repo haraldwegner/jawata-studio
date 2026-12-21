@@ -1278,6 +1278,23 @@ impl RuntimeManager {
         Ok(status)
     }
 
+    /// Stops every process recorded in the handle map, by its recorded handle or pid only, and returns one error text per failed kill.
+    pub(crate) fn stop_every_recorded_runtime(&self) -> Vec<String> {
+        // Take the handles out under the lock, then release it before killing (kill_and_reap may probe the network).
+        let taken: Vec<ManagedRuntime> = {
+            let mut handles = self.handles.lock().expect("runtime mutex poisoned");
+            handles.drain().map(|(_, handle)| handle).collect()
+        };
+        let mut errors = Vec::new();
+        for mut handle in taken {
+            if let Err(error) = handle.process.kill_and_reap() {
+                errors.push(error);
+            }
+        }
+        crate::notify_runtime_changed();
+        errors
+    }
+
     /// Sprint 10 v0.10.4: stop the entire workspace process unconditionally.
     /// All members' snapshots become Stopped. Used by the "Stop workspace"
     /// button in the grouped Dashboard view.
@@ -3848,6 +3865,52 @@ mod tests {
             wait_gone(&mut resident, Duration::from_secs(2)),
             "the last LIVE member's stop kills the resident; a Stopped sibling is not a member"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quit_stops_every_recorded_runtime() {
+        let dir = unique_tempdir("quit-stops");
+        let manager = RuntimeManager::new(paths_in(&dir));
+
+        // A process the studio did not record: it must be left alone.
+        let mut unrecorded = Command::new("sleep").arg("30").spawn().expect("spawn sleep");
+        let unrecorded_pid = unrecorded.id();
+
+        let mut recorded_pids = Vec::new();
+        for name in ["quit-a", "quit-b"] {
+            let child = Command::new("sleep").arg("30").spawn().expect("spawn sleep");
+            recorded_pids.push(child.id());
+            let mut members = HashSet::new();
+            members.insert(format!("p-{name}"));
+            manager.handles.lock().unwrap().insert(
+                name.to_string(),
+                ManagedRuntime {
+                    process: RuntimeProcess::Owned(child),
+                    started_at: Instant::now(),
+                    log_path: String::new(),
+                    members,
+                    workspace_dir: String::new(),
+                    runtime_label: "test-runtime".into(),
+                    resolved_jar_path: "/dev/null".into(),
+                    resident_port: 2,
+                    resident_token: "test-token".into(),
+                    ready: Arc::new(AtomicBool::new(true)),
+                },
+            );
+        }
+
+        let errors = manager.stop_every_recorded_runtime();
+        assert!(errors.is_empty(), "no recorded runtime may fail to stop: {errors:?}");
+        for pid in recorded_pids {
+            assert!(!process_alive(pid), "recorded pid {pid} must be stopped on quit");
+        }
+        assert!(
+            process_alive(unrecorded_pid),
+            "a process that is not recorded must be left alone"
+        );
+        let _ = unrecorded.kill();
+        let _ = unrecorded.wait();
     }
 
     #[cfg(unix)]
