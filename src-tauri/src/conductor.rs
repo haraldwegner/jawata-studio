@@ -2243,6 +2243,22 @@ mod tests {
         }
     }
 
+    /// R1.1 pre-J P9 (row 28i-R11main-15): the pin is on the text because the text is the enforcement for a hired seat.
+    #[test]
+    fn the_seat_texts_leave_the_step_tests_and_their_reach_to_the_test_manager() {
+        let (_, pm) = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "pm.md").expect("pm.md is embedded");
+        let (_, chief) = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "chief-engineer.md").expect("chief-engineer.md is embedded");
+        let (_, manager) = EMBEDDED_SEATS.iter().find(|(f, _)| *f == "test-manager.md").expect("test-manager.md is embedded");
+        for literal in ["ARE THE TEST MANAGER'S", "word for word", "add no test of your own"] {
+            assert!(pm.contains(literal), "pm.md lacks the literal '{literal}'");
+            assert!(chief.contains(literal), "chief-engineer.md lacks the literal '{literal}'");
+        }
+        assert!(
+            manager.contains("you weigh the reach against the effort"),
+            "test-manager.md lacks the literal 'you weigh the reach against the effort'"
+        );
+    }
+
     /// 28h z132, his ruling of 2026-11-26: a hire has no limit of time, cost or number of tool calls, so no shipped seat declares one.
     #[test]
     fn no_shipped_seat_declares_a_limit_line() {

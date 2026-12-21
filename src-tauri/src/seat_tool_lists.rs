@@ -220,3 +220,61 @@ fn publish_is_in_the_tool_list_of_the_release_manager_only() {
     }
     assert_eq!(holders, ["release-manager"], "the seats whose tools list names publish");
 }
+
+/// Collapses every run of whitespace to one space, so a sentence wrapped over two lines still reads as one.
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 28i R1.1 S7: the one ATTRIBUTION line of the release-manager text says that the order ends and nothing is pushed.
+#[test]
+fn the_release_manager_text_says_an_attribution_finding_ends_the_order() {
+    let text = shipped_seat_file("release-manager.md");
+    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("ATTRIBUTION.")).collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "the release-manager text has {} lines starting `ATTRIBUTION.`, expected one",
+        lines.len()
+    );
+    let line = collapse(lines[0]);
+    assert!(line.contains("the order ends"), "the ATTRIBUTION line does not say `the order ends`:\n{line}");
+    assert!(line.contains("nothing is pushed"), "the ATTRIBUTION line does not say `nothing is pushed`:\n{line}");
+}
+
+/// 28i R1.1 S7: the never-an-agent rule ends with the order ending and nothing pushed after the refusal.
+#[test]
+fn the_release_manager_text_ends_the_order_in_its_never_an_agent_rule() {
+    let text = collapse(&shipped_seat_file("release-manager.md"));
+    assert!(
+        text.contains("main and the person decide that. The order ends with that refusal and nothing is pushed."),
+        "the never-an-agent rule does not end with `main and the person decide that. The order ends with that refusal and nothing is pushed.`"
+    );
+}
+
+/// 28i R1.1 S7: main's text ends the order at an attribution finding, and keeps the red-check order open.
+#[test]
+fn the_main_text_says_an_attribution_finding_ends_the_order() {
+    let text = collapse(&shipped_seat_file("main.md"));
+    let start = text.find("(1) AN ATTRIBUTION FINDING").expect("main.md has no `(1) AN ATTRIBUTION FINDING`");
+    let red = text.find("(2) A RED RELEASE CHECK").expect("main.md has no `(2) A RED RELEASE CHECK`");
+    assert!(start < red, "`(1) AN ATTRIBUTION FINDING` does not come before `(2) A RED RELEASE CHECK`");
+    let item1 = &text[start..red];
+    assert!(
+        item1.contains("nothing is pushed and the order ends"),
+        "the attribution item does not say `nothing is pushed and the order ends`:\n{item1}"
+    );
+    assert!(
+        item1.contains("a new order that his release word opens"),
+        "the attribution item does not say `a new order that his release word opens`:\n{item1}"
+    );
+    assert!(!item1.contains("order stays open"), "the attribution item still says `order stays open`:\n{item1}");
+    assert!(!item1.contains("under the same order"), "the attribution item still says `under the same order`:\n{item1}");
+    let after = &text[red..];
+    let end = after.find("HIS ONE RELEASE COMMAND").expect("main.md has no `HIS ONE RELEASE COMMAND` after item (2)");
+    let item2 = &after[..end];
+    assert!(
+        item2.contains("THE ORDER STAYS OPEN"),
+        "the red-check item (2) no longer says `THE ORDER STAYS OPEN`:\n{item2}"
+    );
+}
