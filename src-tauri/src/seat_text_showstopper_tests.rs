@@ -41,3 +41,24 @@ fn the_seat_texts_name_showstopper_stage_place_and_the_decision_order() {
         );
     }
 }
+
+#[test]
+fn the_seat_texts_name_the_auditors_cap_as_four_rounds() {
+    let fragments = [
+        "the auditor's cap (four rounds: the fourth round, where the auditor says its instrument is spent)",
+        "four rounds",
+    ];
+    for seat in ["main.md", "pm.md"] {
+        let text = EMBEDDED_SEATS
+            .iter()
+            .find(|(name, _)| *name == seat)
+            .map(|(_, text)| *text)
+            .unwrap_or_else(|| panic!("{seat} is a row of EMBEDDED_SEATS"));
+        for fragment in fragments {
+            assert!(
+                text.contains(fragment),
+                "{seat} names the fragment `{fragment}`"
+            );
+        }
+    }
+}
