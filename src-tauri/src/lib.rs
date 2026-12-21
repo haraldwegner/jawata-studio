@@ -59,6 +59,7 @@ mod seat_tool_lists;
 mod runtime_manager;
 mod seat_settings;
 mod startup_problem;
+mod first_studio;
 mod vscode_deploy;
 mod workflow;
 mod store_seed;
@@ -565,6 +566,14 @@ pub fn run() {
     // check, the store reload) used to vanish. See studio_log.
     if let Ok(paths) = config::AppPaths::detect() {
         studio_log::install(&paths.log_dir);
+        if let Some(message) = first_studio::second_start_says(
+            &first_studio::heartbeat_file(&paths.log_dir),
+            field_view::now_millis(),
+            std::process::id(),
+            runtime_manager::process_alive,
+        ) {
+            first_studio::tell_the_person(&message);
+        }
     }
 
     // Sprint 16.2 (bugs.md #20): disable WebKitGTK accelerated compositing on
@@ -644,6 +653,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { manager_service })
         .setup(|app| {
+            if let Ok(paths) = config::AppPaths::detect() {
+                first_studio::keep_heartbeat(app.handle().clone(), first_studio::heartbeat_file(&paths.log_dir));
+            }
             // Stage 21 (d): the main window is configured hidden (tauri.conf.json `visible: false`), so a launch
             // with `--background` shows nothing but the tray icon, and every other launch shows it here, before
             // the macOS activation policy below reads its visibility.
@@ -1095,6 +1107,11 @@ pub fn run() {
                 if !has_visible_windows {
                     show_main_window(_app_handle);
                 }
+            }
+            // Quitting stops every process the studio recorded, by its recorded handle or pid only, on every target.
+            if let tauri::RunEvent::Exit = _event {
+                let state = _app_handle.state::<AppState>();
+                state.manager_service.stop_recorded_on_exit();
             }
         });
 }
@@ -2522,6 +2539,40 @@ mod tray_icon_tests {
 /// there, because nothing about a blocking call looks wrong where it is written.
 #[cfg(test)]
 mod ui_thread_tests {
+    /// Quitting the studio stops every recorded runtime: the run-event closure of `run()` has an Exit arm that calls
+    /// `stop_recorded_on_exit(`. The slice ends at the test module, so this test's own text cannot satisfy it.
+    #[test]
+    fn exit_event_stops_recorded_runtimes() {
+        let source = include_str!("lib.rs");
+        let from = source.find(".run(|_app_handle, _event| {").expect("run() ends with the run-event closure");
+        let end = from + source[from..].find("#[cfg(test)]").expect("the closure is followed by the test modules");
+        let closure = &source[from..end];
+        let exit = closure.find("tauri::RunEvent::Exit").expect("the run-event closure has an Exit arm");
+        assert!(
+            closure[exit..].contains("stop_recorded_on_exit("),
+            "the Exit arm must stop every recorded runtime"
+        );
+    }
+
+    /// A second start is checked for a hanging first studio before the window system is built, and the first studio
+    /// keeps its heartbeat from `.setup(` onward. The slices end before the test modules, so this test's own text cannot satisfy them.
+    #[test]
+    fn second_start_is_checked_before_the_builder_and_the_heartbeat_is_kept() {
+        let source = include_str!("lib.rs");
+        let from = source.find("pub fn run() {").expect("run() is in lib.rs");
+        let builder = from + source[from..].find("tauri::Builder::default()").expect("run() builds the window system");
+        assert!(
+            source[from..builder].contains("first_studio::second_start_says("),
+            "run() must check for a hanging first studio before the builder"
+        );
+        let setup = source.find(".setup(|app| {").expect("the builder has a setup closure");
+        let end = setup + source[setup..].find("#[cfg(test)]").expect("the setup closure is followed by the test modules");
+        assert!(
+            source[setup..end].contains("first_studio::keep_heartbeat("),
+            "the setup closure must keep the heartbeat of this studio"
+        );
+    }
+
     /// The fleet methods that sleep or poll. A call to one of them from a synchronous command or
     /// from inside the tray's menu handler is a call that blocks the thread the UI runs on.
     const WAITING_FLEET_CALLS: [&str; 3] = [

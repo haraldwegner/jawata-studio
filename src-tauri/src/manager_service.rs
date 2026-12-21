@@ -1219,6 +1219,13 @@ impl ManagerService {
         self.load_dashboard()
     }
 
+    /// Quitting the studio: stops every process it recorded, by its recorded handle or pid only, and writes each refusal to the studio log.
+    pub fn stop_recorded_on_exit(&self) {
+        for error in self.runtime_manager.stop_every_recorded_runtime() {
+            crate::studio_log::say(&error);
+        }
+    }
+
     /// Sprint 14 (v0.14.0): stop every workspace, poll until each phase
     /// reaches `Stopped` or `Failed` (30 s deadline), then start them
     /// all. Surfaced via the tray "Reload all services" entry and the
