@@ -56,6 +56,8 @@ mod seat_configs;
 mod seat_file;
 #[cfg(test)]
 mod seat_tool_lists;
+#[cfg(test)]
+mod seat_text_showstopper_tests;
 mod runtime_manager;
 mod seat_settings;
 mod startup_problem;
