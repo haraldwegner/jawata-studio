@@ -25,6 +25,7 @@ fails on its first option.
 | page-test | . | `bash build/with-node.sh npm test` | worker | The page's own tests (`src/lib/*.test.mjs`). |
 | page-check | . | `bash build/with-node.sh npm run check` | worker | Type-checks the page (svelte-check). |
 | page-build | . | `bash build/with-node.sh npm run build` | worker | Builds the page into `dist/`, which the application crate's build wants. |
+| page-install | . | `bash build/with-node.sh npm ci` | worker | Installs the page's packages from `package-lock.json` into `node_modules` (git-ignored). A fresh worktree needs it before page-check, page-test, page-build and gates. |
 | clean-worktree | . | `bash build/clean-worktree.sh <folder>` | worker | A clean checkout of main beside this one, with the built page and the bundled programs linked in, so a test run is over the step's own change and nothing else. Remove it with `git worktree remove --force <folder>`. |
 | gates | . | `bash build/with-node.sh bash build/run-gates.sh` | tester | Green for this repository: the sidecar, the whole Rust workspace's tests, the page's check and tests, and the gates. At a checkpoint, not per step. |
 | release-gate | . | `bash build/with-node.sh bash build/release-gate.sh` | release manager | The gate before a release. |
