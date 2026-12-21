@@ -113,12 +113,14 @@ impl FleetStart {
     }
 
     /// Replaces the queue of a fleet start and has the tray repaint: what is about to start changed.
+    #[cfg(test)] // test receiver: the loop reaches the queue through FleetStart
     pub(super) fn set_queued(&self, workspaces: Vec<String>) {
         self.replace_queue(workspaces);
         crate::notify_runtime_changed();
     }
 
     /// Replaces the queue and nothing else.
+    #[cfg(test)] // test receiver: the loop reaches the queue through FleetStart
     fn replace_queue(&self, workspaces: Vec<String>) {
         if let Ok(mut state) = self.state.lock() {
             state.queued = workspaces;

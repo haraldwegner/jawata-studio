@@ -558,13 +558,13 @@ impl ManagerService {
     }
 
     /// Replaces the queue of a fleet start and has the tray repaint: what is about to start changed.
-    #[allow(dead_code)] // the loop reaches the queue through `fleet_start`; kept for the receivers of the tests
+    #[cfg(test)] // test receiver: the loop reaches the queue through FleetStart
     fn set_queued_starts(&self, workspaces: Vec<String>) {
         self.fleet_start.set_queued(workspaces);
     }
 
     /// Takes one workspace out of the queue: it is being started now, so its own phase speaks for it.
-    #[allow(dead_code)] // the loop reaches the queue through `fleet_start`
+    #[cfg(test)] // test receiver: the loop reaches the queue through FleetStart
     fn unqueue_start(&self, workspace: &str) {
         self.fleet_start.unqueue(workspace);
     }
