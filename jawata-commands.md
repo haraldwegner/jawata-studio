@@ -26,6 +26,8 @@ fails on its first option.
 | page-build | . | `bash build/with-node.sh npm run build` | worker | Builds the page into `dist/`, which the application crate's build wants. |
 | clean-worktree | . | `bash build/clean-worktree.sh <folder>` | worker | A clean checkout of main beside this one, with the built page and the bundled programs linked in, so a test run is over the step's own change and nothing else. Remove it with `git worktree remove --force <folder>`. |
 | gates | . | `bash build/with-node.sh bash build/run-gates.sh` | tester | Green for this repository: the sidecar, the whole Rust workspace's tests, the page's check and tests, and the gates. At a checkpoint, not per step. |
+| lib-tests-sandbox | src-tauri | `unshare --user --map-root-user --pid --fork --mount-proc bash -c 'cd <folder>/src-tauri && cargo test --lib --no-fail-fast'` | tester | Every unit test of the three binaries (forwarder, hook, application) inside the sandbox the process-ending tests need, and every binary runs even after a red one. `autonomy::tests::an_unwritable_bound_reports_failure_rather_than_freezing_the_count` and `runner::tests::wall_ttl_breach_reaps_the_seat_process_tree` are red only inside it (ledger rows 28i-R11main-13 and -14). |
+| unwired-gate | . | `bash build/with-node.sh bash build/unwired-gate.sh` | tester | The hollow-wiring gate of `gates` alone: items reached only by test code. It runs no test and ends no process. |
 | release-gate | . | `bash build/with-node.sh bash build/release-gate.sh` | release manager | The gate before a release. |
 
 Not in the table on purpose: `npm run tauri dev` and `npm run dev`. A test never takes the development path.
