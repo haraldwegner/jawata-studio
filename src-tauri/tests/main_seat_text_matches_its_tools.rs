@@ -38,7 +38,7 @@ const NEEDS_PUBLISH: [&str; 6] = [
 
 /// Source: the engine's golden build/28k-golden-tools.json at jawata-mcp commit d15083b3, the
 /// `project` entry. The agent actions the engine publishes for `project`.
-const PROJECT_AGENT_ACTIONS: [&str; 7] = [
+const PROJECT_AGENT_ACTIONS: [&str; 9] = [
     "list",
     "add",
     "remove",
@@ -46,6 +46,8 @@ const PROJECT_AGENT_ACTIONS: [&str; 7] = [
     "stage_add",
     "status",
     "sprint_found",
+    "stage_place",
+    "showstopper",
 ];
 
 /// Source: the same golden entry. His commands: the engine refuses them for agents.

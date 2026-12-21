@@ -14,6 +14,7 @@ fails on its first option.
 | name | where | command | who | what it is for |
 |---|---|---|---|---|
 | one-test | src-tauri | `cargo test --lib <test name or a part of it>` | worker | The tests of the application crate whose name holds that text. The seat texts are compiled in, so this also runs a seat-text test over a changed seat. |
+| app-integration-test | src-tauri | `cargo test --test <test file, without .rs>` | worker | One file of the application crate's integration tests (`src-tauri/tests`), such as `main_seat_text_matches_its_tools`; `cargo test --lib` does not run these. |
 | hook-test | src-tauri | `cargo test -p jawata-hook --test <test file, without .rs>` | worker | One file of the hook crate's integration tests (`src-tauri/jawata-hook/tests`). |
 | hook-unit-test | src-tauri | `cargo test -p jawata-hook --lib <test name or a part of it>` | worker | The hook crate's own unit tests whose name holds that text. |
 | forwarder-test | src-tauri | `cargo test -p jawata-forwarder <test name or a part of it>` | worker | The tests of the forwarder crate (the one door, `src-tauri/jawata-forwarder`) whose name holds that text. |
@@ -24,6 +25,7 @@ fails on its first option.
 | page-test | . | `bash build/with-node.sh npm test` | worker | The page's own tests (`src/lib/*.test.mjs`). |
 | page-check | . | `bash build/with-node.sh npm run check` | worker | Type-checks the page (svelte-check). |
 | page-build | . | `bash build/with-node.sh npm run build` | worker | Builds the page into `dist/`, which the application crate's build wants. |
+| page-install | . | `bash build/with-node.sh npm ci` | worker | Installs the page's packages from `package-lock.json` into `node_modules` (git-ignored). A fresh worktree needs it before page-check, page-test, page-build and gates. |
 | clean-worktree | . | `bash build/clean-worktree.sh <folder>` | worker | A clean checkout of main beside this one, with the built page and the bundled programs linked in, so a test run is over the step's own change and nothing else. Remove it with `git worktree remove --force <folder>`. |
 | gates | . | `bash build/with-node.sh bash build/run-gates.sh` | tester | Green for this repository: the sidecar, the whole Rust workspace's tests, the page's check and tests, and the gates. At a checkpoint, not per step. |
 | release-gate | . | `bash build/with-node.sh bash build/release-gate.sh` | release manager | The gate before a release. |
