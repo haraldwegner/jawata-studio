@@ -995,6 +995,8 @@ impl ConfigStore {
 
         projects.projects.push(project.clone());
         write_json(&self.paths.projects_file, &*projects)?;
+        drop(projects);
+        self.routes_changed();
 
         Ok(project)
     }
@@ -1016,6 +1018,8 @@ impl ConfigStore {
         project.workspace_name = sanitized;
         let updated = project.clone();
         write_json(&self.paths.projects_file, &*projects)?;
+        drop(projects);
+        self.routes_changed();
         Ok(updated)
     }
 
@@ -1088,8 +1092,13 @@ impl ConfigStore {
             state_changed = true;
         }
 
-        if count > 0 || state_changed {
+        let changed = count > 0 || state_changed;
+        if changed {
             write_json(&self.paths.projects_file, &*projects)?;
+        }
+        drop(projects);
+        if changed {
+            self.routes_changed();
         }
         Ok(count)
     }
@@ -1103,6 +1112,8 @@ impl ConfigStore {
             .ok_or_else(|| format!("Unknown project id: {project_id}"))?;
         let removed = projects.projects.remove(index);
         write_json(&self.paths.projects_file, &*projects)?;
+        drop(projects);
+        self.routes_changed();
         Ok(removed)
     }
 
@@ -1162,6 +1173,25 @@ impl ConfigStore {
         &self,
         workspace_name: &str,
     ) -> Result<crate::resident::WorkspaceState, String> {
+        let (state, allocated) = self.allocate_workspace_state(workspace_name)?;
+        if allocated {
+            self.routes_changed();
+        }
+        Ok(state)
+    }
+
+    /// The routes file is a projection of the projects and workspace states: written after each change of them (7d-arch-1). Called after
+    /// the projects file was written and the projects mutex guard dropped, because the writer locks that mutex again.
+    fn routes_changed(&self) {
+        self.write_routes();
+    }
+
+    /// The body of `get_or_allocate_workspace_state`: the state, and whether this call allocated it. It does not write the routes file
+    /// (the routes file's own writer allocates through it), and its mutex guard is dropped when it returns.
+    pub(crate) fn allocate_workspace_state(
+        &self,
+        workspace_name: &str,
+    ) -> Result<(crate::resident::WorkspaceState, bool), String> {
         let mut projects = self.projects.lock().expect("projects mutex poisoned");
 
         if let Some(existing) = projects
@@ -1169,7 +1199,7 @@ impl ConfigStore {
             .iter()
             .find(|w| w.workspace_name == workspace_name)
         {
-            return Ok(existing.clone());
+            return Ok((existing.clone(), false));
         }
 
         let taken: std::collections::HashSet<u16> = projects
@@ -1187,7 +1217,7 @@ impl ConfigStore {
         projects.workspaces.push(state.clone());
         write_json(&self.paths.projects_file, &*projects)?;
 
-        Ok(state)
+        Ok((state, true))
     }
 
     /// Releases the persisted state for a workspace (e.g. after the last
@@ -1207,6 +1237,8 @@ impl ConfigStore {
         };
         let removed = projects.workspaces.remove(index);
         write_json(&self.paths.projects_file, &*projects)?;
+        drop(projects);
+        self.routes_changed();
         Ok(Some(removed))
     }
 

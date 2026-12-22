@@ -43,19 +43,17 @@ impl ManagerService {
         fs::rename(&tmp, &file).map_err(|e| format!("could not write {}: {e}", file.display()))
     }
 
-    /// Starts the own engine through the workspace path, then lists it in the routes file.
+    /// Starts the own engine through the workspace path; its state, made on the way, lists it in the routes file.
     pub(crate) fn start_own_engine(&self) -> Result<(), String> {
         self.prepare_own_engine()?;
         let launch = self.resolve_launch_request(&self.own_engine_project())?;
         self.runtime_manager.start_runtime(&launch)?;
-        self.write_forwarder_routes();
         Ok(())
     }
 
     /// The own engine's agent entry for the deploy: its address and key from its state. Stub: not written yet.
     pub(crate) fn own_engine_registration_entry(&self, jar_path: &str) -> Option<(String, crate::agent_registration::Launch)> {
         let state = self.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).ok()?;
-        self.write_forwarder_routes();
         let url = format!("http://127.0.0.1:{}/mcp", state.resident_port);
         Some((
             crate::agent_registration::OWN_ENGINE_AGENT.to_string(),
@@ -63,20 +61,6 @@ impl ManagerService {
         ))
     }
 
-    /// The own engine's entry in the routes file, once it has a state (the engine was started at least once).
-    pub(crate) fn own_engine_route(&self) -> Option<serde_json::Value> {
-        let state = self.config_store.get_workspace_state(OWN_ENGINE_NAME)?;
-        Some(json!({
-            "name": OWN_ENGINE_NAME,
-            "url": format!("http://127.0.0.1:{}/mcp", state.resident_port),
-            "token": state.resident_token,
-            "projects": [],
-            // the forwarder finds the engine for windows without Java by this marker, not by its name
-            "own": true,
-            // where the lists of the open windows without Java are kept: the forwarder reads them to send a folder no window holds to the window's engine, or to this own engine, and refuses nothing (5.3)
-            "windows": self.own_engine_folder().join(crate::runtime_manager::EDITOR_FOLDERS_DIR).display().to_string(),
-        }))
-    }
 }
 
 impl ManagerService {
@@ -307,11 +291,11 @@ mod tests {
         let service = service_over(&dir);
         own_jar(&service, &dir);
         orb(&service, &dir);
-        service.write_forwarder_routes();
+        service.config_store.write_routes();
         let routes = service.config_store.paths().state_dir.join("routes.json");
         assert_eq!(route_names(&routes), vec!["orb".to_string()]);
         let state = service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
-        service.write_forwarder_routes();
+        service.config_store.write_routes();
         assert_eq!(route_names(&routes), vec!["orb".to_string(), OWN_ENGINE_NAME.to_string()]);
         let parsed: Value = serde_json::from_str(&fs::read_to_string(&routes).unwrap()).unwrap();
         let own = parsed["workspaces"].as_array().unwrap().last().unwrap().clone();
@@ -327,7 +311,7 @@ mod tests {
         assert!(first.get("own").is_none() || first["own"] == json!(false), "a workspace was marked as the own engine: {first}");
     }
 
-    /// 7d.2: the own engine's state made elsewhere (not by `write_forwarder_routes`), then a fleet action: the routes file lists the own engine last.
+    /// 7d.2: the own engine's state made elsewhere (not by `write_routes`), then a fleet action: the routes file lists the own engine last.
     #[test]
     fn routes_list_the_own_engine_after_start_all_runtimes_when_its_state_was_made_elsewhere() {
         let dir = unique_tempdir("own-start-elsewhere");
@@ -336,10 +320,8 @@ mod tests {
         orb(&service, &dir);
         service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
         let routes = service.config_store.paths().state_dir.join("routes.json");
-        let _ = fs::remove_file(&routes);
         // the jar does not exist: the start may fail, and its result is not asked
         let _ = service.start_all_runtimes();
-        assert!(routes.exists(), "the routes file was not written by the fleet action");
         assert_eq!(route_names(&routes).last().map(String::as_str), Some(OWN_ENGINE_NAME), "{:?}", route_names(&routes));
     }
 
@@ -352,10 +334,8 @@ mod tests {
         orb(&service, &dir);
         service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
         let routes = service.config_store.paths().state_dir.join("routes.json");
-        let _ = fs::remove_file(&routes);
         // the jar does not exist: the reload may fail, and its result is not asked
         let _ = service.reload_all_runtimes();
-        assert!(routes.exists(), "the routes file was not written by the fleet action");
         assert_eq!(route_names(&routes).last().map(String::as_str), Some(OWN_ENGINE_NAME), "{:?}", route_names(&routes));
     }
 
@@ -372,20 +352,23 @@ mod tests {
         assert_eq!(route_names(&routes).last().map(String::as_str), Some(OWN_ENGINE_NAME), "{:?}", route_names(&routes));
     }
 
-    /// 7d.4b (b): a fleet spawn of a workspace writes the routes file, whatever its start answers.
+    /// 7d-arch-1: the routes file lists a workspace once its project is saved, with no call of a fleet action.
     #[test]
-    fn routes_are_written_when_the_fleet_start_spawns_a_workspace() {
-        use crate::manager_service::fleet_start::StartPort;
-        let dir = unique_tempdir("spawn-routes");
+    fn routes_list_a_workspace_once_its_project_is_saved() {
+        let dir = unique_tempdir("saved-routes");
         let service = service_over(&dir);
         own_jar(&service, &dir);
-        orb(&service, &dir);
+        // through the store: the service's own `add_project` allocates the workspace's state on the way, which would write the file by itself
+        service
+            .config_store
+            .add_project(crate::config::AddProjectInput {
+                name: "orb".into(),
+                project_path: dir.join("orb").display().to_string(),
+                workspace_name: "orb".into(),
+            })
+            .expect("a project");
         let routes = service.config_store.paths().state_dir.join("routes.json");
-        let _ = fs::remove_file(&routes);
-        let project = service.config_store.list_projects().into_iter().find(|p| p.workspace_name == "orb").expect("the orb project");
-        // the jar does not exist: the spawn may fail, and its result is not asked
-        let _ = StartPort::spawn(&service, &project);
-        assert!(routes.exists(), "the routes file was not written by the fleet spawn");
+        assert!(route_names(&routes).contains(&"orb".to_string()), "{:?}", route_names(&routes));
     }
 
     /// 28hb-304 section 7c.4: every workspace's routes entry says where the studio files the lists of the windows its launch gave that
@@ -396,7 +379,7 @@ mod tests {
         let service = service_over(&dir);
         own_jar(&service, &dir);
         orb(&service, &dir);
-        service.write_forwarder_routes();
+        service.config_store.write_routes();
         let routes = service.config_store.paths().state_dir.join("routes.json");
         let parsed: Value = serde_json::from_str(&fs::read_to_string(&routes).unwrap()).unwrap();
         let orb = parsed["workspaces"].as_array().unwrap().iter().find(|w| w["name"] == "orb").expect("orb is listed").clone();

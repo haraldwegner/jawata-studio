@@ -548,7 +548,7 @@ impl ManagerService {
         if let Ok(program) = install_forwarder(&state_dir) {
             service.runtime_manager.set_door(display_path(&program), display_path(&state_dir.join(FORWARDER_ROUTES_FILE)));
         }
-        service.write_forwarder_routes();
+        service.config_store.write_routes();
         service
     }
 
@@ -583,32 +583,6 @@ impl ManagerService {
     /// waits for and the seconds left; each other queued workspace waits for the one before it in the queue, with the whole limit.
     pub(crate) fn queue_waits_now(&self) -> Vec<crate::runtime_manager::QueueWait> {
         self.fleet_start.queue_waits(fleet_start::next_start_limit().as_secs())
-    }
-
-    /// 28h D58 (a): where each workspace's engine listens, for the one server an agent session starts. Written on every workspace change
-    /// and at a studio start, with no deploy needed.
-    fn write_forwarder_routes(&self) {
-        let root = self.config_store.get_settings().workspace_root();
-        let workspaces: Vec<serde_json::Value> = self
-            .knowledge_servers()
-            .iter()
-            // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again; and
-            // where the lists of the windows given to this workspace are filed (`editor_remember_folders`), so that the forwarder serves a
-            // folder of such a window that is no Java project from this workspace (28hb-304 section 7c)
-            .map(|server| {
-                let windows = root.join(&server.workspace_name).join(crate::runtime_manager::EDITOR_FOLDERS_DIR);
-                serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token, "projects": server.project_paths,
-                    "windows": windows.display().to_string() })
-            })
-            .collect();
-        // the studio's own engine, for windows without Java, is listed last so that person mode's first engine stays a workspace's
-        let mut workspaces = workspaces;
-        workspaces.extend(self.own_engine_route());
-        let workspaces = crate::door::own_engine_last(workspaces);
-        let file = self.config_store.paths().state_dir.join(FORWARDER_ROUTES_FILE);
-        if let Err(error) = write_owner_only(&file, &serde_json::json!({ "workspaces": workspaces }).to_string()) {
-            eprintln!("[jawata-studio] could not write {}: {error}", file.display());
-        }
     }
 
     /// 28h S15 (D27, the deploy trigger): deploy the seats again when a resident has come up on an engine
@@ -1056,9 +1030,7 @@ impl ManagerService {
         &self,
         wait_for_next: &mut dyn FnMut(&ProjectRecord, &str),
     ) -> Result<ManagerDashboard, String> {
-        self.write_forwarder_routes();
         let errors = self.start_workspaces_one_path(None, wait_for_next);
-        self.write_forwarder_routes();
         if !errors.is_empty() {
             return Err(format!(
                 "Some runtimes failed to start: {}",
@@ -1115,7 +1087,6 @@ impl ManagerService {
     /// fast-paths into "already running" and the user gets no actual
     /// reload.
     pub fn reload_all_runtimes(&self) -> Result<ManagerDashboard, String> {
-        self.write_forwarder_routes();
         self.stop_all_runtimes()?;
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -3343,7 +3314,6 @@ impl ManagerService {
     /// mutations ignore it; the launch-time refresh after an update reads it, because it must
     /// not record the update as handled when it was not.
     fn refresh_deployed_configs(&self) -> bool {
-        self.write_forwarder_routes();
         let settings = self.config_store.get_settings();
         let deployed: Vec<String> = self
             .deploy_targets_for_settings(&settings)
@@ -6874,7 +6844,7 @@ fn build_client_mcp_json(client: &str, servers: &[ManagedDeployServer]) -> serde
     serde_json::Value::Object(root)
 }
 
-const FORWARDER_ROUTES_FILE: &str = "routes.json";
+pub(crate) const FORWARDER_ROUTES_FILE: &str = "routes.json";
 const FORWARDER_PROGRAM: &str = if cfg!(windows) { "jawata-forwarder.exe" } else { "jawata-forwarder" };
 
 /// The folder under the studio's state folder that holds the forwarder program.
@@ -6922,7 +6892,7 @@ fn forwarder_entry(program: &Path, routes: &Path, servers: &[ManagedDeployServer
 }
 
 /// Writes a file that holds keys: readable by its owner only from the first byte, written beside and renamed over.
-fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_owner_only(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

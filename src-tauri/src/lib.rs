@@ -19,6 +19,7 @@ mod login_env;
 mod conductor;
 mod eclipse_notes;
 mod door;
+mod routes_file;
 mod editor_launch;
 mod engine_activity;
 mod engine_floor;

@@ -88,11 +88,8 @@ impl StartPort for ManagerService {
     }
 
     fn spawn(&self, project: &ProjectRecord) -> Result<(), String> {
-        self.write_forwarder_routes();
         let launch_request = self.resolve_launch_request(project)?;
-        let started = self.runtime_manager.start_runtime(&launch_request).map(|_| ());
-        self.write_forwarder_routes();
-        started
+        self.runtime_manager.start_runtime(&launch_request).map(|_| ())
     }
 
     fn changed(&self) {
