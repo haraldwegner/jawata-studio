@@ -20,6 +20,7 @@ mod conductor;
 mod eclipse_notes;
 mod door;
 mod editor_launch;
+mod workspaces_file;
 mod engine_activity;
 mod engine_floor;
 #[cfg(test)]

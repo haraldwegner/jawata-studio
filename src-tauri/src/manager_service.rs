@@ -2827,6 +2827,22 @@ impl ManagerService {
         for window in ended {
             crate::studio_log::say(&format!("editor launch: window {window} ended without saying so; its folders are no longer reached"));
         }
+        self.editor_write_workspaces_file();
+    }
+
+    /// Writes workspaces.json for VS Code: one row per workspace folder, its running state from the status summary, its windows from
+    /// the folders, and no agent count (no call that asks an engine for one exists yet, so the file says null). The sweep calls it last.
+    fn editor_write_workspaces_file(&self) {
+        let summaries = self.workspace_status_summary();
+        let root = self.config_store.get_settings().workspace_root();
+        let rows = crate::workspaces_file::read_rows(
+            &root,
+            &|name| summaries.iter().any(|s| s.workspace_name == name && s.phase.is_live()),
+            &|_| None,
+        );
+        if let Err(error) = crate::workspaces_file::write_file(&crate::editor_launch::handoff_dir(&self.studio_config_dir()), &rows) {
+            crate::studio_log::say(&format!("editor launch: workspaces.json could not be written: {error}"));
+        }
     }
 
     /// Starts one workspace by the start path the restore at launch uses; a workspace that already runs is joined.
@@ -12760,6 +12776,49 @@ mod tests {
         assert_eq!(service.editor_window_folders("shop", "w1"), Some(folders), "the folders the window recorded");
         assert_eq!(service.editor_window_folders("shop", "w2"), None, "an unknown window has no folders");
         assert_eq!(service.editor_window_folders("shop", ""), None, "a window with no name has no folders");
+    }
+
+    /// The sweep writes workspaces.json: the window that holds a workspace is named in its row, with no agent count (none answered).
+    #[test]
+    fn the_sweep_leaves_a_workspaces_file_naming_the_window_that_holds_a_workspace() {
+        let dir = unique_tempdir("workspaces-file-sweep");
+        let service = service_over(&dir);
+        service.editor_remember_folders("shop", "w1", &["/tmp/a".to_string()]);
+        service.editor_sweep_ended_windows();
+        let path = crate::editor_launch::handoff_dir(&service.studio_config_dir()).join("workspaces.json");
+        let text = fs::read_to_string(&path).expect("the sweep wrote workspaces.json");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["version"], 1);
+        let row = value["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "shop")
+            .expect("a row for shop");
+        assert_eq!(row["windows"], serde_json::json!(["w1"]));
+        assert_eq!(row["running"], false);
+        assert!(row["agents"].is_null(), "no engine answered a count: {}", row["agents"]);
+    }
+
+    /// The sweep rewrites workspaces.json: a window forgotten since the last sweep leaves no window in its row.
+    #[test]
+    fn a_window_the_service_forgot_is_gone_from_the_workspaces_file_after_the_next_sweep() {
+        let dir = unique_tempdir("workspaces-file-forget");
+        let service = service_over(&dir);
+        service.editor_remember_folders("shop", "w1", &["/tmp/a".to_string()]);
+        service.editor_sweep_ended_windows();
+        service.editor_forget_window("w1");
+        service.editor_sweep_ended_windows();
+        let path = crate::editor_launch::handoff_dir(&service.studio_config_dir()).join("workspaces.json");
+        let text = fs::read_to_string(&path).expect("the sweep wrote workspaces.json");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = value["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "shop")
+            .expect("a row for shop");
+        assert_eq!(row["windows"], serde_json::json!([]), "the forgotten window is no longer named");
     }
 
     /// Claude Code installed (its `.claude` folder exists): every jawata entry in the settings file names a program in the hooks home, and the six roles each have one.
