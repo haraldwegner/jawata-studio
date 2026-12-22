@@ -23,6 +23,8 @@ fails on its first option.
 | sidecar | . | `bash build/build-hook-sidecar.sh` | worker | Builds the hook and the forwarder as the bundled programs. A test that starts the hook through the application runs the bundled copy, so build this after a change to the hook and before such a test. |
 | page-test | . | `bash build/with-node.sh npm test` | worker | The page's own tests (`src/lib/*.test.mjs`). |
 | one-page-test | . | `bash build/with-node.sh node --experimental-strip-types --no-warnings --test src/lib/<test file>.test.mjs` | worker | One test file of the page (`src/lib`), run the way `page-test` runs them, alone: the shell hook refuses `page-test` as a package-wide run for a worker. |
+| page-install | . | `bash build/with-node.sh npm ci` | worker | Installs the worktree's own `node_modules` from `package-lock.json`, so `page-check` finds svelte-check; a clean worktree has none. Run in the background with its log under /tmp. |
+| integration-test | src-tauri | `cargo test --test <test file, without .rs>` | worker | One file of the application crate's integration tests (`src-tauri/tests`), alone; a long run carries the hook's `gate-output-ok` words with the file's name. |
 | page-check | . | `bash build/with-node.sh npm run check` | worker | Type-checks the page (svelte-check). |
 | page-build | . | `bash build/with-node.sh npm run build` | worker | Builds the page into `dist/`, which the application crate's build wants. |
 | clean-worktree | . | `bash build/clean-worktree.sh <folder>` | worker | A clean checkout of main beside this one, with the built page and the bundled programs linked in, so a test run is over the step's own change and nothing else. Remove it with `git worktree remove --force <folder>`. |
