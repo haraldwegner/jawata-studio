@@ -8,17 +8,6 @@ use crate::door::OWN_ENGINE_NAME;
 use crate::runtime_manager::RuntimePhase;
 use serde_json::json;
 
-/// The own engine's tray line for a phase. Not written yet: the stub answers an empty line.
-pub(crate) fn own_engine_line(phase: &RuntimePhase) -> String {
-    let word = match phase {
-        RuntimePhase::Running => "running",
-        RuntimePhase::Starting => "starting",
-        RuntimePhase::Stopped | RuntimePhase::Queued => "stopped",
-        RuntimePhase::Failed => "failed",
-    };
-    format!("Windows without Java — {word}")
-}
-
 impl ManagerService {
     /// The own engine's folder: the reserved name under the workspace root.
     fn own_engine_folder(&self) -> PathBuf {
@@ -91,15 +80,31 @@ impl ManagerService {
 }
 
 impl ManagerService {
-    /// The own engine's tray line, once it has a state; its phase read by the workspace's status path. An error in either step reads as failed.
-    pub(crate) fn own_engine_tray_line(&self) -> Option<String> {
+    /// The own engine's phase and the names of its windows without Java, each named by the first folder of its window list.
+    /// None before the engine has a state; a window whose list names no folder is not named.
+    pub(crate) fn own_engine_tray_windows(&self) -> Option<(RuntimePhase, Vec<String>)> {
         self.config_store.get_workspace_state(OWN_ENGINE_NAME)?;
         let phase = self
             .resolve_runtime_reference(&self.own_engine_project())
             .and_then(|reference| self.runtime_manager.get_runtime_status(&reference))
             .map(|status| status.phase)
             .unwrap_or(RuntimePhase::Failed);
-        Some(own_engine_line(&phase))
+        let folder = self.own_engine_folder().join(crate::runtime_manager::EDITOR_FOLDERS_DIR);
+        let mut names: Vec<String> = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+                .filter_map(|path| std::fs::read_to_string(&path).ok())
+                .filter_map(|text| {
+                    let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+                    let base = std::path::Path::new(first).file_name()?;
+                    Some(base.to_string_lossy().into_owned())
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        names.sort();
+        Some((phase, names))
     }
 }
 
@@ -415,23 +420,29 @@ mod tests {
         assert!(why.contains("jawata.jar"), "{why}");
     }
 
+    /// 7d.4c: the own engine's windows without Java, each named by the first folder of its window list.
     #[test]
-    fn own_engine_line_says_the_phase_in_words() {
-        assert_eq!(own_engine_line(&RuntimePhase::Running), "Windows without Java — running");
-        assert_eq!(own_engine_line(&RuntimePhase::Starting), "Windows without Java — starting");
-        assert_eq!(own_engine_line(&RuntimePhase::Stopped), "Windows without Java — stopped");
-        assert_eq!(own_engine_line(&RuntimePhase::Queued), "Windows without Java — stopped");
-        assert_eq!(own_engine_line(&RuntimePhase::Failed), "Windows without Java — failed");
-    }
-
-    #[test]
-    fn own_engine_tray_line_is_none_before_the_engine_was_ever_started_and_a_stopped_line_after() {
-        let dir = unique_tempdir("own-tray-line");
+    fn own_engine_tray_windows_are_named_by_the_first_folder_of_each_window_list_and_none_without_a_state() {
+        let dir = unique_tempdir("own-tray-windows");
         let service = service_over(&dir);
         own_jar(&service, &dir);
-        assert_eq!(service.own_engine_tray_line(), None);
+        assert_eq!(service.own_engine_tray_windows(), None, "no state yet, so no windows");
         service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
-        assert_eq!(service.own_engine_tray_line().as_deref(), Some("Windows without Java — stopped"));
+        let (_, names) = service.own_engine_tray_windows().expect("a state");
+        assert!(names.is_empty(), "no window filed: {names:?}");
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w1", &vec!["/tmp/x/quantefakt-web".to_string(), "/tmp/x/other".to_string()]);
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w2", &vec!["/tmp/y/notes".to_string()]);
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w3", &Vec::new());
+        let windows = service.own_engine_tray_windows().expect("a state");
+        assert_eq!(windows.1, vec!["notes".to_string(), "quantefakt-web".to_string()], "the first folder of each list, sorted, a list with no folder gives none");
+        let glyph = crate::phase_glyph(&windows.0);
+        let rows = crate::tray_with_windows_without_java(crate::tray_menu_rows(None, &[], &[], false, None), Some(&windows));
+        let labels: Vec<&str> = rows.iter().filter_map(|r| match r {
+            crate::TrayRow::Item { label, .. } => Some(label.as_str()),
+            _ => None,
+        }).collect();
+        assert!(labels.contains(&format!("  {glyph}  quantefakt-web (no Java)").as_str()), "{labels:?}");
+        assert!(labels.contains(&format!("  {glyph}  notes (no Java)").as_str()), "{labels:?}");
     }
 
     #[test]
