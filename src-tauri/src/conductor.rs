@@ -2794,13 +2794,13 @@ mod tests {
             .into_iter()
             .find(|s| s.name == "cataloguer")
             .expect("the cataloguer seat must be embedded");
-        let cmd = render_claude_skill(&seat).expect("cataloguer maps to a command");
-
-        assert!(cmd.contains("name: catalogue"), "the slash name is catalogue:\n{cmd}");
+        // Design ARCHITECTURE-28h-bugfixes-2f.md section 7 line 199 ("no word for ... cataloguer") and line 230 ("`catalogue` ... which have no word any more"):
+        // the cataloguer is a hired helper, nothing a person types, so no command page is rendered for it.
+        assert!(command_for("cataloguer").is_none(), "the cataloguer has no word of its own any more");
+        assert!(render_claude_skill(&seat).is_none(), "so no command page is rendered from its seat");
         assert!(
-            cmd.contains(&seat.stance),
-            "the seat's stance is embedded VERBATIM — a paraphrase is a second copy that \
-             drifts from the file it came from"
+            command_seats().iter().all(|(_, word)| *word != "catalogue"),
+            "and no seat carries the word catalogue"
         );
         assert!(
             seat.stance.contains("Parses a compilation unit."),
