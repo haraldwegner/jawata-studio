@@ -24,30 +24,42 @@ use serde::Serialize;
 
 use crate::seat_settings::{SeatSettings, Workflow};
 
-/// The signed tree: seat, the seat that hires it, what it is, where its failed task goes.
+/// The signed tree: seat, the seat that hires it, what it is, where its failed task goes, and `helper`:
+/// true for a seat the roster names on the one shared helpers line.
 /// Mirrors `SeatTree.standardDeclarations()` in jawata-mcp.
-pub const SIGNED: &[(&str, &str, &str, Option<&str>)] = &[
-    ("architect", "main", "reviewer", None),
-    ("ux", "main", "reviewer", None),
-    ("spec-editor", "main", "reviewer", None),
-    ("spec-auditor", "main", "reviewer", None),
-    ("consultant", "main", "reviewer", None),
-    ("pm", "main", "lead", None),
-    ("chief-engineer", "pm", "lead", None),
-    ("test-manager", "pm", "lead", None),
-    ("debugger", "pm", "reviewer", None),
-    ("profiler", "pm", "reviewer", None),
-    ("release-manager", "main", "worker", None),
-    ("developer", "chief-engineer", "worker", Some("senior-developer")),
-    ("senior-developer", "chief-engineer", "worker", None),
-    ("javadoc-writer", "chief-engineer", "worker", None),
-    ("cataloguer", "chief-engineer", "reviewer", None),
-    ("test-writer", "test-manager", "worker", None),
-    ("tester", "test-manager", "worker", None),
+pub const SIGNED: &[(&str, &str, &str, Option<&str>, bool)] = &[
+    ("architect", "main", "reviewer", None, false),
+    ("ux", "main", "reviewer", None, false),
+    ("spec-editor", "main", "reviewer", None, false),
+    ("spec-auditor", "main", "reviewer", None, false),
+    ("consultant", "main", "reviewer", None, true),
+    ("pm", "main", "lead", None, true),
+    ("chief-engineer", "pm", "lead", None, true),
+    ("test-manager", "pm", "lead", None, true),
+    ("debugger", "pm", "reviewer", None, false),
+    ("profiler", "pm", "reviewer", None, false),
+    ("release-manager", "main", "worker", None, false),
+    ("developer", "chief-engineer", "worker", Some("senior-developer"), false),
+    ("senior-developer", "chief-engineer", "worker", None, false),
+    ("javadoc-writer", "chief-engineer", "worker", None, false),
+    ("cataloguer", "chief-engineer", "reviewer", None, false),
+    ("test-writer", "test-manager", "worker", None, false),
+    ("tester", "test-manager", "worker", None, false),
 ];
 
 /// The only seat nobody hires.
 pub const TOP: &str = "main";
+
+/// Helpers the tree cannot hold a row for, because no seat hires them: observer. Pinned by the roster
+/// sentence "hired by no seat: observer" in conductor.rs.
+pub const HELPERS_OUTSIDE_THE_TREE: &[&str] = &["observer"];
+
+/// Whether the roster names this seat on its one shared helpers line: its SIGNED row's `helper` mark,
+/// or membership in `HELPERS_OUTSIDE_THE_TREE`.
+pub fn is_helper(seat: &str) -> bool {
+    SIGNED.iter().any(|(name, _, _, _, helper)| *name == seat && *helper)
+        || HELPERS_OUTSIDE_THE_TREE.contains(&seat)
+}
 
 /// The tools of the brain itself that change code; only a worker may hold one.
 const BRAIN_EDITORS: &[&str] = &["Edit", "Write", "MultiEdit"];
@@ -62,7 +74,7 @@ struct Node {
 fn signed_tree() -> BTreeMap<String, Node> {
     SIGNED
         .iter()
-        .map(|(seat, parent, role, escalates)| {
+        .map(|(seat, parent, role, escalates, _helper)| {
             (
                 seat.to_string(),
                 Node {
@@ -352,7 +364,7 @@ mod tests {
     #[test]
     fn z94_tester_is_the_test_managers_worker() {
         assert!(
-            SIGNED.iter().any(|row| *row == ("tester", "test-manager", "worker", None)),
+            SIGNED.iter().any(|row| *row == ("tester", "test-manager", "worker", None, false)),
             "the signed tree holds the tester as a worker of the test manager"
         );
 
@@ -420,20 +432,37 @@ mod tests {
     fn signed_as_the_engine_pins_it() -> String {
         let mut rows: Vec<String> = SIGNED
             .iter()
-            .map(|(seat, parent, role, escalates)| format!("{seat}>{parent}:{role}:{}", escalates.unwrap_or("-")))
+            .map(|(seat, parent, role, escalates, helper)| {
+                let suffix = if *helper { ":helper" } else { "" };
+                format!("{seat}>{parent}:{role}:{}{suffix}", escalates.unwrap_or("-"))
+            })
             .collect();
         rows.sort();
         rows.join(" ")
     }
 
     #[test]
+    fn the_helper_seats_are_the_ones_the_trees_marker_names() {
+        for seat in ["pm", "chief-engineer", "test-manager", "consultant", "observer"] {
+            assert!(is_helper(seat), "{seat} is a helper");
+        }
+        for seat in ["architect", "ux", "developer", "main", "no-such-seat"] {
+            assert!(!is_helper(seat), "{seat} is not a helper");
+        }
+        assert!(
+            !SIGNED.iter().any(|(seat, ..)| *seat == "observer"),
+            "observer is in no row of SIGNED"
+        );
+    }
+
+    #[test]
     fn the_signed_table_is_the_one_the_engine_pins() {
         assert_eq!(
             signed_as_the_engine_pins_it(),
-            "architect>main:reviewer:- cataloguer>chief-engineer:reviewer:- chief-engineer>pm:lead:- consultant>main:reviewer:- \
-             debugger>pm:reviewer:- developer>chief-engineer:worker:senior-developer javadoc-writer>chief-engineer:worker:- pm>main:lead:- \
+            "architect>main:reviewer:- cataloguer>chief-engineer:reviewer:- chief-engineer>pm:lead:-:helper consultant>main:reviewer:-:helper \
+             debugger>pm:reviewer:- developer>chief-engineer:worker:senior-developer javadoc-writer>chief-engineer:worker:- pm>main:lead:-:helper \
              profiler>pm:reviewer:- release-manager>main:worker:- senior-developer>chief-engineer:worker:- spec-auditor>main:reviewer:- spec-editor>main:reviewer:- \
-             test-manager>pm:lead:- test-writer>test-manager:worker:- tester>test-manager:worker:- ux>main:reviewer:-"
+             test-manager>pm:lead:-:helper test-writer>test-manager:worker:- tester>test-manager:worker:- ux>main:reviewer:-"
         );
     }
 

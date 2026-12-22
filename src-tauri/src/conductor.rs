@@ -64,12 +64,6 @@ fn seat_commands() -> &'static [(String, String)] {
 /// The two seats that live inside `/sprint` and render no command of their own.
 pub const PIPELINE_SEATS: [&str; 2] = ["spec-editor", "spec-auditor"];
 
-/// The seats the principal hires, which a person may also call by their word (his ruling of 2026-11-05: "Why shouldn't I
-/// call the project manager directly?"). Each has a typed word like any typed seat; this list only says which seats are
-/// helpers, so the roster block that sits in every session's context names them on ONE line instead of five — the block
-/// has a recorded line budget, and a row each would have taken it over.
-pub const HIRED_SEATS: [&str; 5] = ["pm", "chief-engineer", "observer", "test-manager", "consultant"];
-
 /// The word a person types for a seat in the chat: the seat file's `command:`, deployed or typed in the chat only.
 pub fn chat_command_for(seat_name: &str) -> Option<&'static str> {
     seat_commands().iter().find(|(seat, _)| seat == seat_name).map(|(_, command)| command.as_str())
@@ -717,7 +711,7 @@ pub fn render_conductor_section(seats: &[SeatDefinition], client: &str) -> Vec<S
     // now come from the arrays themselves, and a test pins that they do.
     let total = EMBEDDED_SEATS.len();
     let direct_seats: Vec<(&str, &str)> =
-        command_seats().into_iter().filter(|(seat_name, _)| !HIRED_SEATS.contains(seat_name)).collect();
+        command_seats().into_iter().filter(|(seat_name, _)| !crate::workflow::is_helper(seat_name)).collect();
     let direct = direct_seats.len();
     let pipeline = PIPELINE_SEATS.len();
     // The helpers the principal hires, each with the word a person may also type for it. Derived
@@ -726,7 +720,7 @@ pub fn render_conductor_section(seats: &[SeatDefinition], client: &str) -> Vec<S
     let hired: Vec<(String, String)> = EMBEDDED_SEATS
         .iter()
         .map(|(file, _)| file.trim_end_matches(".md").to_string())
-        .filter(|name| HIRED_SEATS.contains(&name.as_str()))
+        .filter(|name| crate::workflow::is_helper(name))
         .map(|name| {
             let shown = match command_for(&name) {
                 Some(command) => format!("{name} (`/{command}`)"),
@@ -2352,7 +2346,7 @@ mod tests {
         let rendered = render_conductor_section(&definitions, "claude").join("\n");
         for (seat_name, command) in command_seats() {
             // A direct role has a line of its own; a hired helper is named with its word on the one shared line.
-            let shown = if HIRED_SEATS.contains(&seat_name) {
+            let shown = if crate::workflow::is_helper(seat_name) {
                 format!("{seat_name} (`/{command}`)")
             } else {
                 format!("- {seat_name} (`/{command}`)")
@@ -2370,7 +2364,7 @@ mod tests {
             "the generated prose must count the seats it actually ships:\n{rendered}"
         );
         assert!(
-            rendered.contains(&format!("{} are direct roles", command_seats().iter().filter(|(seat, _)| !HIRED_SEATS.contains(seat)).count())),
+            rendered.contains(&format!("{} are direct roles", command_seats().iter().filter(|(seat, _)| !crate::workflow::is_helper(seat)).count())),
             "the generated prose must count the direct roles it actually renders:\n{rendered}"
         );
 
@@ -2395,7 +2389,7 @@ mod tests {
             let skill = render_claude_skill(seat).unwrap();
             let line = skill.lines().find(|l| l.starts_with("description:")).unwrap();
             assert!(line.contains(first), "{seat_name}: the picker reads its purpose: {line}");
-            if HIRED_SEATS.contains(&seat_name) {
+            if crate::workflow::is_helper(seat_name) {
                 // The helpers share one line, which names each with its word and carries no purposes: the block sits in every
                 // session's context under a line budget. Their purpose is in the picker line checked above.
                 assert!(roster.contains(&format!("{seat_name} (`/{command}`)")), "{seat_name}: named with its word:\n{roster}");
@@ -2825,7 +2819,7 @@ mod tests {
     fn phrase_table_covers_every_command() {
         let table = render_phrase_table(&seats());
         for (seat_name, command) in command_seats() {
-            if HIRED_SEATS.contains(&seat_name) || seat_name == "release-manager" {
+            if crate::workflow::is_helper(seat_name) || seat_name == "release-manager" {
                 // A helper the principal hires has no plain-words way in: nobody says "adopt the worker"; its word is typed.
                 // The release manager's way in is the typed `release` that opens its order, not a phrase.
                 continue;
