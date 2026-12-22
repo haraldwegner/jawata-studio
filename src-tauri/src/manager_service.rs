@@ -31,6 +31,7 @@ use std::{
 };
 use walkdir::{DirEntry, WalkDir};
 mod own_engine;
+mod fleet_start;
 
 /// Represents the overall state of the manager, including settings, projects, and runtime statuses.
 #[derive(Debug, Clone, Serialize)]
@@ -485,11 +486,8 @@ pub struct ManagerService {
     seats_redeploy_pending: Arc<Mutex<Option<String>>>,
     /// When a failed redeploy may be tried again: a retry every canary round would redeploy in a loop.
     seats_redeploy_retry_after: Arc<Mutex<Option<Instant>>>,
-    /// 28hb-98: the workspaces a running fleet start has not started yet. A fleet start brings them up one at a
-    /// time, so until its turn a workspace is stopped while it is about to run; the verdict reads this to tell
-    /// "waiting its turn" from "switched off". Set when the fleet start begins, one name taken out as each
-    /// workspace is started, emptied when the start ends however it ends.
-    queued_starts: Arc<Mutex<Vec<String>>>,
+    /// The owner of a fleet start: the queue of workspaces it has not started yet, the wait it is in, and its loop.
+    fleet_start: fleet_start::FleetStart,
 }
 
 impl ManagerService {
@@ -532,7 +530,7 @@ impl ManagerService {
             canary: Arc::new(RwLock::new(Vec::new())),
             release_sync_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_release_sync: Arc::new(Mutex::new(None)),
-            eclipse_notes_dir: eclipse_notes::default_notes_dir(),
+            eclipse_notes_dir: eclipse_notes_folder(),
             client_roots: dirs::home_dir().map(|home| {
                 let config = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
                 (home, config)
@@ -543,7 +541,7 @@ impl ManagerService {
             engine_verbs_delay: None,
             seats_redeploy_pending,
             seats_redeploy_retry_after: Arc::new(Mutex::new(None)),
-            queued_starts: Arc::new(Mutex::new(Vec::new())),
+            fleet_start: fleet_start::FleetStart::new(),
         };
         // the engine is told the door's program and the routes file at its start; none is told when the program cannot be laid down
         let state_dir = service.config_store.paths().state_dir.clone();
@@ -556,32 +554,52 @@ impl ManagerService {
 
     /// 28hb-98: the workspaces a running fleet start has not started yet; empty when none is going.
     pub(crate) fn queued_starts_now(&self) -> Vec<String> {
-        self.queued_starts.lock().map(|queue| queue.clone()).unwrap_or_default()
+        self.fleet_start.queued_now()
     }
 
     /// Replaces the queue of a fleet start and has the tray repaint: what is about to start changed.
+    #[cfg(test)] // test receiver: the loop reaches the queue through FleetStart
     fn set_queued_starts(&self, workspaces: Vec<String>) {
-        if let Ok(mut queue) = self.queued_starts.lock() {
-            *queue = workspaces;
-        }
-        crate::notify_runtime_changed();
+        self.fleet_start.set_queued(workspaces);
     }
 
     /// Takes one workspace out of the queue: it is being started now, so its own phase speaks for it.
+    #[cfg(test)] // test receiver: the loop reaches the queue through FleetStart
     fn unqueue_start(&self, workspace: &str) {
-        if let Ok(mut queue) = self.queued_starts.lock() {
-            queue.retain(|waiting| waiting != workspace);
-        }
+        self.fleet_start.unqueue(workspace);
+    }
+
+    /// B4 (4.2b): the wait a fleet start is in now, for the queue's row text.
+    fn begin_active_wait(&self, before: &str, next: &str, started: std::time::Instant, limit_secs: u64) {
+        self.fleet_start.begin_active_wait(before, next, started, limit_secs);
+    }
+
+    /// B4 (4.2b): ends the active wait.
+    fn end_active_wait(&self) {
+        self.fleet_start.end_active_wait();
+    }
+
+    /// B4 (4.2b): one wait per queued workspace, for the rows. The workspace whose wait is running carries the workspace it
+    /// waits for and the seconds left; each other queued workspace waits for the one before it in the queue, with the whole limit.
+    pub(crate) fn queue_waits_now(&self) -> Vec<crate::runtime_manager::QueueWait> {
+        self.fleet_start.queue_waits(fleet_start::next_start_limit().as_secs())
     }
 
     /// 28h D58 (a): where each workspace's engine listens, for the one server an agent session starts. Written on every workspace change
     /// and at a studio start, with no deploy needed.
     fn write_forwarder_routes(&self) {
+        let root = self.config_store.get_settings().workspace_root();
         let workspaces: Vec<serde_json::Value> = self
             .knowledge_servers()
             .iter()
-            // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again
-            .map(|server| serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token, "projects": server.project_paths }))
+            // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again; and
+            // where the lists of the windows given to this workspace are filed (`editor_remember_folders`), so that the forwarder serves a
+            // folder of such a window that is no Java project from this workspace (28hb-304 section 7c)
+            .map(|server| {
+                let windows = root.join(&server.workspace_name).join(crate::runtime_manager::EDITOR_FOLDERS_DIR);
+                serde_json::json!({ "name": server.workspace_name, "url": server.url, "token": server.token, "projects": server.project_paths,
+                    "windows": windows.display().to_string() })
+            })
             .collect();
         // the studio's own engine, for windows without Java, is listed last so that person mode's first engine stays a workspace's
         let mut workspaces = workspaces;
@@ -1018,138 +1036,27 @@ impl ManagerService {
     /// a `workspace_name` collapse into one spawn per workspace; the
     /// remaining projects "join" the running process via runtime_manager.
     pub fn start_all_runtimes(&self) -> Result<ManagerDashboard, String> {
-        let import_wait_cap = std::time::Duration::from_secs(
-            std::env::var("JAWATA_STUDIO_IMPORT_WAIT_SECS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(IMPORT_WAIT_CAP_SECS),
-        );
-        let settings = self.config_store.get_settings();
-        let servers = self
-            .build_deploy_servers(&settings, &self.config_store.list_projects())
-            .0;
-        self.start_all_runtimes_waiting(&mut |before| {
-            self.wait_until_imported(before, &servers, import_wait_cap)
-        })
+        self.start_all_runtimes_waiting(&mut |before, next| self.wait_for_previous_engine(before, next))
     }
 
-    /// The fleet start with its wait handed in — `wait_for_import` is called with the first
-    /// project of the PREVIOUS workspace, before the next workspace is started (REL44-12). The
-    /// seam exists so a test can see the wait fire without a resident to wait for.
+    /// The fleet start with its wait handed in — `wait_for_next` is called with the first
+    /// project of the PREVIOUS workspace and the name of the workspace about to start, before
+    /// that workspace is started (REL44-12, B4). The seam exists so a test can see the wait fire
+    /// without a resident to wait for.
+    fn start_workspaces_one_path(
+        &self,
+        only: Option<&HashSet<String>>,
+        wait_for_next: &mut dyn FnMut(&ProjectRecord, &str),
+    ) -> Vec<String> {
+        self.fleet_start.run(self, only, wait_for_next)
+    }
+
+    /// The fleet start: every workspace, through the one path. Its result shape is unchanged.
     fn start_all_runtimes_waiting(
         &self,
-        wait_for_import: &mut dyn FnMut(&ProjectRecord),
+        wait_for_next: &mut dyn FnMut(&ProjectRecord, &str),
     ) -> Result<ManagerDashboard, String> {
-        let projects = self.config_store.list_projects();
-        let mut errors = Vec::new();
-
-        // Write workspace.json files first — once per distinct workspace.
-        let mut workspaces_written: HashSet<String> = HashSet::new();
-        for project in &projects {
-            if workspaces_written.insert(project.workspace_name.clone()) {
-                if let Err(e) = self.write_workspace_json_for(&project.workspace_name) {
-                    errors.push(format!("{}: {e}", project.workspace_name));
-                }
-            }
-        }
-
-        // STAGGERED, because starting them together is what made the machine
-        // unusable. Measured 2026-09-01, seventeen minutes after v4.0.0
-        // published: studio restarted all three residents onto the new engine
-        // at the same instant and each began a cold workspace import — 189%,
-        // 211% and 133% CPU plus children, roughly ten of twenty cores, load
-        // average 17, and a machine its owner described as stuck for minutes.
-        //
-        // The total work is unchanged; only its CONCENTRATION is. That is the
-        // whole point — the peak is what a person feels, and three cold imports
-        // beginning in the same second is a peak nobody asked for. It scales
-        // the wrong way too: the more workspaces a user has, the worse the
-        // simultaneous start, and this machine holds three against 290
-        // repositories.
-        //
-        // The delay is between DISTINCT WORKSPACES, not projects: several
-        // projects sharing a workspace collapse into one spawn, and the ones
-        // that merely join a running process cost nothing to wait for.
-        //
-        // Studio is only half of this. The engine's own fix (jawata-mcp) makes
-        // each re-import cheap by remembering resolved classpaths across a
-        // restart; this stops the cheap-but-not-free work from landing all at
-        // once. Neither alone is enough: staggering three expensive imports
-        // still burns the cores in sequence, and three cheap ones starting
-        // together still spike.
-        //
-        // REL44-12 (2026-10-15): the fixed ten-second gap spaced the SPAWNS and not the
-        // IMPORTS — measured four minutes after a tray restart, the three residents had averaged
-        // 178%, 367% and 266% CPU, about eight of twenty cores, and the machine stood still for
-        // five minutes. A cold import takes minutes, so ten seconds apart is still all at once.
-        // The next workspace now starts when the previous one's import has FINISHED, read off
-        // its own health_check (`project.loaded`), or when IMPORT_WAIT_CAP has passed — so at
-        // most one import runs at a time. `JAWATA_STUDIO_START_STAGGER_MS=0` still means "no
-        // spacing at all", for a caller that wants every workspace started at once.
-        let stagger = std::env::var("JAWATA_STUDIO_START_STAGGER_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok());
-        let spacing_off = stagger == Some(0);
-        if let Some(ms) = stagger.filter(|ms| *ms > 0) {
-            // A spacing set before REL44-12 is not silently dropped: the variable now reads only
-            // 0, and someone who set another value should learn it no longer does anything.
-            eprintln!(
-                "jawata-studio: JAWATA_STUDIO_START_STAGGER_MS={ms} is not read any more — the \
-                 next workspace starts when the previous one's import has finished; only 0 \
-                 (start them all at once) is read"
-            );
-        }
-        // 28hb-98: what this start is about to bring up is said BEFORE the first workspace is
-        // started, and each name is taken out as its workspace is started. Until its turn a
-        // workspace is stopped, and without this the tray read it as switched off by choice:
-        // one healthy and two waiting showed "this is how it stays" in the middle of a start.
-        // Only a workspace that is stopped now is queued; one that already runs is not waiting.
-        let mut to_start: Vec<String> = Vec::new();
-        for project in &projects {
-            let stopped = self
-                .resolve_runtime_reference(project)
-                .ok()
-                .and_then(|reference| self.runtime_manager.get_runtime_status(&reference).ok())
-                .map_or(true, |status| matches!(status.phase, RuntimePhase::Stopped));
-            if stopped && !to_start.contains(&project.workspace_name) {
-                to_start.push(project.workspace_name.clone());
-            }
-        }
-        // Emptied when this start ends, however it ends: a queue left behind would hold the
-        // tray at "waiting to start" for good.
-        struct QueueEmptiedAtTheEnd<'a>(&'a ManagerService);
-        impl Drop for QueueEmptiedAtTheEnd<'_> {
-            fn drop(&mut self) {
-                self.0.set_queued_starts(Vec::new());
-            }
-        }
-        self.set_queued_starts(to_start);
-        let _queue = QueueEmptiedAtTheEnd(self);
-
-        let mut spawned_workspaces: HashSet<String> = HashSet::new();
-        let mut previous: Option<ProjectRecord> = None;
-        for project in projects {
-            let first_of_its_workspace = spawned_workspaces.insert(project.workspace_name.clone());
-            if first_of_its_workspace && !spacing_off {
-                if let Some(before) = previous.take() {
-                    wait_for_import(&before);
-                }
-            }
-            if first_of_its_workspace {
-                previous = Some(project.clone());
-                // Its turn has come: from here its own phase says what it is doing.
-                self.unqueue_start(&project.workspace_name);
-            }
-            match self.resolve_launch_request(&project) {
-                Ok(launch_request) => {
-                    if let Err(error) = self.runtime_manager.start_runtime(&launch_request) {
-                        errors.push(format!("{}: {error}", project.name));
-                    }
-                }
-                Err(error) => errors.push(format!("{}: {error}", project.name)),
-            }
-        }
-
+        let errors = self.start_workspaces_one_path(None, wait_for_next);
         if !errors.is_empty() {
             return Err(format!(
                 "Some runtimes failed to start: {}",
@@ -1160,42 +1067,10 @@ impl ManagerService {
         self.load_dashboard()
     }
 
-    /// Block until the workspace `started` belongs to has finished importing, it has stopped or
-    /// failed, or `cap` has passed — whichever comes first. REL44-12: this is what keeps a fleet
-    /// start to one import at a time. Polls the resident's own `health_check` every two seconds;
-    /// a resident that is not answering yet is waited for, not treated as done.
-    fn wait_until_imported(
-        &self,
-        started: &ProjectRecord,
-        servers: &[ManagedDeployServer],
-        cap: std::time::Duration,
-    ) {
-        let Some(server) = servers.iter().find(|s| s.workspace_name == started.workspace_name)
-        else {
-            return; // nothing to ask: the workspace did not resolve, so it is not importing
-        };
-        let began = std::time::Instant::now();
-        loop {
-            let probe = if server.url.is_empty() || server.token.is_empty() {
-                Err("no endpoint".to_string())
-            } else {
-                call_tool_json(&server.url, &server.token, "health_check", serde_json::json!({}), 5)
-            };
-            let phase = self
-                .resolve_runtime_reference(started)
-                .ok()
-                .and_then(|reference| self.runtime_manager.get_runtime_status(&reference).ok())
-                .map(|status| status.phase);
-            if import_wait_over(&probe, phase.as_ref(), began.elapsed(), cap) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        }
-    }
-
-    /// Stops all currently running runtimes.
+    /// Stops all currently running runtimes. A stop ends the running start (C1.1-4 F2): no further workspace is started after it.
     pub fn stop_all_runtimes(&self) -> Result<ManagerDashboard, String> {
-        let projects = self.config_store.list_projects();
+        self.fleet_start.cancel();
+        let projects = self.workspaces_stop_all_walks();
         let mut errors = Vec::new();
 
         for project in projects {
@@ -1209,6 +1084,9 @@ impl ManagerService {
             }
         }
 
+        // 5.7: engines and studios of earlier runs are not in the handle map; they are ended here, also when a workspace failed to stop.
+        errors.extend(self.end_earlier_runs());
+
         if !errors.is_empty() {
             return Err(format!(
                 "Some runtimes failed to stop: {}",
@@ -1217,6 +1095,13 @@ impl ManagerService {
         }
 
         self.load_dashboard()
+    }
+
+    /// Quitting the studio: stops every process it recorded, by its recorded handle or pid only, and writes each refusal to the studio log.
+    pub fn stop_recorded_on_exit(&self) {
+        for error in self.runtime_manager.stop_every_recorded_runtime() {
+            crate::studio_log::say(&error);
+        }
     }
 
     /// Sprint 14 (v0.14.0): stop every workspace, poll until each phase
@@ -2471,41 +2356,68 @@ impl ManagerService {
     /// only the workspaces named in `workspaces`. Same `workspace.json`
     /// write + spawn shape as `start_all_runtimes`, just filtered.
     /// Used by the startup-restore path.
-    pub fn start_specific_workspaces(
+    pub fn start_specific_workspaces(&self, workspaces: &HashSet<String>) -> Result<(), String> {
+        self.start_specific_workspaces_waiting(workspaces, &mut |before, next| self.wait_for_previous_engine(before, next))
+    }
+
+    /// The wait at a workspace boundary (B4): the one real wait, for the first project of the workspace started just before
+    /// `next`. Shared by the fleet start and the filtered start, so both wait the same way.
+    fn wait_for_previous_engine(&self, before: &ProjectRecord, next: &str) {
+        self.wait_for_previous_engine_within(before, next, fleet_start::next_start_limit(), std::time::Duration::from_secs(1));
+    }
+
+    /// The boundary wait with its limit and poll interval passed in (the seam the tests drive). Returns how long it waited.
+    fn wait_for_previous_engine_within(
+        &self,
+        before: &ProjectRecord,
+        next: &str,
+        limit: std::time::Duration,
+        poll: std::time::Duration,
+    ) -> std::time::Duration {
+        let settings = self.config_store.get_settings();
+        let servers = self
+            .build_deploy_servers(&settings, &self.config_store.list_projects())
+            .0;
+        let server = servers
+            .iter()
+            .find(|s| s.workspace_name == before.workspace_name);
+        let mut probe = || match server {
+            Some(s) if !s.url.is_empty() && !s.token.is_empty() => call_tool_json(
+                &s.url,
+                &s.token,
+                "health_check",
+                serde_json::json!({}),
+                2,
+            ),
+            _ => Err("no endpoint".to_string()),
+        };
+        let mut readiness = || {
+            self.resolve_runtime_reference(before)
+                .ok()
+                .map(|reference| self.runtime_manager.engine_readiness(&reference))
+        };
+        self.begin_active_wait(&before.workspace_name, next, std::time::Instant::now(), limit.as_secs());
+        let waited = fleet_start::wait_next_start_unless(
+            &before.workspace_name,
+            next,
+            &mut probe,
+            &mut readiness,
+            limit,
+            poll,
+            &mut |line: &str| crate::studio_log::say(line),
+            &|| self.fleet_start.is_cancelled(),
+        );
+        self.end_active_wait();
+        waited
+    }
+
+    /// The filtered start with its wait handed in (B4): the one start path, for the workspaces of `workspaces` only.
+    fn start_specific_workspaces_waiting(
         &self,
         workspaces: &HashSet<String>,
+        wait: &mut dyn FnMut(&ProjectRecord, &str),
     ) -> Result<(), String> {
-        let projects = self.config_store.list_projects();
-        let mut workspaces_written: HashSet<String> = HashSet::new();
-        let mut errors = Vec::new();
-
-        // Write workspace.json once per distinct workspace we're restoring.
-        for project in &projects {
-            if !workspaces.contains(&project.workspace_name) {
-                continue;
-            }
-            if workspaces_written.insert(project.workspace_name.clone()) {
-                if let Err(e) = self.write_workspace_json_for(&project.workspace_name) {
-                    errors.push(format!("{}: {e}", project.workspace_name));
-                }
-            }
-        }
-
-        // Spawn (or join) each filtered project.
-        for project in projects {
-            if !workspaces.contains(&project.workspace_name) {
-                continue;
-            }
-            match self.resolve_launch_request(&project) {
-                Ok(launch_request) => {
-                    if let Err(error) = self.runtime_manager.start_runtime(&launch_request) {
-                        errors.push(format!("{}: {error}", project.name));
-                    }
-                }
-                Err(error) => errors.push(format!("{}: {error}", project.name)),
-            }
-        }
-
+        let errors = self.start_workspaces_one_path(Some(workspaces), wait);
         if !errors.is_empty() {
             return Err(format!(
                 "auto-restore: some workspaces failed to start: {}",
@@ -2513,6 +2425,22 @@ impl ManagerService {
             ));
         }
         Ok(())
+    }
+
+    /// The page's Start workspace and Start selected (C1.1-4 F4): the workspaces named, through the one start path. It may wait
+    /// (REL44-12), so a caller never holds the window's thread with it. A call made while a start runs joins that start.
+    pub fn start_workspaces(&self, workspace_names: &[String]) -> Result<ManagerDashboard, String> {
+        let set: HashSet<String> = workspace_names.iter().cloned().collect();
+        let errors = self.start_workspaces_one_path(Some(&set), &mut |before, next| self.wait_for_previous_engine(before, next));
+        if !errors.is_empty() {
+            return Err(format!("Some runtimes failed to start: {}", errors.join(" | ")));
+        }
+        self.load_dashboard()
+    }
+
+    /// Whether a fleet start is running now (C1.1-4 F4).
+    pub fn fleet_start_running(&self) -> bool {
+        self.fleet_start.is_running()
     }
 
     /// The restore of the last run: start the workspaces whose persisted status was running, starting or failed when the
@@ -2559,11 +2487,11 @@ impl ManagerService {
         let projects = self.config_store.list_projects();
         // 2b_0 S4: the dashboard is what the screen reads, so a workspace waiting its turn in a fleet start reads so here; the
         // other readers of `collect_runtime_statuses` decide with the stored phase and keep it.
-        let queued = self.queued_starts_now();
+        let waits = self.queue_waits_now();
         let runtime_statuses: HashMap<String, RuntimeStatusRecord> = self
             .collect_runtime_statuses(&projects, &settings, installed_runtime.as_ref())
             .into_iter()
-            .map(|(id, status)| (id, status.read_with_the_queue(&queued)))
+            .map(|(id, status)| (id, status.read_with_the_queue_waits(&waits)))
             .collect();
         let suggested_workspace_name = self.suggest_next_workspace_name();
         let services_inventory = self.get_services_inventory_with(installed_runtime.as_ref());
@@ -2861,6 +2789,12 @@ impl ManagerService {
         }
     }
 
+    /// The folders the window last recorded for the workspace (see [`Self::editor_remember_folders`]); `None` when none is recorded.
+    pub(crate) fn editor_window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
+        let dir = self.config_store.get_settings().workspace_root().join(workspace);
+        crate::runtime_manager::editor_window_folders(&dir, window)
+    }
+
     /// Forgets a closed editor window's folders in every workspace, so its agents stop reaching them, and the process kept for it.
     pub(crate) fn editor_forget_window(&self, window: &str) {
         if let Err(error) = crate::runtime_manager::forget_editor_window(&self.config_store.get_settings().workspace_root(), window) {
@@ -2915,15 +2849,11 @@ impl ManagerService {
             Ok(reference) => reference,
             Err(error) => return Readiness::Failed(error),
         };
-        match self.runtime_manager.get_runtime_status(&reference) {
-            Err(error) => Readiness::Failed(error),
-            Ok(status) => match status.phase {
-                RuntimePhase::Failed => Readiness::Failed(status.detail),
-                RuntimePhase::Running if !self.runtime_manager.workspaces_not_yet_ready().iter().any(|w| w == workspace) => {
-                    Readiness::Ready
-                }
-                _ => Readiness::Waiting,
-            },
+        use crate::runtime_manager::EngineReadiness;
+        match self.runtime_manager.engine_readiness(&reference) {
+            EngineReadiness::Ready => Readiness::Ready,
+            EngineReadiness::Failed(error) => Readiness::Failed(error),
+            EngineReadiness::Coming | EngineReadiness::Stopped => Readiness::Waiting,
         }
     }
 
@@ -2975,17 +2905,19 @@ impl ManagerService {
 
         let should_start = !current_phase.is_some_and(|phase| phase.is_live());
 
-        let mut errors = Vec::new();
-        for project in projects {
-            let result = if should_start {
-                self.start_runtime(&project.id).map(|_| ())
-            } else {
-                self.stop_runtime(&project.id).map(|_| ())
-            };
-            if let Err(e) = result {
-                errors.push(format!("{}: {e}", project.name));
+        let errors: Vec<String> = if should_start {
+            // C1.1-4 F4: the workspace starts once, through the one start path (a start that runs is joined).
+            let only: HashSet<String> = HashSet::from([workspace_name.to_string()]);
+            self.start_workspaces_one_path(Some(&only), &mut |before, next| self.wait_for_previous_engine(before, next))
+        } else {
+            let mut stop_errors = Vec::new();
+            for project in projects {
+                if let Err(e) = self.stop_runtime(&project.id) {
+                    stop_errors.push(format!("{}: {e}", project.name));
+                }
             }
-        }
+            stop_errors
+        };
         if errors.is_empty() {
             Ok(())
         } else {
@@ -2993,19 +2925,22 @@ impl ManagerService {
         }
     }
 
+    /// Starts the project's workspace through the one start path (C1.1-4 F4): the path writes workspace.json, queues the
+    /// workspace when it is stopped and walks it. One engine runs per workspace, so the whole workspace is started, not the
+    /// one project alone. A call made while a start runs joins that start: it adds the workspace to its queue and returns
+    /// at once with the project's status as it stands, and the running start spawns it in its turn.
     pub fn start_runtime(&self, project_id: &str) -> Result<RuntimeStatusRecord, String> {
         let project = self
             .config_store
             .get_project(project_id)
             .ok_or_else(|| format!("Unknown project id: {project_id}"))?;
 
-        // Sprint 10 v0.10.4: write workspace.json before spawn (or before
-        // joining a running workspace — the file watcher then picks up the
-        // change on the running process).
-        self.write_workspace_json_for(&project.workspace_name)?;
-
-        let launch_request = self.resolve_launch_request(&project)?;
-        self.runtime_manager.start_runtime(&launch_request)
+        let only: HashSet<String> = HashSet::from([project.workspace_name.clone()]);
+        let errors = self.start_workspaces_one_path(Some(&only), &mut |before, next| self.wait_for_previous_engine(before, next));
+        if !errors.is_empty() {
+            return Err(errors.join(" | "));
+        }
+        self.get_runtime_status(project_id)
     }
 
     /// Stops the runtime for a specific project. Sprint 10 v0.10.4:
@@ -3014,6 +2949,8 @@ impl ManagerService {
     /// process when this was the last member. Workspace.json is rewritten
     /// without the leaving project so the file watcher drops it.
     pub fn stop_runtime(&self, project_id: &str) -> Result<RuntimeStatusRecord, String> {
+        // C1.1-4 F2: a stop of one workspace ends a running start too, so no further workspace is started after it.
+        self.fleet_start.cancel();
         let project = self
             .config_store
             .get_project(project_id)
@@ -3077,7 +3014,7 @@ impl ManagerService {
             Err(detail) => self.unresolved_runtime_status(&project, &settings, detail),
         };
         // 2b_0 S4: this is the screen's per-project poll, so a workspace waiting its turn in a fleet start reads so.
-        Ok(status.read_with_the_queue(&self.queued_starts_now()))
+        Ok(status.read_with_the_queue_waits(&self.queue_waits_now()))
     }
 
     fn collect_runtime_statuses(
@@ -5035,16 +4972,47 @@ fn is_ignored_candidate_path(path: &Path) -> bool {
     false
 }
 
+/// What a project marker says about a folder: a build file, a Java source folder, the Eclipse project file, or an Eclipse signal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectMarkerRole {
+    BuildFile,
+    JavaSourceFolder,
+    EclipseProjectFile,
+    EclipseSignal,
+}
+
+/// One file or folder a Java project is recognised by: its path relative to the project folder, with `/` separators, and its role.
+pub(crate) struct ProjectMarker {
+    pub(crate) path: &'static str,
+    pub(crate) role: ProjectMarkerRole,
+}
+
+/// The markers `detect_java_project_kind` reads: every build file name, the Java source folders, and the Eclipse files.
+pub(crate) const PROJECT_MARKERS: &[ProjectMarker] = &[
+    ProjectMarker { path: "pom.xml", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "build.gradle", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "build.gradle.kts", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "settings.gradle", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "settings.gradle.kts", role: ProjectMarkerRole::BuildFile },
+    ProjectMarker { path: "src/main/java", role: ProjectMarkerRole::JavaSourceFolder },
+    ProjectMarker { path: "src/test/java", role: ProjectMarkerRole::JavaSourceFolder },
+    ProjectMarker { path: ".project", role: ProjectMarkerRole::EclipseProjectFile },
+    ProjectMarker { path: ".classpath", role: ProjectMarkerRole::EclipseSignal },
+    ProjectMarker { path: "META-INF/MANIFEST.MF", role: ProjectMarkerRole::EclipseSignal },
+    ProjectMarker { path: "plugin.xml", role: ProjectMarkerRole::EclipseSignal },
+    ProjectMarker { path: "feature.xml", role: ProjectMarkerRole::EclipseSignal },
+];
+
+/// Whether one of the markers with this role exists in the folder.
+fn any_project_marker(path: &Path, role: ProjectMarkerRole) -> bool {
+    PROJECT_MARKERS
+        .iter()
+        .any(|marker| marker.role == role && path.join(marker.path).exists())
+}
+
 fn detect_java_project_kind(path: &Path) -> Option<String> {
-    let has = |name: &str| path.join(name).exists();
-    let has_manifest = path.join("META-INF").join("MANIFEST.MF").exists();
-    let has_java_src = path.join("src").join("main").join("java").exists()
-        || path.join("src").join("test").join("java").exists();
-    let has_build_files = has("pom.xml")
-        || has("build.gradle")
-        || has("build.gradle.kts")
-        || has("settings.gradle")
-        || has("settings.gradle.kts");
+    let has_build_files = any_project_marker(path, ProjectMarkerRole::BuildFile);
+    let has_java_src = any_project_marker(path, ProjectMarkerRole::JavaSourceFolder);
     let has_local_jars = has_local_jar_files(path);
 
     // Maven/Gradle entries must contain Java sources or local jar artifacts.
@@ -5054,12 +5022,8 @@ fn detect_java_project_kind(path: &Path) -> Option<String> {
 
     // Eclipse/PDE must be an actual workspace project, not just a plugin/runtime folder.
     // Require .project and at least one Java/PDE signal.
-    if has(".project")
-        && (has(".classpath")
-            || has_manifest
-            || has("plugin.xml")
-            || has("feature.xml")
-            || has_java_src)
+    if any_project_marker(path, ProjectMarkerRole::EclipseProjectFile)
+        && (any_project_marker(path, ProjectMarkerRole::EclipseSignal) || has_java_src)
     {
         return Some("eclipse-pde".into());
     }
@@ -5692,39 +5656,6 @@ fn deploy_seat_commands(
     let settings = crate::seat_settings::SeatSettings::load(seats_dir)
         .map_err(|e| format!("{client}: seat settings: {e}"))?;
     write_managed_seat_commands(client, commands_dir, seats_dir, seats, &settings, force_rewrite)
-}
-
-/// The longest a fleet start waits for one workspace's import before starting the next anyway
-/// (REL44-12). Measured cold imports on the 230-project fleet ran three to five minutes; ten
-/// minutes is the point at which a stuck import must not hold the rest of the fleet hostage.
-const IMPORT_WAIT_CAP_SECS: u64 = 600;
-
-/// Whether a fleet start may move on to the next workspace — REL44-12's rule, pure so it is
-/// testable without a resident. Yes when the resident says its project is LOADED, when its
-/// process has stopped or failed (nothing is importing), or when the cap has passed. A probe that
-/// fails while the process is still up is a resident not answering YET, which is waited for.
-fn import_wait_over(
-    probe: &Result<serde_json::Value, String>,
-    phase: Option<&RuntimePhase>,
-    waited: std::time::Duration,
-    cap: std::time::Duration,
-) -> bool {
-    if waited >= cap {
-        return true;
-    }
-    if matches!(phase, Some(RuntimePhase::Stopped | RuntimePhase::Failed)) {
-        return true;
-    }
-    let Ok(body) = probe else {
-        return false;
-    };
-    // A load that FAILED is not importing either — waiting out the cap on it would hold the
-    // fleet for nothing.
-    body.pointer("/data/project/loaded")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-        || body.pointer("/data/project/status").and_then(serde_json::Value::as_str)
-            == Some("failed")
 }
 
 /// The deploy targets in the order a run must VISIT them (studio#19): a client that INHERITS its
@@ -8440,6 +8371,17 @@ fn seats_brains_file() -> std::path::PathBuf {
     #[cfg(not(test))]
     let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
     home.join(".local").join("share").join("jawata").join("seats-brains")
+}
+
+/// The folder `ManagerService::new` reads the Eclipse notes from: the OS cache folder's engines folder, and in a test build
+/// the same place under the stand-in home, so a test never reads the notes of the machine's real home (their process numbers
+/// would be asked `kill -0`).
+fn eclipse_notes_folder() -> Option<PathBuf> {
+    #[cfg(test)]
+    let folder = Some(test_home().join(".cache").join("jawata-studio").join("engines"));
+    #[cfg(not(test))]
+    let folder = eclipse_notes::default_notes_dir();
+    folder
 }
 
 /// The engine's plans-folder key, read from the one file that holds it (src-tauri/plans-folder-key.txt).
@@ -12073,6 +12015,7 @@ fn aggregate_workspace_phase(phases: &[RuntimePhase]) -> RuntimePhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::fleet_start::{next_start_wait_over, wait_next_start};
 
     #[test]
     fn forwarder_target_for_a_stand_in_home_is_unchanged() {
@@ -12841,6 +12784,17 @@ mod tests {
         let _ = fs::remove_dir_all(&agent);
     }
 
+    #[test]
+    fn a_window_list_the_service_wrote_reads_back_the_same_folders() {
+        let dir = unique_tempdir("window-folders-service");
+        let service = service_over(&dir);
+        let folders = vec!["/tmp/a".to_string(), "/tmp/b".to_string()];
+        service.editor_remember_folders("shop", "w1", &folders);
+        assert_eq!(service.editor_window_folders("shop", "w1"), Some(folders), "the folders the window recorded");
+        assert_eq!(service.editor_window_folders("shop", "w2"), None, "an unknown window has no folders");
+        assert_eq!(service.editor_window_folders("shop", ""), None, "a window with no name has no folders");
+    }
+
     /// Claude Code installed (its `.claude` folder exists): every jawata entry in the settings file names a program in the hooks home, and the six roles each have one.
     #[test]
     fn the_claude_settings_entries_name_the_hooks_home_and_no_entry_names_the_old_folder() {
@@ -12897,6 +12851,26 @@ mod tests {
     fn the_seat_choices_file_of_a_test_build_is_under_the_stand_in_home() {
         let expected = test_home().join(".local").join("share").join("jawata").join("seats-brains");
         assert!(seats_brains_file() == expected, "the seat choices file is under the stand-in home");
+    }
+
+    /// A service built with `ManagerService::new` in a test build reads its Eclipse notes from under the stand-in home, never
+    /// from the OS cache folder of the machine's real home (whose notes name real process numbers it would ask `kill -0` about).
+    #[test]
+    fn the_eclipse_notes_folder_of_a_test_build_is_under_the_stand_in_home() {
+        let dir = unique_tempdir("eclipse-notes-stand-in");
+        let store = crate::config::ConfigStore::in_directory(&dir).expect("the store");
+        let paths = store.paths();
+        let service = ManagerService::new(
+            store,
+            crate::release_manager::ReleaseManager::new().expect("http clients"),
+            crate::runtime_manager::RuntimeManager::new(paths),
+        );
+        let notes = service.eclipse_notes_dir.clone().expect("a notes folder is set");
+        assert!(notes.starts_with(test_home()), "the notes folder {notes:?} is under the stand-in home {:?}", test_home());
+        if let Some(real_cache) = dirs::cache_dir() {
+            assert!(!notes.starts_with(&real_cache), "the notes folder {notes:?} is not under the real cache folder {real_cache:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A client that keeps nothing under the agent folder (codex keeps its own TOML): its deploy creates no `.claude` folder
@@ -13304,6 +13278,7 @@ mod tests {
             service_mode: String::new(),
             detail: String::new(),
             exit_code: None,
+            wait: None,
         }
     }
 
@@ -15207,6 +15182,9 @@ mod tests {
         );
         // D5: the registration rows look for the ACP clients under the sandbox, never the real home.
         service.client_roots = Some((dir.join("home"), dir.join("home").join("cfg")));
+        // 5.7: the Eclipse notes are read from the sandbox too, never from the real cache folder. Reading them asks the process check about the
+        // process numbers they hold, and a test must name no process number that is not its own and read nothing of his home.
+        service.eclipse_notes_dir = Some(dir.join("eclipse-notes"));
         // Stage 21 (c): the VS Code part finds no `code`, no folder and no network unless a test says otherwise.
         service.editor_env = Some(crate::vscode_deploy::EditorEnv::sandbox());
         // 28h-bugfixes D2: a deploy writes only the one server, whose program must be there; a stand-in, inside the sandbox.
@@ -15920,33 +15898,58 @@ mod tests {
         assert_eq!(Ok(()), verdict, "a published engine the studio was released against must pass");
     }
 
-    /// REL44-12: the wait ends when the import is DONE — loaded, or failed — or when the process
-    /// is gone, or at the cap. A resident that does not answer yet is still starting, and is
+    /// B4 (replaces REL44-12's import wait): the wait ends when the engine answers, or when the process
+    /// is gone, or at the limit. A resident that does not answer yet is still starting, and is
     /// waited for: treating silence as done is what would put two imports back on top of each
     /// other.
     #[test]
-    fn an_import_wait_ends_on_loaded_failed_stopped_or_the_cap_and_never_on_silence() {
-        let cap = std::time::Duration::from_secs(600);
+    fn next_start_wait_ends_on_an_answer_a_stop_running_or_the_limit() {
+        let limit = std::time::Duration::from_secs(60);
         let early = std::time::Duration::from_secs(5);
-        let loading: Result<serde_json::Value, String> =
+        let answering: Result<serde_json::Value, String> =
             Ok(serde_json::json!({"data": {"project": {"status": "loading", "loaded": false}}}));
-        let loaded: Result<serde_json::Value, String> =
-            Ok(serde_json::json!({"data": {"project": {"status": "loaded", "loaded": true}}}));
-        let failed_load: Result<serde_json::Value, String> =
-            Ok(serde_json::json!({"data": {"project": {"status": "failed", "loaded": false}}}));
         let silent: Result<serde_json::Value, String> = Err("connection refused".into());
 
-        assert!(!import_wait_over(&loading, Some(&RuntimePhase::Running), early, cap));
         assert!(
-            !import_wait_over(&silent, Some(&RuntimePhase::Starting), early, cap),
-            "a resident that is not answering yet is still starting"
+            next_start_wait_over(&answering, Some(&crate::runtime_manager::EngineReadiness::Coming), early, limit),
+            "an engine that answers with loaded false ends the wait at once"
         );
-        assert!(!import_wait_over(&silent, Some(&RuntimePhase::Running), early, cap));
-        assert!(import_wait_over(&loaded, Some(&RuntimePhase::Running), early, cap));
-        assert!(import_wait_over(&failed_load, Some(&RuntimePhase::Running), early, cap));
-        assert!(import_wait_over(&silent, Some(&RuntimePhase::Failed), early, cap));
-        assert!(import_wait_over(&silent, Some(&RuntimePhase::Stopped), early, cap));
-        assert!(import_wait_over(&loading, Some(&RuntimePhase::Running), cap, cap), "the cap ends it");
+        assert!(
+            !next_start_wait_over(&silent, Some(&crate::runtime_manager::EngineReadiness::Coming), early, limit),
+            "a probe that fails while the engine is Coming is not over before the limit"
+        );
+        assert!(
+            next_start_wait_over(&silent, Some(&crate::runtime_manager::EngineReadiness::Coming), limit, limit),
+            "and it is over at the limit"
+        );
+        assert!(next_start_wait_over(&silent, Some(&crate::runtime_manager::EngineReadiness::Stopped), early, limit));
+        assert!(next_start_wait_over(
+            &silent,
+            Some(&crate::runtime_manager::EngineReadiness::Failed(String::new())),
+            early,
+            limit
+        ));
+        assert!(
+            !next_start_wait_over(&silent, Some(&crate::runtime_manager::EngineReadiness::Coming), early, limit),
+            "the phase word Running is not an answer: an engine still Coming is waited for"
+        );
+        assert!(next_start_wait_over(&silent, Some(&crate::runtime_manager::EngineReadiness::Ready), early, limit));
+    }
+
+    /// B4: `project.loaded` is never read by the wait; a loaded answer and a loading answer both end it.
+    #[test]
+    fn loaded_changes_nothing_in_the_next_start_wait() {
+        let limit = std::time::Duration::from_secs(60);
+        let early = std::time::Duration::from_secs(5);
+        let loaded: Result<serde_json::Value, String> =
+            Ok(serde_json::json!({"data": {"project": {"status": "loaded", "loaded": true}}}));
+        let loading: Result<serde_json::Value, String> =
+            Ok(serde_json::json!({"data": {"project": {"status": "loading", "loaded": false}}}));
+        assert!(next_start_wait_over(&loaded, Some(&crate::runtime_manager::EngineReadiness::Coming), early, limit));
+        assert!(
+            next_start_wait_over(&loading, Some(&crate::runtime_manager::EngineReadiness::Coming), early, limit),
+            "an engine still loading is an engine that answers"
+        );
     }
 
     /// REL44-12's contract with the engine: the rule above reads `/data/project/loaded` and
@@ -15958,13 +15961,13 @@ mod tests {
     #[test]
     fn the_import_wait_reads_the_engines_own_health_check_answer() {
         const LOADED_4_4_5: &str = r#"{"success":true,"data":{"status":"Ready","message":"JAWATA MCP Server is operational","version":"4.4.5","startedAt":"2026-10-15T10:22:58.531094486Z","uptime":"5 hours","project":{"status":"loaded","loaded":true,"message":"Project loaded successfully"},"java":{"version":"21.0.10","vendor":"Ubuntu"},"toolCount":44}}"#;
-        let cap = std::time::Duration::from_secs(600);
+        let cap = std::time::Duration::from_secs(60);
         let early = std::time::Duration::from_secs(5);
         let loaded: Result<serde_json::Value, String> =
             serde_json::from_str(LOADED_4_4_5).map_err(|e| e.to_string());
         assert!(
-            import_wait_over(&loaded, Some(&RuntimePhase::Running), early, cap),
-            "a resident reporting its project loaded ends the wait"
+            next_start_wait_over(&loaded, Some(&crate::runtime_manager::EngineReadiness::Coming), early, cap),
+            "a resident answering with its project loaded ends the wait"
         );
         // The engine's LOADING state, in the engine's words: HealthCheckTool writes the state's
         // name in lower case and loaded=false.
@@ -15974,9 +15977,291 @@ mod tests {
         )
         .map_err(|e| e.to_string());
         assert!(
-            !import_wait_over(&loading, Some(&RuntimePhase::Running), early, cap),
-            "and one still loading does not"
+            next_start_wait_over(&loading, Some(&crate::runtime_manager::EngineReadiness::Coming), early, cap),
+            "and one still loading answers too: loaded changes nothing"
         );
+    }
+
+    /// Ends the stand-in of one workspace when a test ends, also when an assertion fails (F1 tests).
+    struct StandInGuard<'a> {
+        service: &'a ManagerService,
+        workspace: String,
+    }
+
+    impl Drop for StandInGuard<'_> {
+        fn drop(&mut self) {
+            let _ = self.service.runtime_manager.stop_workspace_runtime(&self.workspace);
+        }
+    }
+
+    /// A service with a jar that does not exist and one project of `first-ws` (F1 tests).
+    fn boundary_service(dir: &Path) -> (ManagerService, ProjectRecord) {
+        let service = service_over(dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+            jar_path: display_path(&dir.join("absent.jar")),
+        };
+        service.config_store.write_settings(settings).unwrap();
+        let project = service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "first-ws".into(),
+            })
+            .expect("a project");
+        (service, project)
+    }
+
+    /// Starts a `sh -c` stand-in for the project's workspace, which the guard ends (F1 tests).
+    fn stand_in<'a>(service: &'a ManagerService, project: &ProjectRecord, dir: &Path, script: &str) -> StandInGuard<'a> {
+        let reference = service.resolve_runtime_reference(project).expect("a reference");
+        let spec = crate::runtime_manager::CommandSpec {
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![],
+            log_path: display_path(&dir.join("stand-in.log")),
+        };
+        service
+            .runtime_manager
+            .start_runtime_with_spec(&reference, spec)
+            .expect("the stand-in starts");
+        StandInGuard {
+            service,
+            workspace: project.workspace_name.clone(),
+        }
+    }
+
+    /// F1: a process alive more than 2 s with no READY line and no health_check answer does not end the wait before the limit.
+    #[test]
+    fn the_wait_holds_on_a_process_alive_past_two_seconds_with_no_ready_line() {
+        let dir = unique_tempdir("wait-no-ready");
+        let (service, before) = boundary_service(&dir);
+        let _stand_in = stand_in(&service, &before, &dir, "exec sleep 20");
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+
+        let waited = service.wait_for_previous_engine_within(
+            &before,
+            "next-ws",
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_millis(100),
+        );
+
+        assert!(
+            waited >= std::time::Duration::from_millis(3500),
+            "the wait ended after {waited:?}, before its 4 s limit: a process alive past 2 s with no READY ended it"
+        );
+    }
+
+    /// F1 control: a READY line from the previous engine ends the wait early.
+    #[test]
+    fn the_wait_ends_when_the_previous_engine_prints_ready() {
+        let dir = unique_tempdir("wait-ready");
+        let (service, before) = boundary_service(&dir);
+        let _stand_in = stand_in(
+            &service,
+            &before,
+            &dir,
+            "printf 'READY url=http://127.0.0.1:8800 token=stub-token\\n'; exec sleep 20",
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let waited = service.wait_for_previous_engine_within(
+            &before,
+            "next-ws",
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_millis(100),
+        );
+
+        assert!(
+            waited < std::time::Duration::from_secs(3),
+            "a READY line ends the wait early, but it waited {waited:?}"
+        );
+    }
+
+    /// F1 control: a previous workspace that has stopped (nothing running) ends the wait at once.
+    #[test]
+    fn the_wait_ends_when_the_previous_engine_has_stopped() {
+        let dir = unique_tempdir("wait-stopped");
+        let (service, before) = boundary_service(&dir);
+
+        let waited = service.wait_for_previous_engine_within(
+            &before,
+            "next-ws",
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_millis(100),
+        );
+
+        assert!(
+            waited < std::time::Duration::from_secs(2),
+            "a stopped previous engine ends the wait at once, but it waited {waited:?}"
+        );
+    }
+
+    /// A service with a jar that does not exist and one project in each of three workspaces, alpha first (C1.1-4 F2 tests).
+    fn three_workspace_service(dir: &Path) -> ManagerService {
+        let service = service_over(dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+            jar_path: display_path(&dir.join("absent.jar")),
+        };
+        service.config_store.write_settings(settings).unwrap();
+        for (name, workspace) in [("alpha", "first-ws"), ("beta", "second-ws"), ("gamma", "third-ws")] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: workspace.into(),
+                })
+                .expect("a project");
+        }
+        service
+    }
+
+    /// C1.1-4 F2: Stop all during a wait starts no further workspace. Each launch is refused (no jar) and names its project.
+    #[test]
+    fn stop_all_during_a_wait_starts_no_further_workspace() {
+        let dir = unique_tempdir("stop-all-during-wait");
+        let service = three_workspace_service(&dir);
+
+        let result = service.start_all_runtimes_waiting(&mut |_before, next| {
+            if next == "second-ws" {
+                let _ = service.stop_all_runtimes();
+            }
+        });
+
+        let error = result.expect_err("the control: no launch could succeed without a jar");
+        assert!(error.contains("alpha:"), "the first workspace's launch was refused: {error}");
+        assert!(
+            !error.contains("beta:") && !error.contains("gamma:"),
+            "Stop all during the wait must start no further workspace, but the start went on: {error}"
+        );
+    }
+
+    /// C1.1-4 F2: stopping the first workspace during a wait starts no further workspace.
+    #[test]
+    fn stopping_one_workspace_during_a_wait_starts_no_further_workspace() {
+        let dir = unique_tempdir("stop-one-during-wait");
+        let service = three_workspace_service(&dir);
+        let first = service
+            .config_store
+            .list_projects()
+            .into_iter()
+            .find(|project| project.name == "alpha")
+            .expect("the first project");
+
+        let result = service.start_all_runtimes_waiting(&mut |_before, next| {
+            if next == "second-ws" {
+                let _ = service.stop_runtime(&first.id);
+            }
+        });
+
+        let error = result.expect_err("the control: no launch could succeed without a jar");
+        assert!(error.contains("alpha:"), "the first workspace's launch was refused: {error}");
+        assert!(
+            !error.contains("beta:") && !error.contains("gamma:"),
+            "a Stop during the wait must start no further workspace, but the start went on: {error}"
+        );
+    }
+
+    /// C1.1-4 F2: a stop ends the wait in progress. The cancel comes 500 ms into a 10 s wait; the wait must end then, not at the
+    /// phase word's 2 s, and not at the limit. (Bound 1.5 s: the phase word alone ends it at about 2 s, so the bound is red today.)
+    #[test]
+    fn a_stop_ends_the_wait_in_progress() {
+        let dir = unique_tempdir("stop-ends-wait");
+        let (service, before) = boundary_service(&dir);
+        let _stand_in = stand_in(&service, &before, &dir, "exec sleep 20");
+
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                service.fleet_start.cancel();
+            });
+            service.wait_for_previous_engine_within(
+                &before,
+                "next-ws",
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_millis(100),
+            )
+        });
+
+        assert!(
+            waited < std::time::Duration::from_millis(1500),
+            "a stop 500 ms into the wait must end it, but it waited {waited:?}"
+        );
+    }
+
+    /// The project of `name` in the service's config (C1.1-4 F4 tests).
+    fn project_named(service: &ManagerService, name: &str) -> ProjectRecord {
+        service
+            .config_store
+            .list_projects()
+            .into_iter()
+            .find(|project| project.name == name)
+            .expect("the project")
+    }
+
+    /// C1.1-4 F4 (e): a per-project start asked while a fleet start runs spawns nothing on its own and joins the queue: the
+    /// running start walks the project's workspace, so its refusal (no jar) is in the running start's text, once.
+    #[test]
+    fn a_per_project_start_while_a_fleet_start_runs_joins_it() {
+        let dir = unique_tempdir("project-start-joins");
+        let service = three_workspace_service(&dir);
+        let third = project_named(&service, "gamma");
+        let mut joined: Option<Result<RuntimeStatusRecord, String>> = None;
+
+        let result = service.start_specific_workspaces_waiting(
+            &["first-ws".to_string(), "second-ws".to_string()].into_iter().collect(),
+            &mut |_before, next| {
+                if next == "second-ws" {
+                    joined = Some(service.start_runtime(&third.id));
+                }
+            },
+        );
+
+        let joined = joined.expect("the running start waited before second-ws");
+        assert!(joined.is_ok(), "a start that spawned on its own would be refused (no jar): {joined:?}");
+        let error = result.expect_err("the control: no launch could succeed without a jar");
+        assert_eq!(
+            error.matches("gamma:").count(),
+            1,
+            "the joined workspace is walked by the running start, once: {error}"
+        );
+    }
+
+    /// C1.1-4 F4 (f): the backend says a start runs while it walks, and no more when it ended.
+    #[test]
+    fn fleet_start_running_is_true_during_a_start_and_false_after() {
+        let dir = unique_tempdir("fleet-start-running");
+        let service = three_workspace_service(&dir);
+        assert!(!service.fleet_start_running(), "the control: no start runs before one is asked");
+        let mut during: Vec<bool> = Vec::new();
+
+        let _ = service.start_all_runtimes_waiting(&mut |_before, _next| during.push(service.fleet_start_running()));
+
+        assert_eq!(during, vec![true, true], "a start runs while it waits at each of the two boundaries");
+        assert!(!service.fleet_start_running(), "no start runs after it ended");
+    }
+
+    /// C1.1-4 F4 (g): the page's start call, asked while a start runs, joins it and spawns nothing itself.
+    #[test]
+    fn start_workspaces_asked_while_one_runs_joins_it() {
+        let dir = unique_tempdir("page-start-joins");
+        let service = three_workspace_service(&dir);
+        let mut joined: Option<Result<ManagerDashboard, String>> = None;
+
+        let result = service.start_specific_workspaces_waiting(
+            &["first-ws".to_string(), "second-ws".to_string()].into_iter().collect(),
+            &mut |_before, next| {
+                if next == "second-ws" {
+                    joined = Some(service.start_workspaces(&["third-ws".to_string()]));
+                }
+            },
+        );
+
+        let joined = joined.expect("the running start waited before second-ws");
+        assert!(joined.is_ok(), "a start that spawned on its own would be refused (no jar): {:?}", joined.err());
+        let error = result.expect_err("the control: no launch could succeed without a jar");
+        assert_eq!(error.matches("gamma:").count(), 1, "the running start walked the joined workspace, once: {error}");
     }
 
     /// REL44-12's wiring: the fleet start waits for each workspace before starting the next —
@@ -16017,7 +16302,7 @@ mod tests {
 
         let mut waited_for: Vec<String> = Vec::new();
         let result = service
-            .start_all_runtimes_waiting(&mut |before| waited_for.push(before.workspace_name.clone()));
+            .start_all_runtimes_waiting(&mut |before, _next| waited_for.push(before.workspace_name.clone()));
 
         assert!(result.is_err(), "the control: no launch could succeed without a jar");
         assert_eq!(
@@ -16058,7 +16343,7 @@ mod tests {
         assert!(service.queued_starts_now().is_empty(), "the control: nothing is queued before a start");
 
         let mut queued_at_each_wait: Vec<Vec<String>> = Vec::new();
-        let result = service.start_all_runtimes_waiting(&mut |_before| queued_at_each_wait.push(service.queued_starts_now()));
+        let result = service.start_all_runtimes_waiting(&mut |_before, _next| queued_at_each_wait.push(service.queued_starts_now()));
 
         assert!(result.is_err(), "the control: no launch could succeed without a jar");
         assert_eq!(
@@ -16071,6 +16356,472 @@ mod tests {
             "a queue left behind after the start ended: {:?}",
             service.queued_starts_now()
         );
+    }
+
+    /// B4 (T1): "Start all" never waits on an import. With engines that answer but never finish their import, the next
+    /// workspace comes within twice the limit; with an engine that never answers, each wait ends at the limit.
+    #[test]
+    fn fleet_start_never_waits_on_an_import_third_workspace_within_twice_the_limit() {
+        use std::time::{Duration, Instant};
+        let limit = Duration::from_secs(1);
+        let poll = Duration::from_millis(20);
+        let dir = unique_tempdir("fleet-next-start");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+            jar_path: display_path(&dir.join("absent.jar")),
+        };
+        service.config_store.write_settings(settings).unwrap();
+        for (name, workspace) in [("alpha", "first-ws"), ("gamma", "second-ws"), ("delta", "third-ws")] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: workspace.into(),
+                })
+                .expect("a project");
+        }
+
+        // An engine that answers, with its import never finished: the wait must not hold for the import.
+        let started = Instant::now();
+        let mut waits_answering: Vec<Duration> = Vec::new();
+        let mut turns_answering: Vec<Duration> = Vec::new();
+        let _ = service.start_all_runtimes_waiting(&mut |before, _next| {
+            let mut probe = || -> Result<serde_json::Value, String> {
+                Ok(serde_json::json!({"data": {"project": {"loaded": false}}}))
+            };
+            let mut phase = || Some(crate::runtime_manager::EngineReadiness::Coming);
+            let mut log = |_: &str| {};
+            let waited = wait_next_start(&before.workspace_name, "next", &mut probe, &mut phase, limit, poll, &mut log);
+            waits_answering.push(waited);
+            turns_answering.push(started.elapsed());
+        });
+        assert_eq!(waits_answering.len(), 2, "one wait per workspace boundary");
+        for waited in &waits_answering {
+            assert!(
+                *waited < Duration::from_millis(400),
+                "an engine that answers and has not finished its import: the next workspace waited {waited:?}, not at once"
+            );
+        }
+        assert!(
+            turns_answering[1] < 2 * limit,
+            "the third workspace's turn came at {:?}, not within twice the limit {limit:?}",
+            turns_answering[1]
+        );
+
+        // An engine that never answers: each wait ends at the limit, and the third turn follows within twice the limit.
+        let started = Instant::now();
+        let mut waits_silent: Vec<Duration> = Vec::new();
+        let mut turns_silent: Vec<Duration> = Vec::new();
+        let _ = service.start_all_runtimes_waiting(&mut |before, _next| {
+            let mut probe = || -> Result<serde_json::Value, String> { Err("no answer yet".to_string()) };
+            let mut phase = || Some(crate::runtime_manager::EngineReadiness::Coming);
+            let mut log = |_: &str| {};
+            let waited = wait_next_start(&before.workspace_name, "next", &mut probe, &mut phase, limit, poll, &mut log);
+            waits_silent.push(waited);
+            turns_silent.push(started.elapsed());
+        });
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(waits_silent.len(), 2, "one wait per workspace boundary");
+        for waited in &waits_silent {
+            assert!(
+                *waited >= limit && *waited <= limit + Duration::from_millis(400),
+                "an engine that never answers: the wait ended at {waited:?}, not at the limit {limit:?}"
+            );
+        }
+        assert!(
+            turns_silent[1] >= limit && turns_silent[1] <= 2 * limit + Duration::from_millis(800),
+            "the third workspace's turn came at {:?}, outside the limit..2 x limit window",
+            turns_silent[1]
+        );
+    }
+
+    /// B4 (T2): a waiting row names the workspace it waits for and the seconds left of the limit.
+    #[test]
+    fn waiting_row_text_names_the_workspace_and_the_seconds() {
+        let wait = crate::runtime_manager::QueueWait {
+            workspace: "patterns".into(),
+            waiting_for: "orb-strategy".into(),
+            left_secs: Some(40),
+            limit_secs: 60,
+        };
+        assert_eq!(wait.row_text(), "waiting for orb-strategy, 40 s of 60");
+    }
+
+    /// B4 (T2c): a waiting workspace's status reads the row text from the queue; a workspace not in the waits is unchanged.
+    #[test]
+    fn waiting_status_reads_the_row_text_from_the_queue() {
+        let dir = unique_tempdir("wait-status");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = RuntimeSource::LocalJar { jar_path: dir.join("jawata.jar").display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+        let add = |name: &str| {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: name.into(),
+                })
+                .expect("a project")
+        };
+        let patterns = add("patterns");
+        let orb = add("orb");
+        let waits = vec![crate::runtime_manager::QueueWait {
+            workspace: "patterns".into(),
+            waiting_for: "orb-strategy".into(),
+            left_secs: Some(40),
+            limit_secs: 60,
+        }];
+        let waiting = service
+            .get_runtime_status(&patterns.id)
+            .expect("a status")
+            .read_with_the_queue_waits(&waits);
+        let untouched_before = service.get_runtime_status(&orb.id).expect("a status");
+        let untouched = service
+            .get_runtime_status(&orb.id)
+            .expect("a status")
+            .read_with_the_queue_waits(&waits);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(RuntimePhase::Queued, waiting.phase, "a stopped workspace that waits reads queued: {waiting:?}");
+        assert_eq!("waiting for orb-strategy, 40 s of 60", waiting.detail, "the row names the workspace and the seconds left");
+        assert_eq!(untouched_before.phase, untouched.phase, "CONTROL: a workspace not in the waits keeps its phase");
+        assert_eq!(untouched_before.detail, untouched.detail, "CONTROL: a workspace not in the waits keeps its detail");
+    }
+
+    /// B4 (T4): each wait writes one studio-log line with both names, the seconds it waited and the limit.
+    #[test]
+    fn each_start_wait_writes_one_studio_log_line_with_both_names_and_the_seconds() {
+        use std::time::Duration;
+        let limit = Duration::from_secs(1);
+        let poll = Duration::from_millis(20);
+
+        // An engine that answers Ok after three polls.
+        let mut answers = 0;
+        let mut probe = || -> Result<serde_json::Value, String> {
+            answers += 1;
+            if answers >= 3 {
+                Ok(serde_json::json!({"data": {"project": {"loaded": true}}}))
+            } else {
+                Err("starting".to_string())
+            }
+        };
+        let mut phase = || Some(crate::runtime_manager::EngineReadiness::Coming);
+        let mut lines: Vec<String> = Vec::new();
+        let waited = wait_next_start(
+            "orb-strategy",
+            "patterns",
+            &mut probe,
+            &mut phase,
+            limit,
+            poll,
+            &mut |line: &str| lines.push(line.to_string()),
+        );
+        assert_eq!(lines.len(), 1, "one studio-log line per wait: {lines:?}");
+        let line = &lines[0];
+        assert!(
+            line.contains("orb-strategy") && line.contains("patterns") && line.contains("waited"),
+            "the line names both workspaces and says it waited: {line}"
+        );
+        let seconds = format!("{} s", waited.as_secs());
+        assert!(line.contains(&seconds), "the line holds the seconds waited, {seconds}: {line}");
+
+        // An engine that never answers: the limit ends the wait, and the line says so.
+        let mut silent = || -> Result<serde_json::Value, String> { Err("no answer".to_string()) };
+        let mut silent_phase = || Some(crate::runtime_manager::EngineReadiness::Coming);
+        let mut silent_lines: Vec<String> = Vec::new();
+        let _ = wait_next_start(
+            "orb-strategy",
+            "patterns",
+            &mut silent,
+            &mut silent_phase,
+            limit,
+            poll,
+            &mut |line: &str| silent_lines.push(line.to_string()),
+        );
+        assert_eq!(silent_lines.len(), 1, "one studio-log line for a wait the limit ended: {silent_lines:?}");
+        assert!(silent_lines[0].contains("limit"), "the line says the limit ended it: {}", silent_lines[0]);
+    }
+
+    /// B4 (T5a): the filtered start calls its wait once per workspace boundary, for the workspace started just before.
+    #[test]
+    fn restore_set_start_calls_the_wait_once_per_workspace_boundary() {
+        let dir = unique_tempdir("restore-wait");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+            jar_path: display_path(&dir.join("absent.jar")),
+        };
+        service.config_store.write_settings(settings).unwrap();
+        for (name, workspace) in [("alpha", "first-ws"), ("gamma", "second-ws"), ("delta", "third-ws")] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: workspace.into(),
+                })
+                .expect("a project");
+        }
+        let mut order: Vec<String> = Vec::new();
+        for project in service.config_store.list_projects() {
+            if !order.contains(&project.workspace_name) {
+                order.push(project.workspace_name);
+            }
+        }
+        let set: HashSet<String> = order.iter().cloned().collect();
+        let mut waited_for: Vec<String> = Vec::new();
+        let _ = service.start_specific_workspaces_waiting(&set, &mut |before, _next| waited_for.push(before.workspace_name.clone()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            waited_for,
+            order[..2].to_vec(),
+            "one wait per workspace boundary, for the workspace started just before"
+        );
+    }
+
+    /// B4 (T5b): by source, the launch restore reaches the one start path: restore, then start_specific_workspaces,
+    /// then the waiting start, which holds the start_workspaces_one_path call and no loop of its own.
+    #[test]
+    fn restore_reaches_the_one_start_function_by_source() {
+        let src = include_str!("manager_service.rs");
+        fn fn_text<'a>(src: &'a str, signature: &str) -> &'a str {
+            let at = src.find(signature).unwrap_or_else(|| panic!("no {signature} in the source"));
+            let rest = &src[at..];
+            let end = rest.find("\n    }\n").map(|i| i + 6).unwrap_or(rest.len());
+            &rest[..end]
+        }
+        let restore = fn_text(src, "fn restore_last_running_workspaces(");
+        assert!(
+            restore.contains("start_specific_workspaces("),
+            "the launch restore starts its set through start_specific_workspaces: {restore}"
+        );
+        let start = fn_text(src, "fn start_specific_workspaces(");
+        assert!(
+            start.contains("start_specific_workspaces_waiting("),
+            "start_specific_workspaces hands its set to the waiting start: {start}"
+        );
+        let waiting = fn_text(src, "fn start_specific_workspaces_waiting(");
+        assert!(
+            waiting.contains("start_workspaces_one_path("),
+            "the waiting start reaches start_workspaces_one_path: {waiting}"
+        );
+        assert!(!waiting.contains("start_runtime("), "the waiting start holds no loop of its own: {waiting}");
+    }
+
+    /// B4 (4.2b): a filtered start queues only the workspaces of its set, and the queue is empty when it returns.
+    #[test]
+    fn restore_set_start_queues_only_the_workspaces_of_its_set() {
+        let dir = unique_tempdir("restore-queue");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+            jar_path: display_path(&dir.join("absent.jar")),
+        };
+        service.config_store.write_settings(settings).unwrap();
+        for (name, workspace) in [("alpha", "first-ws"), ("gamma", "second-ws"), ("delta", "third-ws")] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: workspace.into(),
+                })
+                .expect("a project");
+        }
+        let set: HashSet<String> = ["first-ws", "third-ws"].iter().map(|s| s.to_string()).collect();
+        let mut queues_at_waits: Vec<(String, Vec<String>)> = Vec::new();
+        let _ = service.start_specific_workspaces_waiting(&set, &mut |_before, next| {
+            queues_at_waits.push((next.to_string(), service.queued_starts_now()));
+        });
+        let after = service.queued_starts_now();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            queues_at_waits.iter().all(|(_, queue)| !queue.contains(&"second-ws".to_string())),
+            "a workspace outside the set was queued: {queues_at_waits:?}"
+        );
+        let at_third = queues_at_waits.iter().find(|(next, _)| next == "third-ws");
+        assert!(at_third.is_some(), "no wait before the third workspace: {queues_at_waits:?}");
+        assert!(
+            at_third.unwrap().1.contains(&"third-ws".to_string()),
+            "the third workspace is not queued at the wait before it: {queues_at_waits:?}"
+        );
+        assert!(after.is_empty(), "the queue is not empty after the call: {after:?}");
+    }
+
+    /// B4 (4.2b): a set of one workspace makes no wait, and the workspaces outside the set get no workspace.json.
+    #[test]
+    fn a_filtered_start_leaves_the_workspaces_outside_its_set_unwritten_and_unstarted() {
+        let dir = unique_tempdir("restore-unwritten");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+            jar_path: display_path(&dir.join("absent.jar")),
+        };
+        service.config_store.write_settings(settings).unwrap();
+        for (name, workspace) in [("alpha", "first-ws"), ("gamma", "second-ws"), ("delta", "third-ws")] {
+            service
+                .add_project(crate::config::AddProjectInput {
+                    name: name.into(),
+                    project_path: dir.join(name).display().to_string(),
+                    workspace_name: workspace.into(),
+                })
+                .expect("a project");
+        }
+        // add_project writes workspace.json for every workspace; remove those so only the start's own writes are judged.
+        for workspace in ["second-ws", "third-ws"] {
+            let _ = fs::remove_file(service.config_store.get_settings().workspace_root().join(workspace).join("workspace.json"));
+        }
+        let set: HashSet<String> = ["first-ws".to_string()].into_iter().collect();
+        let mut waits = 0usize;
+        let _ = service.start_specific_workspaces_waiting(&set, &mut |_, _| waits += 1);
+        let root = service.config_store.get_settings().workspace_root();
+        let written_outside: Vec<String> = ["second-ws", "third-ws"]
+            .iter()
+            .filter(|w| root.join(w).join("workspace.json").exists())
+            .map(|w| w.to_string())
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(waits, 0, "one workspace in the set means no wait");
+        assert!(written_outside.is_empty(), "workspace.json written for a workspace outside the set: {written_outside:?}");
+    }
+
+    /// B4 (4.2b): the queue's waits name the workspace waited for and the seconds left, from the active wait.
+    #[test]
+    fn queue_waits_name_the_workspace_waited_for_and_the_seconds_left() {
+        let dir = unique_tempdir("queue-waits");
+        let service = service_over(&dir);
+        service.set_queued_starts(vec!["first-ws".to_string(), "second-ws".to_string()]);
+        service.begin_active_wait(
+            "orb-strategy",
+            "first-ws",
+            std::time::Instant::now() - std::time::Duration::from_secs(20),
+            60,
+        );
+        let waits = service.queue_waits_now();
+        service.end_active_wait();
+        service.set_queued_starts(Vec::new());
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(waits.len(), 2, "one wait per queued workspace: {waits:?}");
+        assert_eq!(waits[0].workspace, "first-ws");
+        assert_eq!(waits[0].waiting_for, "orb-strategy", "the first queued workspace waits for the active wait's workspace");
+        assert!((39..=40).contains(&waits[0].left_secs.unwrap()), "seconds left of a wait begun 20 s ago: {:?}", waits[0].left_secs);
+        assert_eq!(waits[0].limit_secs, 60);
+        assert_eq!(waits[1].workspace, "second-ws");
+        assert_eq!(waits[1].waiting_for, "first-ws", "the second waits for the one before it in the queue");
+        assert_eq!(waits[1].row_text(), "waiting for first-ws", "a row behind the active wait names its predecessor and no seconds");
+    }
+
+    /// B4 (4.2b): a queued workspace's dashboard status reads its wait, and reads Stopped again once the queue and the wait are cleared.
+    #[test]
+    fn a_queued_workspace_reads_its_wait_on_the_dashboard_row() {
+        let dir = unique_tempdir("queue-row");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = RuntimeSource::LocalJar { jar_path: dir.join("jawata.jar").display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+        let patterns = service
+            .add_project(crate::config::AddProjectInput {
+                name: "patterns".into(),
+                project_path: dir.join("patterns").display().to_string(),
+                workspace_name: "patterns".into(),
+            })
+            .expect("a project");
+        service.set_queued_starts(vec!["patterns".to_string()]);
+        service.begin_active_wait(
+            "orb-strategy",
+            "patterns",
+            std::time::Instant::now() - std::time::Duration::from_secs(20),
+            60,
+        );
+        let waiting = service.get_runtime_status(&patterns.id).expect("a status");
+        service.end_active_wait();
+        service.set_queued_starts(Vec::new());
+        let cleared = service.get_runtime_status(&patterns.id).expect("a status");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(RuntimePhase::Queued, waiting.phase, "a queued workspace reads queued: {waiting:?}");
+        assert!(
+            waiting.detail.starts_with("waiting for orb-strategy, ") && waiting.detail.ends_with(" s of 60"),
+            "the row names the wait and the seconds left: {}",
+            waiting.detail
+        );
+        assert_eq!(RuntimePhase::Stopped, cleared.phase, "once the queue and the wait are cleared the row reads stopped");
+    }
+
+    /// R-A8: the row behind the active wait names its predecessor without seconds; the active row keeps its seconds.
+    #[test]
+    fn the_second_queued_workspace_reads_waiting_for_the_first_on_the_dashboard_row() {
+        let dir = unique_tempdir("queue-row-second");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = RuntimeSource::LocalJar { jar_path: dir.join("jawata.jar").display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+        let first = service
+            .add_project(crate::config::AddProjectInput {
+                name: "first-ws".into(),
+                project_path: dir.join("first-ws").display().to_string(),
+                workspace_name: "first-ws".into(),
+            })
+            .expect("a project");
+        let second = service
+            .add_project(crate::config::AddProjectInput {
+                name: "second-ws".into(),
+                project_path: dir.join("second-ws").display().to_string(),
+                workspace_name: "second-ws".into(),
+            })
+            .expect("a project");
+        service.set_queued_starts(vec!["first-ws".to_string(), "second-ws".to_string()]);
+        service.begin_active_wait(
+            "orb-strategy",
+            "first-ws",
+            std::time::Instant::now() - std::time::Duration::from_secs(20),
+            60,
+        );
+        let first_row = service.get_runtime_status(&first.id).expect("a status");
+        let second_row = service.get_runtime_status(&second.id).expect("a status");
+        service.end_active_wait();
+        service.set_queued_starts(Vec::new());
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            second_row.detail, "waiting for first-ws",
+            "a row behind the active wait names its predecessor and no seconds"
+        );
+        assert!(
+            first_row.detail.starts_with("waiting for orb-strategy, ") && first_row.detail.ends_with(" s of 60"),
+            "the active row keeps its seconds: {}",
+            first_row.detail
+        );
+    }
+
+    /// R-A7: the dashboard row of a queued workspace carries its wait as typed fields, beside the detail text.
+    #[test]
+    fn a_queued_workspace_carries_its_wait_as_typed_fields_on_the_dashboard_row() {
+        let dir = unique_tempdir("queue-row-typed");
+        let service = service_over(&dir);
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = RuntimeSource::LocalJar { jar_path: dir.join("jawata.jar").display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+        let patterns = service
+            .add_project(crate::config::AddProjectInput {
+                name: "patterns".into(),
+                project_path: dir.join("patterns").display().to_string(),
+                workspace_name: "patterns".into(),
+            })
+            .expect("a project");
+        service.set_queued_starts(vec!["patterns".to_string()]);
+        service.begin_active_wait(
+            "orb-strategy",
+            "patterns",
+            std::time::Instant::now() - std::time::Duration::from_secs(20),
+            60,
+        );
+        let waiting = service.get_runtime_status(&patterns.id).expect("a status");
+        service.end_active_wait();
+        service.set_queued_starts(Vec::new());
+        let _ = fs::remove_dir_all(&dir);
+        let json = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(json["waitingFor"], "orb-strategy", "{json}");
+        assert_eq!(json["waitLimitSecs"], 60, "{json}");
+        assert!(matches!(json["secondsLeft"].as_u64(), Some(39..=40)), "{json}");
     }
 
     /// 28h-bugfixes 1a.4: a role file is written by the deploy the person presses and by nothing else. The seats-only

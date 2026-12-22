@@ -200,6 +200,12 @@ export interface ReleaseStatus {
 export interface RuntimeStatusRecord {
   projectId: string;
   phase: RuntimePhase;
+  /** R-A7: the workspace this project waits for in a fleet start; null when it does not wait. */
+  waitingFor?: string | null;
+  /** R-A7: the seconds left of the active wait's limit; null for a row that waits behind the active wait, or when it does not wait. */
+  secondsLeft?: number | null;
+  /** R-A7: the limit of the active wait in seconds; null when it does not wait. */
+  waitLimitSecs?: number | null;
   /** Sprint 10 v0.10.4: workspace this project belongs to. */
   workspaceName: string;
   transport: string;
@@ -464,6 +470,16 @@ export function deleteProject(projectId: string): Promise<ManagerDashboard> {
 /** Starts runtimes for all projects. */
 export function startAllRuntimes(): Promise<ManagerDashboard> {
   return invoke("start_all_runtimes");
+}
+
+/** Starts the named workspaces, or joins the one start already running for them. */
+export function startWorkspaces(workspaceNames: string[]): Promise<ManagerDashboard> {
+  return invoke("start_workspaces", { workspaceNames });
+}
+
+/** The backend's fact that a start is running (the status poll reads it). */
+export function fleetStartRunning(): Promise<boolean> {
+  return invoke("fleet_start_running");
 }
 
 /** Stops runtimes for all projects. */

@@ -38,12 +38,16 @@ import {
   type ProjectResolution,
   projectPathKey,
   resolutionStatus,
-  workspaceReadability} from "../api/tauri";
+  workspaceReadability, startWorkspaces as startWorkspacesCommand, fleetStartRunning} from "../api/tauri";
 import { BUDGET_MS, runBusy } from "../busy";
 
 interface AppState extends Partial<ManagerDashboard> {
   selectedProjectId?: string;
   isBusy: boolean;
+  /** B4: a start runs under its own flag, so Deploy, Remove, Stop and Stop all stay usable while it waits. */
+  startBusy: boolean;
+  /** The backend's fact that a start runs, read by the status poll (refreshAllProjectStatuses). */
+  startRunning?: boolean;
   error?: string;
   settingsSaveStatus?: "idle" | "saving" | "success" | "error";
   settingsSaveMessage?: string;
@@ -75,6 +79,7 @@ const initialState: AppState = {
   projectUnhealthy: {},
   projectErrors: {},
   isBusy: false,
+  startBusy: false,
   settingsSaveStatus: "idle"
 };
 
@@ -111,14 +116,14 @@ export function createAppStore() {
         state.selectedProjectId && dashboard.projects.some((project) => project.id === state.selectedProjectId)
           ? state.selectedProjectId
           : dashboard.projects[0]?.id,
-      // 28h z84: isBusy is cleared only by the action that set it; a settings-changed refresh arrives while "Start all" still runs.
+      // 28h z84: isBusy and startBusy are cleared only by the action that set them; a settings-changed refresh arrives while "Start all" still runs.
       error: undefined
     }));
   }
 
   /** Sprint 28h Stage 21 (h)3: every action that holds `isBusy` goes through this. The call runs under a
    *  budget and the flag is released in `finally`, so it comes back after an answer, an error, and no answer
-   *  at all (see busy.ts). `fail` defaults to showing the error in the banner. */
+   *  at all (see busy.ts). The start actions use `startAction` (startBusy) instead. `fail` defaults to showing the error in the banner. */
   function busyAction<T>(
     what: string,
     budgetMs: number,
@@ -135,6 +140,26 @@ export function createAppStore() {
       succeed,
       fail,
       release: () => update((state) => ({ ...state, isBusy: false }))
+    });
+  }
+
+  /** B4: the start actions hold `startBusy`, not `isBusy`, built like busyAction: same budget rule, same `fail` default. */
+  function startAction<T>(
+    what: string,
+    budgetMs: number,
+    call: () => Promise<T>,
+    succeed?: (value: T) => void,
+    fail: (error: unknown) => void = (error) =>
+      update((state) => ({ ...state, error: normalizeError(error) }))
+  ) {
+    return runBusy<T>({
+      what,
+      budgetMs,
+      begin: () => update((state) => ({ ...state, startBusy: true, error: undefined })),
+      call,
+      succeed,
+      fail,
+      release: () => update((state) => ({ ...state, startBusy: false }))
     });
   }
 
@@ -366,7 +391,7 @@ export function createAppStore() {
   }
 
   async function startProject(projectId: string) {
-    await busyAction(
+    await startAction(
       "Starting the service",
       BUDGET_MS.fleet,
       () => startRuntime(projectId),
@@ -376,7 +401,12 @@ export function createAppStore() {
   }
 
   async function startAllProjects() {
-    await busyAction("Starting all services", BUDGET_MS.fleet, startAllRuntimes, syncDashboard);
+    await startAction("Starting all services", BUDGET_MS.fleet, startAllRuntimes, syncDashboard);
+  }
+
+  /** One backend call for the named workspaces; the backend starts them or joins the start already running for them. */
+  async function startWorkspaces(workspaceNames: string[]) {
+    await startAction("Starting the workspaces", BUDGET_MS.fleet, () => startWorkspacesCommand(workspaceNames), syncDashboard);
   }
 
   async function stopAllProjects() {
@@ -387,7 +417,7 @@ export function createAppStore() {
    * then start them all again. Sequenced server-side; the UI sees one
    * round-trip that can take up to ~30 s. */
   async function reloadAllProjects() {
-    await busyAction("Reloading all services", BUDGET_MS.fleet, reloadAllRuntimes, syncDashboard);
+    await startAction("Reloading all services", BUDGET_MS.fleet, reloadAllRuntimes, syncDashboard);
   }
 
   async function stopProject(projectId: string) {
@@ -503,6 +533,14 @@ export function createAppStore() {
         warnings = undefined;
       }
 
+      // The backend's own fact that a start runs; a failed read leaves the previous answer standing.
+      let running: boolean | undefined;
+      try {
+        running = await fleetStartRunning();
+      } catch (e) {
+        console.error("fleet start poll failed", e);
+      }
+
       update((state) => {
         const currentIds = new Set((state.projects ?? []).map((project) => project.id));
         const runtimeStatuses = { ...(state.runtimeStatuses ?? {}) };
@@ -514,6 +552,7 @@ export function createAppStore() {
         return {
           ...state,
           runtimeStatuses,
+          startRunning: running ?? state.startRunning,
           workspaceReadable: readable ?? state.workspaceReadable ?? {},
           // A failed poll leaves the previous answer standing rather than inventing
           // "everything is fine" — the same discipline the readability poll above uses.
@@ -637,6 +676,7 @@ export function createAppStore() {
     downloadLatestRuntime,
     startProject,
     startAllProjects,
+    startWorkspaces,
     stopAllProjects,
     reloadAllProjects,
     stopProject,

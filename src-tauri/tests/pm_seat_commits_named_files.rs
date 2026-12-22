@@ -1,5 +1,5 @@
 //! Pins that rule 17 of seats/pm.md tells the pm it also commits the files it names itself, and that a
-//! message naming an AI agent as author or co-author is refused (ledger row 28hb-218).
+//! message naming an AI agent as author, committer or co-author is refused (ledger row 28hb-218).
 //!
 //! The seat text is read through CARGO_MANIFEST_DIR. Rule 17 is the paragraph that begins with the line
 //! `17. ` and runs up to the next line that begins with a number and a dot, or to the end of the file;
@@ -54,7 +54,7 @@ fn rule_17_tells_the_pm_to_commit_named_files_and_that_an_agent_attribution_is_r
         "rule 17 of seats/pm.md does not say the pm commits the files it names: the substring `files=[` is missing"
     );
     assert!(
-        paragraph.contains("names an AI agent as author or co-author is refused"),
-        "rule 17 of seats/pm.md does not say an attribution is refused: the substring `names an AI agent as author or co-author is refused` is missing"
+        paragraph.contains("names an AI agent as author, committer or co-author is refused"),
+        "rule 17 of seats/pm.md does not say an attribution is refused: the substring `names an AI agent as author, committer or co-author is refused` is missing"
     );
 }

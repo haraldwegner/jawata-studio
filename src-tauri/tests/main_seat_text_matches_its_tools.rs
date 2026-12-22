@@ -38,7 +38,7 @@ const NEEDS_PUBLISH: [&str; 6] = [
 
 /// Source: the engine's golden build/28k-golden-tools.json at jawata-mcp commit d15083b3, the
 /// `project` entry. The agent actions the engine publishes for `project`.
-const PROJECT_AGENT_ACTIONS: [&str; 7] = [
+const PROJECT_AGENT_ACTIONS: [&str; 9] = [
     "list",
     "add",
     "remove",
@@ -46,6 +46,8 @@ const PROJECT_AGENT_ACTIONS: [&str; 7] = [
     "stage_add",
     "status",
     "sprint_found",
+    "stage_place",
+    "showstopper",
 ];
 
 /// Source: the same golden entry. His commands: the engine refuses them for agents.
@@ -414,5 +416,24 @@ fn main_release_brief_says_when_the_last_fix_broke_something_at_the_next_level()
         absent.is_empty(),
         "seats/main.md lacks main's streak sentence; absent: {:?}",
         absent
+    );
+}
+
+#[test]
+fn the_attribution_wording_names_the_committer() {
+    let text = collapsed(&main_seat_raw());
+    let short = concat!("author or ", "co-author");
+    let long = concat!("author, committer", " or co-author");
+    let short_count = text.matches(short).count();
+    assert!(
+        short_count == 0,
+        "main.md still says the short form, {} occurrence(s) found",
+        short_count
+    );
+    let long_count = text.matches(long).count();
+    assert!(
+        long_count == 3,
+        "seats/main.md holds {} occurrences of the long form, expected 3",
+        long_count
     );
 }

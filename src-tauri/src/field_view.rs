@@ -860,6 +860,17 @@ fn unavailable_code(value: &serde_json::Value) -> Option<String> {
     )
 }
 
+/// The engine's answer for a workspace with no Java project: NOT_APPLICABLE, with the reason
+/// NO_PROJECT_OF_LANGUAGE and an empty `languagesHere`. Any other NOT_APPLICABLE is a failure.
+fn is_no_java_answer(value: &serde_json::Value) -> bool {
+    value.pointer("/error/code").and_then(|c| c.as_str()) == Some("NOT_APPLICABLE")
+        && value.pointer("/data/reason").and_then(|r| r.as_str()) == Some("NO_PROJECT_OF_LANGUAGE")
+        && value
+            .pointer("/data/languagesHere")
+            .and_then(|l| l.as_array())
+            .is_some_and(|l| l.is_empty())
+}
+
 /// Judge one resident from the two answers. Pure — the HTTP lives in
 /// `manager_service`, so the verdict is testable with no resident, no agent
 /// session and no network.
@@ -913,12 +924,17 @@ pub fn judge_canary(
             // failure. Exactly this code and no other.
             loading = !resolved
                 && value.pointer("/error/code").and_then(|c| c.as_str()) == Some(LOADING_ERROR_CODE);
+            // The workspace holds no Java project and the engine said so: the compiler layer
+            // has nothing to resolve here, and that is the engine answering, not a fault.
+            let no_java = is_no_java_answer(&value);
             (
-                resolved,
+                resolved || no_java,
                 if resolved {
                     format!("the compiler resolved {CANARY_FIXTURE_TYPE}")
                 } else if loading {
                     "the workspace is still loading its projects".to_string()
+                } else if no_java {
+                    "the workspace holds no Java project: the engine answered NOT_APPLICABLE".to_string()
                 } else {
                     format!("the workspace answered but could not resolve {CANARY_FIXTURE_TYPE}")
                 },
@@ -3023,6 +3039,47 @@ mod tests {
                 canary_health(&[result], 0),
                 "{code} must keep its amber"
             );
+        }
+    }
+
+    /// A workspace with no Java project: the engine answers NOT_APPLICABLE with
+    /// NO_PROJECT_OF_LANGUAGE and an empty languagesHere. That is the engine
+    /// answering, not the compiler failing, so the canary is healthy.
+    #[test]
+    fn a_workspace_without_java_that_answers_not_applicable_is_healthy_not_failed() {
+        let no_java = serde_json::json!({
+            "success": false,
+            "error": {"code": "NOT_APPLICABLE"},
+            "data": {"reason": "NO_PROJECT_OF_LANGUAGE", "languagesHere": []}
+        });
+        let result = judge_canary("ws", "u", ok(serde_json::json!({"success": true})), ok(no_java), 12, 0);
+        assert!(result.compiler_ok, "the engine answered: the compiler layer is not faulty");
+        assert!(!result.loading, "NOT_APPLICABLE is not a loading answer");
+        assert!(result.green, "a healthy store and an answered no-Java question is green");
+        assert!(!result.compiler_detail.is_empty(), "the detail must say what happened");
+        assert!(
+            !result.compiler_detail.contains("could not resolve"),
+            "the detail must not read as a failure: {}",
+            result.compiler_detail
+        );
+        assert_eq!(CanaryHealth::Green, canary_health(&[result], 0));
+    }
+
+    /// Every other NOT_APPLICABLE, and every other error code, stays a failure.
+    /// These are controls: they must pass on today's code and after the fix.
+    #[test]
+    fn a_not_applicable_answer_that_is_not_the_no_java_answer_stays_a_failure() {
+        let cases = [
+            serde_json::json!({"success": false, "error": {"code": "NOT_APPLICABLE"}, "data": {"reason": "OUTSIDE_EVERY_PROJECT_OF_LANGUAGE", "languagesHere": []}}),
+            serde_json::json!({"success": false, "error": {"code": "NOT_APPLICABLE"}, "data": {"reason": "NO_PROJECT_OF_LANGUAGE", "languagesHere": ["java"]}}),
+            serde_json::json!({"success": false, "error": {"code": "NOT_APPLICABLE"}, "data": {"reason": "NO_PROJECT_OF_LANGUAGE"}}),
+            serde_json::json!({"success": false, "error": {"code": "PROJECT_NOT_LOADED"}}),
+        ];
+        for case in cases {
+            let result = judge_canary("ws", "u", ok(serde_json::json!({"success": true})), ok(case.clone()), 12, 0);
+            assert!(!result.compiler_ok, "{case} must stay a compiler failure");
+            assert!(!result.loading, "{case} is not a loading answer");
+            assert_eq!(CanaryHealth::Degraded, canary_health(&[result], 0), "{case} must keep its amber");
         }
     }
 

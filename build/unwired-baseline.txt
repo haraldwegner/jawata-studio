@@ -1,3 +1,4 @@
+src/leftover_processes.rs|function `parse_powershell` is never used
 src/manager_service.rs|constant `JAWATA_STOP_SENTINEL` is never used
 src/runner.rs|associated function `from_config_dir` is never used
 src/runner.rs|associated function `java_files_under` is never used
@@ -35,6 +36,7 @@ src/runner.rs|function `parse_proposal` is never used
 src/runner.rs|function `proposed_test_classes` is never used
 src/runner.rs|function `purity_check` is never used
 src/runner.rs|function `read_declaration` is never used
+src/runner.rs|function `reap_group_via` is never used
 src/runner.rs|function `reap_process_tree` is never used
 src/runner.rs|function `record_human_verdict_and_sync` is never used
 src/runner.rs|function `record_human_verdict_inner` is never used

@@ -87,17 +87,23 @@ pub(crate) fn resident_answers(port: u16, token: &str) -> bool {
 /// touching the process). Windows: a `tasklist` filter. A discovered orphan that
 /// has since died must NOT be reported as a live-but-unmanaged runtime.
 pub(crate) fn process_alive(pid: u32) -> bool {
+    process_alive_via(pid, &run_signal_command)
+}
+
+/// `process_alive` with the command runner passed in, so that a test proves what would have been run without running it.
+pub(crate) fn process_alive_via(pid: u32, run: &SignalRunner<'_>) -> bool {
+    if pid < 1 || pid > pid_limit() {
+        return false;
+    }
     #[cfg(not(windows))]
     {
-        Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .status()
+        run("kill", &["-0".to_string(), pid.to_string()])
             .map(|status| status.success())
             .unwrap_or(false)
     }
     #[cfg(windows)]
     {
+        let _ = run;
         Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
@@ -111,16 +117,52 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 /// done nothing: a failure is reported (issue #1, step 2 — "Stop must act or
 /// report honestly").
 pub(crate) fn kill_pid(pid: u32) -> Result<(), String> {
+    kill_pid_via(pid, &run_signal_command)
+}
+
+/// `kill_pid` with the command runner passed in, so that a test proves what would have been run without running it.
+pub(crate) fn kill_pid_via(pid: u32, run: &SignalRunner<'_>) -> Result<(), String> {
+    let limit = pid_limit();
+    if pid < 1 || pid > limit {
+        return Err(format!("refusing to signal process number {pid}: a process number is from 1 to {limit}"));
+    }
     #[cfg(not(windows))]
-    let result = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+    let result = run("kill", &["-9".to_string(), pid.to_string()]);
     #[cfg(windows)]
-    let result = Command::new("taskkill")
-        .args(["/F", "/PID", &pid.to_string()])
-        .status();
+    let result = run("taskkill", &["/F".to_string(), "/PID".to_string(), pid.to_string()]);
     match result {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("kill of pid {pid} exited with {status}")),
         Err(error) => Err(format!("failed to kill pid {pid}: {error}")),
+    }
+}
+
+/// The runner of a signal command: the program and its arguments in, how it ended out. The one real runner is `run_signal_command`; a test
+/// passes a stub of this shape, so that no `kill` is ever started by it.
+pub(crate) type SignalRunner<'a> = dyn Fn(&str, &[String]) -> std::io::Result<std::process::ExitStatus> + 'a;
+
+/// The real runner: starts the program with its arguments and waits for it.
+pub(crate) fn run_signal_command(program: &str, args: &[String]) -> std::io::Result<std::process::ExitStatus> {
+    Command::new(program).args(args).status()
+}
+
+/// The highest process number a signal may name: the kernel's `pid_max` on Linux (4194304 when it cannot be read),
+/// 99999 on macOS, and 4194304 elsewhere.
+pub(crate) fn pid_limit() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/pid_max")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(4_194_304)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        99_999
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        4_194_304
     }
 }
 
@@ -263,6 +305,16 @@ Active Connections\r
     }
 }
 
+/// Whether a workspace's engine is up, still coming up, or has stopped or failed (C1.1-4 F1). The wait before the next workspace and
+/// the editor both read it: an engine is `Ready` only with its READY line, never on the phase word alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineReadiness {
+    Ready,
+    Coming,
+    Stopped,
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RuntimePhase {
@@ -271,7 +323,7 @@ pub enum RuntimePhase {
     Running,
     Failed,
     /// 28h-bugfixes 2b_0 S4: stopped, and waiting its turn in a fleet start, which brings the workspaces up one at a time. Only
-    /// what the screens read carries it ([`RuntimeStatusRecord::read_with_the_queue`]); the one place a status is stored
+    /// what the screens read carries it ([`RuntimeStatusRecord::read_with_the_queue_waits`]); the one place a status is stored
     /// (`persist_snapshot`) stores it as stopped, so no snapshot ever holds it; and it is not live, since nothing of the workspace runs yet.
     Queued,
 }
@@ -318,12 +370,25 @@ pub struct RuntimeStatusRecord {
     /// runtime-state.json files (pre-v0.14.0) deserialize cleanly.
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// Sprint 4 R-A7: the wait of a queued row as typed fields (the workspace waited for, the seconds left, the limit).
+    /// None for a status that waits for nothing; never stored (`persist_snapshot` clears it).
+    #[serde(default)]
+    pub wait: Option<StatusWait>,
+}
+
+/// The wait a queued row reads, as typed fields: serialized as `waitingFor`, `secondsLeft` and `waitLimitSecs` (R-A7).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusWait {
+    pub waiting_for: String,
+    pub seconds_left: Option<u64>,
+    pub limit_secs: u64,
 }
 
 impl Serialize for RuntimeStatusRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut record = serializer.serialize_struct("RuntimeStatusRecord", 13)?;
+        let mut record = serializer.serialize_struct("RuntimeStatusRecord", 16)?;
         record.serialize_field("projectId", &self.project_id)?;
         record.serialize_field("phase", &self.phase)?;
         record.serialize_field("live", &self.phase.is_live())?;
@@ -337,6 +402,9 @@ impl Serialize for RuntimeStatusRecord {
         record.serialize_field("serviceMode", &self.service_mode)?;
         record.serialize_field("detail", &self.detail)?;
         record.serialize_field("exitCode", &self.exit_code)?;
+        record.serialize_field("waitingFor", &self.wait.as_ref().map(|wait| &wait.waiting_for))?;
+        record.serialize_field("secondsLeft", &self.wait.as_ref().and_then(|wait| wait.seconds_left))?;
+        record.serialize_field("waitLimitSecs", &self.wait.as_ref().map(|wait| wait.limit_secs))?;
         record.end()
     }
 }
@@ -379,18 +447,54 @@ impl RuntimeStatusRecord {
             runtime_label,
             detail,
             exit_code: None,
+            wait: None,
         }
     }
 
-    /// This status as a screen reads it while a fleet start holds `queued` (28h-bugfixes 2b_0 S4, 28hb-106): a stopped project
-    /// whose workspace waits its turn reads [`RuntimePhase::Queued`], in the words the tray uses for it. Any other phase speaks
-    /// for itself: one that runs, starts or failed is not waiting, whatever the queue says.
-    pub fn read_with_the_queue(mut self, queued: &[String]) -> Self {
-        if self.phase == RuntimePhase::Stopped && queued.iter().any(|waiting| waiting == &self.workspace_name) {
-            self.phase = RuntimePhase::Queued;
-            self.detail = crate::field_view::QUEUED_DETAIL.to_string();
+    /// This status as a screen reads it while a fleet start holds the waits in `waits` (B4): a stopped workspace that waits
+    /// reads Queued with the wait's own detail (which names the workspace it waits for and the seconds left).
+    pub fn read_with_the_queue_waits(mut self, waits: &[QueueWait]) -> Self {
+        if self.phase == RuntimePhase::Stopped {
+            if let Some(wait) = waits.iter().find(|wait| wait.workspace == self.workspace_name) {
+                self.phase = RuntimePhase::Queued;
+                self.detail = if wait.waiting_for.is_empty() {
+                    crate::field_view::QUEUED_DETAIL.to_string()
+                } else {
+                    wait.row_text()
+                };
+                // R-A7: the same wait as typed fields, for the screen to read beside the detail text.
+                self.wait = if wait.waiting_for.is_empty() {
+                    None
+                } else {
+                    Some(StatusWait {
+                        waiting_for: wait.waiting_for.clone(),
+                        seconds_left: wait.left_secs,
+                        limit_secs: wait.limit_secs,
+                    })
+                };
+            }
         }
         self
+    }
+}
+
+/// One wait of a fleet start: the workspace that waits, the workspace it waits for, and the seconds left of the limit (B4).
+#[derive(Debug, Clone)]
+pub struct QueueWait {
+    pub workspace: String,
+    pub waiting_for: String,
+    /// Some(seconds left) for the active row; None for a row behind it, which names its predecessor only (R-A8).
+    pub left_secs: Option<u64>,
+    pub limit_secs: u64,
+}
+
+impl QueueWait {
+    /// The status detail of a waiting row: the workspace it waits for, with the seconds LEFT of the limit on the active row only (B4, R-A8).
+    pub fn row_text(&self) -> String {
+        match self.left_secs {
+            None => format!("waiting for {}", self.waiting_for),
+            Some(left) => format!("waiting for {}, {} s of {}", self.waiting_for, left, self.limit_secs),
+        }
     }
 }
 
@@ -500,6 +604,16 @@ pub fn remember_editor_folders(workspace_dir: &std::path::Path, window: &str, fo
         std::fs::write(lists.join(window_file(window)), kept.join("\n"))?;
     }
     cleared
+}
+
+/// The folders [`remember_editor_folders`] last recorded for `window` in the workspace whose folder is `workspace_dir`; `None` when nothing
+/// is recorded or the window has no name.
+pub fn editor_window_folders(workspace_dir: &std::path::Path, window: &str) -> Option<Vec<String>> {
+    if window.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(workspace_dir.join(EDITOR_FOLDERS_DIR).join(window_file(window))).ok()?;
+    Some(text.lines().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect())
 }
 
 /// The file in `windows_dir` that keeps the process of an editor window's extensions, `<window>.pid`.
@@ -978,6 +1092,7 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail: "Process launched. Waiting for fork READY line on stdout.".into(),
             exit_code: None,
+            wait: None,
         };
 
         let mut members = HashSet::new();
@@ -1156,10 +1271,28 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail,
             exit_code: None,
+            wait: None,
         };
 
         self.persist_snapshot(status.clone())?;
         Ok(status)
+    }
+
+    /// Stops every process recorded in the handle map, by its recorded handle or pid only, and returns one error text per failed kill.
+    pub(crate) fn stop_every_recorded_runtime(&self) -> Vec<String> {
+        // Take the handles out under the lock, then release it before killing (kill_and_reap may probe the network).
+        let taken: Vec<ManagedRuntime> = {
+            let mut handles = self.handles.lock().expect("runtime mutex poisoned");
+            handles.drain().map(|(_, handle)| handle).collect()
+        };
+        let mut errors = Vec::new();
+        for mut handle in taken {
+            if let Err(error) = handle.process.kill_and_reap() {
+                errors.push(error);
+            }
+        }
+        crate::notify_runtime_changed();
+        errors
     }
 
     /// Sprint 10 v0.10.4: stop the entire workspace process unconditionally.
@@ -1189,6 +1322,24 @@ impl RuntimeManager {
             .filter(|(_, handle)| !handle.ready.load(Ordering::Acquire))
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    /// Whether the workspace's engine is up (C1.1-4 F1): `Ready` only when its phase is Running and its READY line came (the
+    /// ready flag). The 2 s phase guess is not read as up here, so the wait before the next workspace and the editor cannot
+    /// end on it.
+    pub fn engine_readiness(&self, reference: &RuntimeReference) -> EngineReadiness {
+        let status = match self.get_runtime_status(reference) {
+            Ok(status) => status,
+            Err(error) => return EngineReadiness::Failed(error),
+        };
+        match status.phase {
+            RuntimePhase::Failed => EngineReadiness::Failed(status.detail),
+            RuntimePhase::Running if !self.workspaces_not_yet_ready().iter().any(|w| w == &reference.workspace_name) => {
+                EngineReadiness::Ready
+            }
+            RuntimePhase::Stopped | RuntimePhase::Queued => EngineReadiness::Stopped,
+            _ => EngineReadiness::Coming,
+        }
     }
 
     pub fn stop_workspace_runtime(&self, workspace_name: &str) -> Result<(), String> {
@@ -1278,6 +1429,7 @@ impl RuntimeManager {
                 service_mode: "manager-process".into(),
                 detail: "Runtime has not been started yet.".into(),
                 exit_code: None,
+                wait: None,
             }))
     }
 
@@ -1711,6 +1863,7 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail: detail.into(),
             exit_code: None,
+            wait: None,
         }
     }
 
@@ -1753,6 +1906,7 @@ impl RuntimeManager {
                 service_mode: "manager-process".into(),
                 detail,
                 exit_code,
+                wait: None,
             };
             self.persist_snapshot(failed)?;
             return Ok(None);
@@ -1785,6 +1939,7 @@ impl RuntimeManager {
             detail: "Joined live workspace runtime; tools/list reflects current workspace.json."
                 .into(),
             exit_code: None,
+            wait: None,
         };
         drop(handles);
         self.persist_snapshot(status.clone())?;
@@ -1825,6 +1980,7 @@ impl RuntimeManager {
                 service_mode: "manager-process".into(),
                 detail,
                 exit_code,
+                wait: None,
             };
             handles.remove(&reference.workspace_name);
             drop(handles);
@@ -1834,7 +1990,8 @@ impl RuntimeManager {
 
         // Sprint 15 Stage 10: same precedence as try_join_running_workspace —
         // ready-signal first, then the 2s legacy heuristic for stub-command
-        // test paths.
+        // test paths. The 2s guess serves stub commands and is never read as "up":
+        // the wait and the editor ask `engine_readiness`, which needs the ready flag.
         let phase = if handle.ready.load(Ordering::Acquire) {
             RuntimePhase::Running
         } else if handle.started_at.elapsed() < Duration::from_secs(2) {
@@ -1855,6 +2012,7 @@ impl RuntimeManager {
             service_mode: "manager-process".into(),
             detail: "Live workspace runtime.".into(),
             exit_code: None,
+            wait: None,
         };
         Ok(Some(status))
     }
@@ -1865,6 +2023,8 @@ impl RuntimeManager {
         if status.phase == RuntimePhase::Queued {
             status.phase = RuntimePhase::Stopped;
         }
+        // R-A7: a wait is a reading of the moment; nothing stored carries one.
+        status.wait = None;
         let snapshots = {
             let mut snapshots = self
                 .snapshots
@@ -2065,6 +2225,98 @@ fn write_runtime_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stub runner for the signal tests: it records each program and its arguments, and answers with an exit code
+    /// given by the test. It never starts a process.
+    #[cfg(unix)]
+    fn a_signal_runner_exiting_with(code: i32) -> impl Fn(&str, &[String]) -> std::io::Result<std::process::ExitStatus> {
+        move |_program: &str, _args: &[String]| {
+            Ok(std::os::unix::process::ExitStatusExt::from_raw(code << 8))
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_kill_refuses_numbers_outside_the_range() {
+        for pid in [0u32, 4_294_967_295, 2_147_483_648, pid_limit() + 1] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            let result = kill_pid_via(pid, &runner);
+            assert!(result.is_err(), "kill of pid {pid} was not refused");
+            assert!(result.unwrap_err().contains(&pid.to_string()), "the refusal does not name pid {pid}");
+            assert_eq!(calls.borrow().len(), 0, "the stub runner was called for pid {pid}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_alive_refuses_numbers_outside_the_range() {
+        for pid in [0u32, 4_294_967_295, 2_147_483_648, pid_limit() + 1] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            assert!(!process_alive_via(pid, &runner), "pid {pid} was taken for alive");
+            assert_eq!(calls.borrow().len(), 0, "the stub runner was called for pid {pid}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_kill_sends_kill_9_for_an_in_range_number() {
+        for pid in [4242u32, pid_limit()] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            assert!(kill_pid_via(pid, &runner).is_ok(), "kill of in-range pid {pid} was refused");
+            assert_eq!(
+                *calls.borrow(),
+                vec![("kill".to_string(), vec!["-9".to_string(), pid.to_string()])],
+                "the stub did not get exactly kill -9 {pid}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_alive_asks_kill_0_once_per_in_range_number() {
+        for pid in [4242u32, pid_limit()] {
+            let calls = std::cell::RefCell::new(Vec::<(String, Vec<String>)>::new());
+            let runner_ok = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(0)(program, args)
+            };
+            assert!(process_alive_via(pid, &runner_ok), "exit code 0 was not taken for alive (pid {pid})");
+            assert_eq!(
+                *calls.borrow(),
+                vec![("kill".to_string(), vec!["-0".to_string(), pid.to_string()])],
+                "the stub did not get exactly kill -0 {pid} once"
+            );
+
+            calls.borrow_mut().clear();
+            let runner_gone = |program: &str, args: &[String]| {
+                calls.borrow_mut().push((program.to_string(), args.to_vec()));
+                a_signal_runner_exiting_with(1)(program, args)
+            };
+            assert!(!process_alive_via(pid, &runner_gone), "exit code 1 was taken for alive (pid {pid})");
+            assert_eq!(calls.borrow().len(), 1, "the stub was not called once for pid {pid}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signal_pid_limit_is_the_linux_pid_max() {
+        let text = std::fs::read_to_string("/proc/sys/kernel/pid_max").expect("pid_max is readable on Linux");
+        let pid_max: u32 = text.trim().parse().expect("pid_max is a number");
+        assert_eq!(pid_limit(), pid_max, "pid_limit is not the pid_max of this kernel");
+        assert!(pid_limit() >= 32768, "pid_limit is below 32768");
+    }
     use crate::config::AppPaths;
     use std::path::PathBuf;
 
@@ -2084,6 +2336,7 @@ mod tests {
             service_mode: "manager-process".into(),
             detail: "d".into(),
             exit_code: Some(3),
+            wait: None,
         }
     }
 
@@ -2095,6 +2348,71 @@ mod tests {
         let _ = manager.persist_snapshot(record_in(RuntimePhase::Queued));
         let stored = manager.snapshots.lock().unwrap().get("p-1").map(|s| s.phase.clone());
         assert_eq!(Some(RuntimePhase::Stopped), stored, "a queued status was stored as it is: a later reader would take it for stored state");
+    }
+
+    /// R-A8: a row behind the active wait names its predecessor and carries no seconds.
+    #[test]
+    fn a_row_behind_the_active_wait_reads_waiting_for_its_predecessor_without_seconds() {
+        let row = QueueWait { workspace: "second-ws".into(), waiting_for: "first-ws".into(), left_secs: None, limit_secs: 60 };
+        assert_eq!(row.row_text(), "waiting for first-ws", "a row behind the active wait has no seconds");
+    }
+
+    /// R-A8: the active row reads its workspace and its seconds left.
+    #[test]
+    fn the_active_row_reads_waiting_for_with_the_seconds_left() {
+        let row = QueueWait { workspace: "patterns".into(), waiting_for: "orb-strategy".into(), left_secs: Some(40), limit_secs: 60 };
+        assert_eq!(row.row_text(), "waiting for orb-strategy, 40 s of 60", "the active row names its seconds left of the limit");
+    }
+
+    /// R-A7: the wait of a queued row is typed fields in its serialized status, not a text prefix.
+    #[test]
+    fn a_waiting_status_serializes_the_wait_as_typed_fields() {
+        let stopped = record_in(RuntimePhase::Stopped);
+        let wait = QueueWait {
+            workspace: stopped.workspace_name.clone(),
+            waiting_for: "orb-strategy".into(),
+            left_secs: Some(40),
+            limit_secs: 60,
+        };
+        let json = serde_json::to_value(stopped.read_with_the_queue_waits(&[wait])).unwrap();
+        assert_eq!(json["phase"], "queued", "{json}");
+        assert_eq!(json["waitingFor"], "orb-strategy", "{json}");
+        assert_eq!(json["secondsLeft"], 40, "{json}");
+        assert_eq!(json["waitLimitSecs"], 60, "{json}");
+    }
+
+    #[test]
+    fn a_status_that_waits_for_nothing_serializes_null_wait_fields() {
+        let json = serde_json::to_value(record_in(RuntimePhase::Stopped)).unwrap();
+        assert!(json["waitingFor"].is_null(), "{json}");
+        assert!(json["secondsLeft"].is_null(), "{json}");
+        assert!(json["waitLimitSecs"].is_null(), "{json}");
+    }
+
+    #[test]
+    fn a_status_stored_without_the_wait_fields_still_reads() {
+        let mut value = serde_json::to_value(record_in(RuntimePhase::Stopped)).unwrap();
+        let object = value.as_object_mut().unwrap();
+        for key in ["waitingFor", "secondsLeft", "waitLimitSecs"] {
+            object.remove(key);
+        }
+        let read: RuntimeStatusRecord = serde_json::from_value(value).expect("an older status reads");
+        assert!(read.wait.is_none(), "an older status reads with no wait");
+    }
+
+    /// R-A7: a wait is a reading of the moment, so the snapshot the manager stores never holds one.
+    #[test]
+    fn a_queued_status_is_never_stored_with_its_wait() {
+        let manager = RuntimeManager::new(fake_paths());
+        let mut queued = record_in(RuntimePhase::Queued);
+        queued.wait = Some(StatusWait {
+            waiting_for: "orb-strategy".into(),
+            seconds_left: Some(40),
+            limit_secs: 60,
+        });
+        let _ = manager.persist_snapshot(queued);
+        let stored = manager.snapshots.lock().unwrap().get("p-1").map(|s| (s.phase.clone(), s.wait.is_none()));
+        assert_eq!(Some((RuntimePhase::Stopped, true)), stored, "a stored snapshot holds a wait");
     }
 
     #[test]
@@ -3547,6 +3865,52 @@ mod tests {
             wait_gone(&mut resident, Duration::from_secs(2)),
             "the last LIVE member's stop kills the resident; a Stopped sibling is not a member"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quit_stops_every_recorded_runtime() {
+        let dir = unique_tempdir("quit-stops");
+        let manager = RuntimeManager::new(paths_in(&dir));
+
+        // A process the studio did not record: it must be left alone.
+        let mut unrecorded = Command::new("sleep").arg("30").spawn().expect("spawn sleep");
+        let unrecorded_pid = unrecorded.id();
+
+        let mut recorded_pids = Vec::new();
+        for name in ["quit-a", "quit-b"] {
+            let child = Command::new("sleep").arg("30").spawn().expect("spawn sleep");
+            recorded_pids.push(child.id());
+            let mut members = HashSet::new();
+            members.insert(format!("p-{name}"));
+            manager.handles.lock().unwrap().insert(
+                name.to_string(),
+                ManagedRuntime {
+                    process: RuntimeProcess::Owned(child),
+                    started_at: Instant::now(),
+                    log_path: String::new(),
+                    members,
+                    workspace_dir: String::new(),
+                    runtime_label: "test-runtime".into(),
+                    resolved_jar_path: "/dev/null".into(),
+                    resident_port: 2,
+                    resident_token: "test-token".into(),
+                    ready: Arc::new(AtomicBool::new(true)),
+                },
+            );
+        }
+
+        let errors = manager.stop_every_recorded_runtime();
+        assert!(errors.is_empty(), "no recorded runtime may fail to stop: {errors:?}");
+        for pid in recorded_pids {
+            assert!(!process_alive(pid), "recorded pid {pid} must be stopped on quit");
+        }
+        assert!(
+            process_alive(unrecorded_pid),
+            "a process that is not recorded must be left alone"
+        );
+        let _ = unrecorded.kill();
+        let _ = unrecorded.wait();
     }
 
     #[cfg(unix)]

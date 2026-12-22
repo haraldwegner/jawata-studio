@@ -8,7 +8,7 @@ fires: on a diff that changes a view
 # the same shape as the architect's; and it runs on a diff rather than on a schedule, so the cost
 # is bounded by how often a view changes)
 effort: high
-tools: [shell, shell_wait, experience, @readers]
+tools: [shell, shell_wait, experience, files, @readers]
 # S10-12: the seat judges a screen from its component, so a hire of it must be able to open the
 # component. Reading is not the cut (writing is): the hire offers Read, Glob and Grep and no editor.
 gates: []
