@@ -104,6 +104,9 @@ const TRAY_ICON_ID: &str = "jawata-tray";
 /// `set_menu` to AppIndicator), well under 1 % CPU.
 const TRAY_REFRESH_INTERVAL_SECS: u64 = 1;
 
+/// How often every engine's `health_check` is read, on a thread of its own (`ManagerService::refresh_engine_readings`).
+const ENGINE_READING_INTERVAL_SECS: u64 = 5;
+
 /// Sprint 28b (D6): how long the canary waits before its first round, so a
 /// resident that is still booting (OSGi + JDT, ~30 s) is not called degraded
 /// for being slow to start.
@@ -787,6 +790,14 @@ pub fn run() {
                     refresh_tray_menu(&refresh_handle);
                     refresh_handle.state::<AppState>().manager_service.editor_sweep_ended_windows();
                 }
+            });
+
+            // The engines' readings (`health_check`) on a thread of their own, every ENGINE_READING_INTERVAL_SECS: every engine is asked in
+            // parallel, so one hung engine delays only its own entry and never the tray thread above.
+            let reading_handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                reading_handle.state::<AppState>().manager_service.refresh_engine_readings();
+                std::thread::sleep(std::time::Duration::from_secs(ENGINE_READING_INTERVAL_SECS));
             });
 
             // Sprint 28b (D6): the canary. Every resident is asked ONE real

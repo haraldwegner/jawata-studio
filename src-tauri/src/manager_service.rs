@@ -488,6 +488,9 @@ pub struct ManagerService {
     seats_redeploy_retry_after: Arc<Mutex<Option<Instant>>>,
     /// The owner of a fleet start: the queue of workspaces it has not started yet, the wait it is in, and its loop.
     fleet_start: fleet_start::FleetStart,
+    /// The latest reading of every engine's `health_check`, keyed by workspace name, asked on a thread of its own
+    /// (`refresh_engine_readings`). The sweep and the version row read it and never ask an engine.
+    engine_readings: Arc<Mutex<std::collections::BTreeMap<String, EngineReading>>>,
 }
 
 impl ManagerService {
@@ -542,6 +545,7 @@ impl ManagerService {
             seats_redeploy_pending,
             seats_redeploy_retry_after: Arc::new(Mutex::new(None)),
             fleet_start: fleet_start::FleetStart::new(),
+            engine_readings: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
         };
         // the engine is told the door's program and the routes file at its start; none is told when the program cannot be laid down
         let state_dir = service.config_store.paths().state_dir.clone();
@@ -2831,15 +2835,19 @@ impl ManagerService {
     }
 
     /// Writes workspaces.json for VS Code: one row per workspace folder, its running state from the status summary, its windows from
-    /// the folders, its folders, and its agent count asked of the workspace's own engine (`engine_agents_for`; null where that engine is not live,
+    /// the folders, its folders, and its agent count read from the latest reading of the workspace's own engine (no engine is asked here; null where that engine is not live,
     /// does not answer or names no count). The sweep calls it last.
     fn editor_write_workspaces_file(&self) {
         let summaries = self.workspace_status_summary();
         let projects = self.editor_workspace_projects();
         let root = self.config_store.get_settings().workspace_root();
         let live = |name: &str| summaries.iter().any(|s| s.workspace_name == name && s.phase.is_live());
-        let live_servers: Vec<ManagedDeployServer> = self.knowledge_servers().into_iter().filter(|server| live(&server.workspace_name)).collect();
-        let counts = engine_agents_for(&live_servers);
+        let counts: std::collections::BTreeMap<String, Option<u32>> = self
+            .engine_readings_snapshot()
+            .into_iter()
+            .filter(|(name, _)| live(name))
+            .map(|(name, reading)| (name, reading.agents))
+            .collect();
         let rows = crate::workspaces_file::read_rows(
             &root,
             &|name| live(name),
@@ -2849,6 +2857,24 @@ impl ManagerService {
         if let Err(error) = crate::workspaces_file::write_file(&crate::editor_launch::handoff_dir(&self.studio_config_dir()), &rows) {
             crate::studio_log::say(&format!("editor launch: workspaces.json could not be written: {error}"));
         }
+    }
+
+    /// Asks every engine the studio has an address for, once, in parallel (`read_engine_readings`), and keeps the answer for the sweep
+    /// and the version row. Blocking: called from the reading thread only.
+    pub(crate) fn refresh_engine_readings(&self) {
+        let targets = engine_targets(&self.knowledge_servers());
+        let readings = read_engine_readings(&targets);
+        *self.engine_readings.lock().unwrap_or_else(|poison| poison.into_inner()) = readings;
+    }
+
+    /// The latest reading of every engine, as the reading thread left it. Calls no engine.
+    pub(crate) fn engine_readings_snapshot(&self) -> std::collections::BTreeMap<String, EngineReading> {
+        self.engine_readings.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
+    }
+
+    /// The version row of every workspace's engine, from the latest reading. Calls no engine.
+    pub(crate) fn version_rows_of_engines(&self) -> Vec<EngineVersionRow> {
+        engine_version_rows(&self.knowledge_servers(), &self.engine_readings_snapshot())
     }
 
     /// Starts one workspace by the start path the restore at launch uses; a workspace that already runs is joined.
@@ -8745,20 +8771,6 @@ fn read_engine_version(body: &serde_json::Value) -> (Option<String>, Option<Stri
     (text("/data/version"), text("/data/startedAt"))
 }
 
-/// One row per workspace the studio has an engine address for; `version` is `None` where the engine did not answer. Blocking: call off the
-/// main thread.
-pub(crate) fn engine_versions_for(servers: &[ManagedDeployServer]) -> Vec<EngineVersionRow> {
-    servers
-        .iter()
-        .map(|server| {
-            let (version, started_at) = call_tool_json(&server.url, &server.token, "health_check", serde_json::json!({}), 3)
-                .map(|body| read_engine_version(&body))
-                .unwrap_or((None, None));
-            EngineVersionRow { workspace: server.workspace_name.clone(), version, started_at }
-        })
-        .collect()
-}
-
 /// What `health_check` says of the engine's running agent count, from its body. Pure.
 fn read_engine_agents(body: &serde_json::Value) -> Option<u32> {
     body.pointer("/data/agents")
@@ -8766,27 +8778,59 @@ fn read_engine_agents(body: &serde_json::Value) -> Option<u32> {
         .and_then(|count| u32::try_from(count).ok())
 }
 
-/// The running agent count each target's engine reports, keyed by workspace name; a target that does not answer is None. Blocking.
-pub(crate) fn engine_agents_at(targets: &[(String, String, String)]) -> std::collections::BTreeMap<String, Option<u32>> {
-    targets
-        .iter()
-        .map(|(workspace, url, token)| {
-            let count = call_tool_json(url, token, "health_check", serde_json::json!({}), 3)
-                .ok()
-                .and_then(|body| read_engine_agents(&body));
-            (workspace.clone(), count)
-        })
-        .collect()
+/// One engine's reading of `health_check`: its version, its start and its agent count. A field is None where the engine did not
+/// answer or does not say it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct EngineReading {
+    pub(crate) version: Option<String>,
+    pub(crate) started_at: Option<String>,
+    pub(crate) agents: Option<u32>,
 }
 
-/// The running agent count of every server whose engine runs, keyed by workspace name. Blocking.
-pub(crate) fn engine_agents_for(servers: &[ManagedDeployServer]) -> std::collections::BTreeMap<String, Option<u32>> {
-    let targets: Vec<(String, String, String)> = servers
+/// The engines one reading asks: every server with an address and a token. Pure.
+pub(crate) fn engine_targets(servers: &[ManagedDeployServer]) -> Vec<(String, String, String)> {
+    servers
         .iter()
         .filter(|server| !server.url.is_empty() && !server.token.is_empty())
         .map(|server| (server.workspace_name.clone(), server.url.clone(), server.token.clone()))
-        .collect();
-    engine_agents_at(&targets)
+        .collect()
+}
+
+/// Asks every target's engine once, all in parallel, each with its own 3 s limit, so one hung engine delays only its own entry.
+/// An engine that does not answer reads as nothing. Blocking.
+pub(crate) fn read_engine_readings(targets: &[(String, String, String)]) -> std::collections::BTreeMap<String, EngineReading> {
+    std::thread::scope(|scope| {
+        let asks: Vec<_> = targets
+            .iter()
+            .map(|(workspace, url, token)| {
+                let ask = scope.spawn(move || {
+                    call_tool_json(url, token, "health_check", serde_json::json!({}), 3)
+                        .map(|body| {
+                            let (version, started_at) = read_engine_version(&body);
+                            EngineReading { version, started_at, agents: read_engine_agents(&body) }
+                        })
+                        .unwrap_or_default()
+                });
+                (workspace.clone(), ask)
+            })
+            .collect();
+        asks.into_iter().map(|(workspace, ask)| (workspace, ask.join().unwrap_or_default())).collect()
+    })
+}
+
+/// The version row of each server, from one reading of the engines: a server with no reading has version and startedAt None. Pure.
+pub(crate) fn engine_version_rows(servers: &[ManagedDeployServer], readings: &std::collections::BTreeMap<String, EngineReading>) -> Vec<EngineVersionRow> {
+    servers
+        .iter()
+        .map(|server| {
+            let reading = readings.get(&server.workspace_name);
+            EngineVersionRow {
+                workspace: server.workspace_name.clone(),
+                version: reading.and_then(|r| r.version.clone()),
+                started_at: reading.and_then(|r| r.started_at.clone()),
+            }
+        })
+        .collect()
 }
 
 /// Can the resident READ its own workspace? Its own `workspace.healthy`.
@@ -12062,31 +12106,118 @@ mod tests {
         format!("http://{addr}/mcp")
     }
 
+    /// A stand-in engine like `engine_answering`, that also counts the requests it receives. Returns its `/mcp` url and the count.
+    fn engine_counting(inner: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let inner = inner.to_string();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let body = format!(
+                    r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[{{"type":"text","text":{}}}]}}}}"#,
+                    serde_json::to_string(&inner).unwrap()
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (format!("http://{addr}/mcp"), hits)
+    }
+
+    #[test]
+    fn one_cycle_of_reading_asks_each_engine_health_check_once() {
+        let (alpha_url, alpha_hits) = engine_counting(r#"{"success":true,"data":{"version":"4.6.1","startedAt":"2026-12-01T10:00:00Z","agents":2}}"#);
+        let (beta_url, beta_hits) = engine_counting(r#"{"success":true,"data":{"version":"4.6.2","startedAt":"2026-12-02T10:00:00Z","agents":5}}"#);
+        let mut alpha = ws_server("alpha-id", "alpha", 0, "t", &[]);
+        alpha.url = alpha_url;
+        let mut beta = ws_server("beta-id", "beta", 0, "t", &[]);
+        beta.url = beta_url;
+        let servers = vec![alpha, beta];
+
+        let readings = read_engine_readings(&engine_targets(&servers));
+        let versions = engine_version_rows(&servers, &readings);
+
+        assert_eq!(alpha_hits.load(std::sync::atomic::Ordering::SeqCst), 1, "alpha's engine received one health_check request per cycle of reading");
+        assert_eq!(beta_hits.load(std::sync::atomic::Ordering::SeqCst), 1, "beta's engine received one health_check request per cycle of reading");
+        assert_eq!(readings.get("alpha").and_then(|r| r.agents), Some(2));
+        assert_eq!(readings.get("beta").and_then(|r| r.agents), Some(5));
+        let row = |name: &str| versions.iter().find(|row| row.workspace == name).cloned().unwrap();
+        assert_eq!(row("alpha").version.as_deref(), Some("4.6.1"));
+        assert_eq!(row("alpha").started_at.as_deref(), Some("2026-12-01T10:00:00Z"));
+        assert_eq!(row("beta").version.as_deref(), Some("4.6.2"));
+        assert_eq!(row("beta").started_at.as_deref(), Some("2026-12-02T10:00:00Z"));
+    }
+
+    /// A stand-in engine that accepts a connection and never answers: it holds each connection for a minute.
+    fn engine_hanging() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                std::thread::spawn(move || {
+                    let _held = stream;
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                });
+            }
+        });
+        format!("http://{addr}/mcp")
+    }
+
+    #[test]
+    fn one_hung_engine_delays_only_its_own_entry() {
+        let hung = engine_hanging();
+        let hung2 = engine_hanging();
+        let (answering, _hits) = engine_counting(r#"{"success":true,"data":{"version":"4.6.1","startedAt":"2026-12-01T10:00:00Z","agents":2}}"#);
+        let started = std::time::Instant::now();
+        let readings = read_engine_readings(&[
+            ("hung".to_string(), hung, "t".to_string()),
+            ("hung2".to_string(), hung2, "t".to_string()),
+            ("answering".to_string(), answering, "t".to_string()),
+        ]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the reading took {:?}", started.elapsed());
+        assert_eq!(readings.get("hung"), Some(&EngineReading::default()), "a hung engine reads as nothing");
+        assert_eq!(readings.get("hung2"), Some(&EngineReading::default()), "a second hung engine reads as nothing");
+        assert_eq!(readings.get("answering").and_then(|r| r.version.as_deref()), Some("4.6.1"));
+        assert_eq!(readings.get("answering").and_then(|r| r.agents), Some(2));
+    }
+
     #[test]
     fn two_stand_in_engines_give_two_rows_their_own_agent_counts() {
         let alpha = engine_answering(r#"{"success":true,"data":{"agents":2}}"#);
         let beta = engine_answering(r#"{"success":true,"data":{"agents":5}}"#);
-        let counts = engine_agents_at(&[
+        let counts = read_engine_readings(&[
             ("alpha".to_string(), alpha, "t".to_string()),
             ("beta".to_string(), beta, "t".to_string()),
         ]);
-        assert_eq!(counts.get("alpha").copied().flatten(), Some(2));
-        assert_eq!(counts.get("beta").copied().flatten(), Some(5));
-        assert_ne!(counts.get("alpha"), counts.get("beta"), "the two rows show one count");
+        assert_eq!(counts.get("alpha").and_then(|r| r.agents), Some(2));
+        assert_eq!(counts.get("beta").and_then(|r| r.agents), Some(5));
+        assert_ne!(counts.get("alpha").and_then(|r| r.agents), counts.get("beta").and_then(|r| r.agents), "the two rows show one count");
     }
 
     #[test]
     fn an_engine_that_does_not_answer_or_names_no_agents_keeps_null() {
         let silent = "http://127.0.0.1:9/mcp".to_string();
         let no_count = engine_answering(r#"{"success":true,"data":{"version":"4.6.45"}}"#);
-        let counts = engine_agents_at(&[
+        let counts = read_engine_readings(&[
             ("silent".to_string(), silent, "t".to_string()),
             ("no_count".to_string(), no_count, "t".to_string()),
         ]);
         assert!(counts.contains_key("silent"), "a target that does not answer has an entry: {counts:?}");
         assert!(counts.contains_key("no_count"), "a target that names no agents has an entry: {counts:?}");
-        assert_eq!(counts.get("silent").copied().flatten(), None);
-        assert_eq!(counts.get("no_count").copied().flatten(), None);
+        assert_eq!(counts.get("silent").and_then(|r| r.agents), None);
+        assert_eq!(counts.get("no_count").and_then(|r| r.agents), None);
     }
 
     #[test]
