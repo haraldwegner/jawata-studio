@@ -51,6 +51,23 @@ impl AgentConfig {
     }
 }
 
+/// The studio's name for the own engine (studio file src-tauri/src/door.rs, `OWN_ENGINE_NAME`). It is used ONLY to decide that an unlisted
+/// host is the own engine; the engine itself is still found by its `own` marker in the routes file.
+pub const OWN_ENGINE_HOST: &str = "windows-without-java";
+
+/// The index of the agent's engine among the listed engines, given as (name, marked own): the engine named as the host; when none is, and
+/// the host is `OWN_ENGINE_HOST`, the engine marked own; else none.
+pub fn agent_engine_index<'a>(host: &str, engines: impl IntoIterator<Item = (&'a str, bool)>) -> Option<usize> {
+    let listed: Vec<(&str, bool)> = engines.into_iter().collect();
+    listed.iter().position(|(name, _)| *name == host).or_else(|| {
+        if host == OWN_ENGINE_HOST {
+            listed.iter().position(|(_, own)| *own)
+        } else {
+            None
+        }
+    })
+}
+
 /// Where a Java call goes in agent mode: the workspace a call names by itself, else the java workspace, else the workspace that holds the
 /// chat's folder, else the own engine for windows without Java, else the host.
 pub fn route_java(config: &AgentConfig, workspaces: &[Workspace], arguments: &Value, handles: &Handles) -> Route {
@@ -72,8 +89,9 @@ pub fn route_java(config: &AgentConfig, workspaces: &[Workspace], arguments: &Va
             return Route::One(index);
         }
         let undecided = undecided(workspaces, &config.cwd);
-        if let Some(host) = undecided.iter().copied().find(|i| workspaces[*i].name == config.host) {
-            return Route::One(host);
+        let candidates = undecided.iter().map(|i| (workspaces[*i].name.as_str(), workspaces[*i].own));
+        if let Some(host) = agent_engine_index(&config.host, candidates) {
+            return Route::One(undecided[host]);
         }
         if let Some(index) = undecided.iter().copied().find(|i| !workspaces[*i].own).or_else(|| undecided.first().copied()) {
             return Route::One(index);
@@ -82,7 +100,7 @@ pub fn route_java(config: &AgentConfig, workspaces: &[Workspace], arguments: &Va
             return Route::One(own);
         }
     }
-    match workspaces.iter().position(|w| w.name == config.host) {
+    match agent_engine_index(&config.host, workspaces.iter().map(|w| (w.name.as_str(), w.own))) {
         Some(index) => Route::One(index),
         None => Route::Refused(format!(
             "This agent's engine `{}` is not in the routes file, so the call has no engine to go to.",
@@ -236,5 +254,22 @@ mod tests {
     fn agent_route_java_refuses_a_host_that_is_not_in_the_routes() {
         let routed = route_java(&config("gone", None), &two(), &json!({}), &Handles::default());
         assert!(matches!(routed, Route::Refused(ref why) if why.contains("gone")), "{routed:?}");
+    }
+
+    /// 28hb-304 step 7d.4b (a): a host the routes file does not list, named `windows-without-java`, goes to the workspace marked own, in a
+    /// folder no workspace holds and with no folder at all.
+    #[test]
+    fn agent_route_java_unlisted_own_engine_host_goes_to_the_marked_entry() {
+        let own_host = |cwd: &str| AgentConfig { cwd: cwd.into(), ..config("windows-without-java", None) };
+        assert_eq!(route_java(&own_host("/q/website"), &two_and_the_own_engine(), &json!({}), &Handles::default()), Route::One(2));
+        let routed = route_java(&own_host(""), &two_and_the_own_engine(), &json!({}), &Handles::default());
+        assert_eq!(routed, Route::One(2), "{routed:?}");
+    }
+
+    /// Control: the unlisted `windows-without-java` host with no workspace marked own is refused, as before.
+    #[test]
+    fn agent_route_java_own_engine_host_with_no_own_entry_is_refused() {
+        let routed = route_java(&AgentConfig { cwd: String::new(), ..config("windows-without-java", None) }, &two(), &json!({}), &Handles::default());
+        assert!(matches!(routed, Route::Refused(ref why) if why.contains("windows-without-java")), "{routed:?}");
     }
 }

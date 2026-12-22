@@ -381,7 +381,11 @@ impl Forwarder {
     fn engine_tools(&self) -> Result<Vec<Value>, Vec<String>> {
         // agent mode asks its host engine only
         let engines: Vec<Arc<Engine>> = match &self.agent {
-            Some(config) => self.engines().into_iter().filter(|engine| engine.name == config.host).collect(),
+            Some(config) => {
+                let all = self.engines();
+                let index = crate::agent::agent_engine_index(&config.host, all.iter().map(|e| (e.name.as_str(), e.own)));
+                index.map(|i| vec![all[i].clone()]).unwrap_or_default()
+            }
             None => self.engines(),
         };
         let mut reasons = Vec::new();
@@ -496,7 +500,7 @@ impl Forwarder {
         let chosen = match &self.agent {
             // agent mode: a tool the engine does not mark as Java goes to the host at once, asking no engine for its projects
             Some(config) if !self.known.lock().unwrap().java.contains(&tool) && !is_java_project_action(&tool, &arguments) => {
-                match engines.iter().position(|engine| engine.name == config.host) {
+                match crate::agent::agent_engine_index(&config.host, engines.iter().map(|e| (e.name.as_str(), e.own))) {
                     Some(index) => Route::One(index),
                     None => Route::Refused(format!(
                         "This agent's engine `{}` is not in the routes file; the call was not passed on.",
@@ -1516,5 +1520,73 @@ mod tests {
     #[test]
     fn agent_tools_java_window_team_worker() {
         check_window("java-worker", "one", OWN, "one", Mode::TeamWorker, &[("search_symbols", "java")]);
+    }
+
+    /// 28hb-304 step 7d.4b (a): a host the routes file does not list, named `windows-without-java`, is the own engine: the engine marked
+    /// `own` answers its list, a tool that is not Java and a Java call, in a folder no workspace holds.
+    #[test]
+    fn agent_unlisted_own_engine_host_goes_to_the_marked_entry() {
+        let dir = std::env::temp_dir().join(format!("jw-forwarder-own-marked-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("windows")).unwrap();
+        std::fs::write(dir.join("windows").join("window-a.txt"), "/q/website\n").unwrap();
+        let engines = vec![
+            Engine::start_listing("one", "key-one", "/w/one".into(), Mode::Single.tools(&[("search_symbols", "java")])),
+            Engine::start_listing(OWN, "key-own", String::new(), Mode::Single.tools(&[("search_symbols", "java")])),
+        ];
+        let setup = Setup { dir, engines };
+        setup.write_routes_for(OWN);
+        let config = crate::agent::AgentConfig { cwd: "/q/elsewhere".into(), ..agent_config("windows-without-java", None) };
+        let forwarder = setup.forwarder(None).agent(config);
+        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| t["name"].as_str().unwrap_or_default())
+            .collect();
+        assert!(names.contains(&"shell") && names.contains(&"search_symbols"), "the list: {listed}");
+        let plain = call(&forwarder, "shell", json!({}));
+        assert_eq!(data(&plain)["engine"], OWN, "{plain}");
+        let java = call(&forwarder, "search_symbols", json!({"query": "X"}));
+        assert_eq!(data(&java)["engine"], OWN, "{java}");
+    }
+
+    /// 28hb-304 step 7d.4b (a): a host the routes file does not list and that is not the own engine's name is refused, though the own engine
+    /// is listed and running: neither the list nor a call goes to it.
+    #[test]
+    fn agent_tools_host_gone_is_refused_not_routed_to_the_own_engine() {
+        let setup = window_setup("nj-gone", OWN, Mode::Single);
+        let forwarder = agent_forwarder(&setup, "gone", None);
+        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let text = listed.to_string();
+        assert!(text.contains("`gone`") && text.contains("is not in the routes file"), "{listed}");
+        assert!(!text.contains("\"shell\""), "the own engine's list went to an unlisted host: {listed}");
+        let plain = call(&forwarder, "shell", json!({}));
+        assert!(plain.to_string().contains("is not in the routes file"), "{plain}");
+        assert!(!plain.to_string().contains(OWN), "the own engine answered an unlisted host: {plain}");
+        let java = call(&forwarder, "search_symbols", json!({"query": "X"}));
+        assert!(!java.to_string().contains(OWN), "the own engine answered an unlisted host: {java}");
+    }
+
+    /// 28hb-304 step 7d.4b (a): the unlisted `windows-without-java` host with no engine marked own is refused, as before.
+    #[test]
+    fn agent_tools_own_engine_host_with_no_own_entry_is_refused() {
+        let dir = std::env::temp_dir().join(format!("jw-forwarder-own-unmarked-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("windows")).unwrap();
+        std::fs::write(dir.join("windows").join("window-a.txt"), "/q/website\n").unwrap();
+        let engines = vec![
+            Engine::start_listing("one", "key-one", "/w/one".into(), Mode::Single.tools(&[("search_symbols", "java")])),
+            Engine::start_listing(OWN, "key-own", String::new(), Mode::Single.tools(&[])),
+        ];
+        let setup = Setup { dir, engines };
+        setup.write_routes_for("nobody");
+        let forwarder = agent_forwarder(&setup, "windows-without-java", None);
+        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let text = listed.to_string();
+        assert!(text.contains("is not in the routes file"), "{listed}");
+        assert!(!text.contains("\"shell\""), "a list went to an unlisted host: {listed}");
+        let plain = call(&forwarder, "shell", json!({}));
+        assert!(plain.to_string().contains("is not in the routes file"), "{plain}");
+        assert!(!plain.to_string().contains(OWN), "the own engine answered an unlisted host: {plain}");
     }
 }
