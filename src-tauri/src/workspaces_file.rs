@@ -11,6 +11,9 @@ pub struct WorkspaceRow {
     pub running: bool,
     pub windows: Vec<String>,
     pub agents: Option<u32>,
+    /// The workspace's absolute folder paths: the union of its open windows' lists, else the folders registered for it.
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 /// Where a workspace stands for one VS Code window.
@@ -52,11 +55,30 @@ fn windows_of(workspace: &Path) -> Vec<String> {
     windows
 }
 
+/// The folder lines of the given windows' lists: trimmed, blank lines skipped, de-duplicated, first-seen order kept.
+fn folders_of(workspace: &Path, windows: &[String]) -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    for window in windows {
+        let path = workspace.join("editor-folders").join(format!("{window}.txt"));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if !line.is_empty() && !folders.iter().any(|known| known == line) {
+                folders.push(line.to_string());
+            }
+        }
+    }
+    folders
+}
+
 /// One row per sub-folder of `workspaces_root`, in name order.
 pub fn read_rows(
     workspaces_root: &Path,
     running: &dyn Fn(&str) -> bool,
     agents: &dyn Fn(&str) -> Option<u32>,
+    registered: &dyn Fn(&str) -> Vec<String>,
 ) -> Vec<WorkspaceRow> {
     let Ok(entries) = std::fs::read_dir(workspaces_root) else {
         return Vec::new();
@@ -69,7 +91,8 @@ pub fn read_rows(
             let is_running = running(&name);
             let windows = windows_of(&entry.path());
             let count = agents(&name);
-            WorkspaceRow { name, running: is_running, windows, agents: count }
+            let folders = if windows.is_empty() { registered(&name) } else { folders_of(&entry.path(), &windows) };
+            WorkspaceRow { name, running: is_running, windows, agents: count, folders }
         })
         .collect();
     rows.sort_by(|a, b| a.name.cmp(&b.name));
@@ -125,6 +148,10 @@ mod tests {
         None
     }
 
+    fn nothing_registered(_: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     #[test]
     fn a_window_list_marks_its_workspace_as_this_window_for_that_window_and_as_other_for_the_rest() {
         let root = scratch("states");
@@ -132,7 +159,7 @@ mod tests {
         add_workspace(&root, "beta", &[("w2", "C:/beta")]);
         add_workspace(&root, "gamma", &[]);
 
-        let rows = read_rows(&root, &nothing_running, &no_agents);
+        let rows = read_rows(&root, &nothing_running, &no_agents, &nothing_registered);
 
         assert_eq!(rows.len(), 3);
         assert_eq!(state_for(row(&rows, "alpha"), "w1"), WorkspaceState::ThisWindow);
@@ -144,8 +171,8 @@ mod tests {
     fn written_rows_read_back_equal_and_a_second_write_replaces_the_first_without_a_temporary_file() {
         let handoff = scratch("write").join("handoff");
         let first = vec![
-            WorkspaceRow { name: "alpha".into(), running: true, windows: vec!["w1".into()], agents: Some(3) },
-            WorkspaceRow { name: "beta".into(), running: false, windows: vec![], agents: None },
+            WorkspaceRow { name: "alpha".into(), running: true, windows: vec!["w1".into()], agents: Some(3), folders: vec![] },
+            WorkspaceRow { name: "beta".into(), running: false, windows: vec![], agents: None, folders: vec![] },
         ];
         write_file(&handoff, &first).unwrap();
 
@@ -155,7 +182,7 @@ mod tests {
         let read_back: Vec<WorkspaceRow> = serde_json::from_value(value["workspaces"].clone()).unwrap();
         assert_eq!(read_back, first);
 
-        let second = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None }];
+        let second = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None, folders: vec![] }];
         write_file(&handoff, &second).unwrap();
         let text = fs::read_to_string(handoff.join("workspaces.json")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -174,7 +201,7 @@ mod tests {
         add_workspace(&root, "alpha", &[("w1", "")]);
         add_workspace(&root, "beta", &[]);
 
-        let rows = read_rows(&root, &nothing_running, &no_agents);
+        let rows = read_rows(&root, &nothing_running, &no_agents, &nothing_registered);
 
         assert!(row(&rows, "alpha").windows.is_empty());
         assert!(row(&rows, "beta").windows.is_empty());
@@ -187,7 +214,7 @@ mod tests {
         fs::write(root.join("notes.txt"), "not a workspace").unwrap();
         add_workspace(&root, "alpha", &[]);
 
-        let rows = read_rows(&root, &nothing_running, &no_agents);
+        let rows = read_rows(&root, &nothing_running, &no_agents, &nothing_registered);
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "alpha");
@@ -204,7 +231,7 @@ mod tests {
             _ => None,
         };
 
-        let rows = read_rows(&root, &|_| true, &agents);
+        let rows = read_rows(&root, &|_| true, &agents, &nothing_registered);
 
         assert_eq!(row(&rows, "alpha").agents, Some(3));
         assert_eq!(row(&rows, "beta").agents, Some(5));
@@ -214,7 +241,7 @@ mod tests {
     #[test]
     fn a_workspace_without_an_agent_answer_is_written_as_null_and_read_back_as_none() {
         let handoff = scratch("nulls").join("handoff");
-        let rows = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None }];
+        let rows = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None, folders: vec![] }];
         write_file(&handoff, &rows).unwrap();
 
         let text = fs::read_to_string(handoff.join("workspaces.json")).unwrap();
@@ -222,5 +249,29 @@ mod tests {
         assert!(value["workspaces"][0]["agents"].is_null());
         let read_back: Vec<WorkspaceRow> = serde_json::from_value(value["workspaces"].clone()).unwrap();
         assert_eq!(read_back[0].agents, None);
+    }
+
+    #[test]
+    fn an_open_workspace_lists_the_folders_of_its_windows_and_a_closed_one_its_registered_folders() {
+        let root = scratch("folders");
+        add_workspace(&root, "alpha", &[("w1", "/a/one\n/a/two"), ("w2", "/a/two\n/a/three")]);
+        add_workspace(&root, "beta", &[]);
+        let registered = |name: &str| match name {
+            "beta" => vec!["/b/proj".to_string()],
+            _ => vec!["/must/not/be/used".to_string()],
+        };
+
+        let rows = read_rows(&root, &nothing_running, &no_agents, &registered);
+
+        assert_eq!(row(&rows, "alpha").folders, vec!["/a/one", "/a/two", "/a/three"]);
+        assert_eq!(row(&rows, "beta").folders, vec!["/b/proj"]);
+
+        let handoff = scratch("folders-write").join("handoff");
+        write_file(&handoff, &rows).unwrap();
+        let text = fs::read_to_string(handoff.join("workspaces.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["version"], 1);
+        let read_back: Vec<WorkspaceRow> = serde_json::from_value(value["workspaces"].clone()).unwrap();
+        assert_eq!(row(&read_back, "alpha").folders, row(&rows, "alpha").folders);
     }
 }

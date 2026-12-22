@@ -2834,11 +2834,13 @@ impl ManagerService {
     /// the folders, and no agent count (no call that asks an engine for one exists yet, so the file says null). The sweep calls it last.
     fn editor_write_workspaces_file(&self) {
         let summaries = self.workspace_status_summary();
+        let projects = self.editor_workspace_projects();
         let root = self.config_store.get_settings().workspace_root();
         let rows = crate::workspaces_file::read_rows(
             &root,
             &|name| summaries.iter().any(|s| s.workspace_name == name && s.phase.is_live()),
             &|_| None,
+            &|name| projects.iter().find(|(workspace, _)| workspace == name).map(|(_, paths)| paths.clone()).unwrap_or_default(),
         );
         if let Err(error) = crate::workspaces_file::write_file(&crate::editor_launch::handoff_dir(&self.studio_config_dir()), &rows) {
             crate::studio_log::say(&format!("editor launch: workspaces.json could not be written: {error}"));
