@@ -25,8 +25,22 @@ impl ConfigStore {
     pub(crate) fn write_routes(&self) {
         let _writing = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = self.get_settings().workspace_root();
+        // the projects and states as the projects file holds them now, so that a copy loaded earlier cannot drop what another process added
+        let (projects, disk_states) = match self.projects_and_states_on_disk() {
+            Some((projects, states)) => (projects, Some(states)),
+            None => {
+                eprintln!("[jawata-studio] routes: projects.json unreadable, using the in-memory copy: {}", self.paths().projects_file.display());
+                (self.list_projects(), None)
+            }
+        };
+        let state_of = |name: &str| -> Option<crate::resident::WorkspaceState> {
+            match &disk_states {
+                Some(states) => states.iter().find(|w| w.workspace_name == name).cloned(),
+                None => self.get_workspace_state(name),
+            }
+        };
         let mut by_workspace: Vec<(String, Vec<String>)> = Vec::new();
-        for project in self.list_projects() {
+        for project in projects {
             match by_workspace.iter_mut().find(|(name, _)| *name == project.workspace_name) {
                 Some((_, members)) => members.push(project.project_path),
                 None => by_workspace.push((project.workspace_name, vec![project.project_path])),
@@ -34,7 +48,13 @@ impl ConfigStore {
         }
         let mut workspaces: Vec<serde_json::Value> = Vec::new();
         for (name, project_paths) in by_workspace {
-            let Ok((state, _)) = self.allocate_workspace_state(&name) else { continue };
+            let state = match state_of(&name) {
+                Some(state) => state,
+                None => match self.allocate_workspace_state(&name) {
+                    Ok((state, _)) => state,
+                    Err(_) => continue,
+                },
+            };
             // the project folders too, so that a project added to a workspace changes the file and the forwarder asks its engine again; and
             // where the lists of the windows given to this workspace are filed (`editor_remember_folders`), so that the forwarder serves a
             // folder of such a window that is no Java project from this workspace (28hb-304 section 7c)
@@ -48,7 +68,7 @@ impl ConfigStore {
             }));
         }
         // the studio's own engine, for windows without Java, once it has a state (the engine was started at least once)
-        if let Some(state) = self.get_workspace_state(OWN_ENGINE_NAME) {
+        if let Some(state) = state_of(OWN_ENGINE_NAME) {
             workspaces.push(serde_json::json!({
                 "name": OWN_ENGINE_NAME,
                 "url": format!("http://127.0.0.1:{}/mcp", state.resident_port),
@@ -223,5 +243,44 @@ mod tests {
         assert_eq!(own["token"], state.resident_token);
         assert_eq!(own["projects"], serde_json::json!([]));
         assert_eq!(own["windows"], serde_json::json!(windows_of(&store, OWN_ENGINE_NAME)));
+    }
+
+    #[test]
+    fn routes_file_lists_the_own_engine_added_by_another_store_over_the_same_folder() {
+        let (dir, a) = store("routes-other-store");
+        add(&a, "Orb One", "/tmp/routes-orb6/one", "orb");
+        let b = ConfigStore::in_directory(&dir).expect("a second store over the same folder");
+        let state = b.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state, made by the other store");
+        a.write_routes();
+        let entries = read_routes(&dir);
+        let names: Vec<&str> = entries.iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["orb", OWN_ENGINE_NAME], "the first store's routes lost the own engine another store added");
+        let own = entries.last().expect("an entry").clone();
+        assert_eq!(own["own"], serde_json::json!(true));
+        assert_eq!(own["url"], format!("http://127.0.0.1:{}/mcp", state.resident_port));
+        assert_eq!(own["token"], state.resident_token);
+    }
+
+    #[test]
+    fn routes_file_falls_back_to_the_in_memory_copy_when_projects_json_cannot_be_read() {
+        let (dir, store) = store("routes-unreadable");
+        add(&store, "Orb One", "/tmp/routes-orb7/one", "orb");
+        std::fs::write(store.paths().projects_file.clone(), "not json").expect("the projects file was overwritten");
+        store.write_routes();
+        let entries = read_routes(&dir);
+        let names: Vec<&str> = entries.iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["orb"], "the in-memory copy was not used when projects.json cannot be read");
+        assert_eq!(entries[0]["projects"], serde_json::json!(["/tmp/routes-orb7/one"]));
+    }
+
+    #[test]
+    fn reading_the_projects_file_for_the_routes_does_not_prune_or_write() {
+        let (_dir, store) = store("routes-read-only");
+        store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state, with no project");
+        let file = store.paths().projects_file.clone();
+        let before = std::fs::read(&file).expect("projects.json was written");
+        let (_projects, states) = store.projects_and_states_on_disk().expect("the file parses");
+        assert_eq!(std::fs::read(&file).expect("still there"), before, "the read wrote projects.json");
+        assert!(states.iter().any(|s| s.workspace_name == OWN_ENGINE_NAME), "the own state was pruned from the answer");
     }
 }

@@ -1165,6 +1165,14 @@ impl ConfigStore {
             .clone()
     }
 
+    /// The projects and workspace states as the projects file holds them on disk at this moment (7d-arch-4b), for the routes file. It parses
+    /// the file and nothing else: `read_projects` would migrate, prune and write the file back. None when the file is missing or does not parse.
+    pub(crate) fn projects_and_states_on_disk(&self) -> Option<(Vec<ProjectRecord>, Vec<crate::resident::WorkspaceState>)> {
+        let text = std::fs::read_to_string(&self.paths.projects_file).ok()?;
+        let file: ProjectsFile = serde_json::from_str(&text).ok()?;
+        Some((file.projects, file.workspaces))
+    }
+
     /// Returns the existing state for `workspace_name`, allocating a
     /// fresh `(port, token)` and persisting if none exists yet. The
     /// allocator skips ports already taken by other workspaces AND
@@ -1609,10 +1617,14 @@ fn read_projects(path: &Path) -> Result<ProjectsFile, String> {
             .iter()
             .map(|p| p.workspace_name.clone())
             .collect();
+        // The studio's own engine has a persisted state but no project
+        // record ("never stored"), so it is exempt from the prune.
+        let own_engine = crate::door::OWN_ENGINE_NAME;
+        let is_orphan = |name: &str| name != own_engine && !live_names.contains(name);
         let orphans: Vec<crate::resident::WorkspaceState> = projects
             .workspaces
             .iter()
-            .filter(|w| !live_names.contains(&w.workspace_name))
+            .filter(|w| is_orphan(w.workspace_name.as_str()))
             .cloned()
             .collect();
         if !orphans.is_empty() {
@@ -1628,7 +1640,7 @@ fn read_projects(path: &Path) -> Result<ProjectsFile, String> {
                     }
                     projects
                         .workspaces
-                        .retain(|w| live_names.contains(&w.workspace_name));
+                        .retain(|w| !is_orphan(w.workspace_name.as_str()));
                     migrated = true;
                 }
                 Err(error) => {
@@ -3393,6 +3405,37 @@ mod tests {
         // The pruned file persists — a second read finds nothing to prune (idempotent).
         let reread = read_projects(&path).unwrap();
         assert_eq!(reread.workspaces.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_projects_keeps_the_own_engines_state_and_prunes_other_orphans() {
+        let dir = unique_tempdir("prune-keeps-own");
+        crate::backups::set_backups_root(dir.to_string_lossy().as_ref());
+        let path = dir.join("projects.json");
+        let raw = r#"{
+          "version": 1,
+          "projects": [],
+          "workspaces": [
+            { "workspaceName": "windows-without-java", "residentPort": 8806, "residentToken": "tok-own" },
+            { "workspaceName": "orphan-x", "residentPort": 8807, "residentToken": "tok-x" }
+          ]
+        }"#;
+        fs::write(&path, raw).unwrap();
+
+        let store = ConfigStore::in_directory(&dir).unwrap();
+
+        assert!(
+            store.get_workspace_state("windows-without-java").is_some(),
+            "the own engine's persisted state must survive the prune"
+        );
+        assert!(
+            store.get_workspace_state("orphan-x").is_none(),
+            "a state naming no project is still pruned"
+        );
+        let on_disk = fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("windows-without-java"), "own state kept on disk: {on_disk}");
+        assert!(!on_disk.contains("orphan-x"), "orphan pruned on disk: {on_disk}");
         let _ = fs::remove_dir_all(&dir);
     }
 
