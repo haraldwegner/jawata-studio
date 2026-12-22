@@ -2831,15 +2831,19 @@ impl ManagerService {
     }
 
     /// Writes workspaces.json for VS Code: one row per workspace folder, its running state from the status summary, its windows from
-    /// the folders, and no agent count (no call that asks an engine for one exists yet, so the file says null). The sweep calls it last.
+    /// the folders, its folders, and its agent count asked of the workspace's own engine (`engine_agents_for`; null where that engine is not live,
+    /// does not answer or names no count). The sweep calls it last.
     fn editor_write_workspaces_file(&self) {
         let summaries = self.workspace_status_summary();
         let projects = self.editor_workspace_projects();
         let root = self.config_store.get_settings().workspace_root();
+        let live = |name: &str| summaries.iter().any(|s| s.workspace_name == name && s.phase.is_live());
+        let live_servers: Vec<ManagedDeployServer> = self.knowledge_servers().into_iter().filter(|server| live(&server.workspace_name)).collect();
+        let counts = engine_agents_for(&live_servers);
         let rows = crate::workspaces_file::read_rows(
             &root,
-            &|name| summaries.iter().any(|s| s.workspace_name == name && s.phase.is_live()),
-            &|_| None,
+            &|name| live(name),
+            &|name| counts.get(name).copied().flatten(),
             &|name| projects.iter().find(|(workspace, _)| workspace == name).map(|(_, paths)| paths.clone()).unwrap_or_default(),
         );
         if let Err(error) = crate::workspaces_file::write_file(&crate::editor_launch::handoff_dir(&self.studio_config_dir()), &rows) {
@@ -8755,6 +8759,36 @@ pub(crate) fn engine_versions_for(servers: &[ManagedDeployServer]) -> Vec<Engine
         .collect()
 }
 
+/// What `health_check` says of the engine's running agent count, from its body. Pure.
+fn read_engine_agents(body: &serde_json::Value) -> Option<u32> {
+    body.pointer("/data/agents")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+}
+
+/// The running agent count each target's engine reports, keyed by workspace name; a target that does not answer is None. Blocking.
+pub(crate) fn engine_agents_at(targets: &[(String, String, String)]) -> std::collections::BTreeMap<String, Option<u32>> {
+    targets
+        .iter()
+        .map(|(workspace, url, token)| {
+            let count = call_tool_json(url, token, "health_check", serde_json::json!({}), 3)
+                .ok()
+                .and_then(|body| read_engine_agents(&body));
+            (workspace.clone(), count)
+        })
+        .collect()
+}
+
+/// The running agent count of every server whose engine runs, keyed by workspace name. Blocking.
+pub(crate) fn engine_agents_for(servers: &[ManagedDeployServer]) -> std::collections::BTreeMap<String, Option<u32>> {
+    let targets: Vec<(String, String, String)> = servers
+        .iter()
+        .filter(|server| !server.url.is_empty() && !server.token.is_empty())
+        .map(|server| (server.workspace_name.clone(), server.url.clone(), server.token.clone()))
+        .collect();
+    engine_agents_at(&targets)
+}
+
 /// Can the resident READ its own workspace? Its own `workspace.healthy`.
 ///
 /// ONE implementation, asked by two cadences — the deep canary every five
@@ -12001,6 +12035,71 @@ fn aggregate_workspace_phase(phases: &[RuntimePhase]) -> RuntimePhase {
 mod tests {
     use super::*;
     use super::fleet_start::{next_start_wait_over, wait_next_start};
+
+    /// A stand-in engine on a loopback port: every request gets one JSON-RPC envelope whose tool text is `inner`. Returns its `/mcp` url.
+    fn engine_answering(inner: &str) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let inner = inner.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let body = format!(
+                    r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[{{"type":"text","text":{}}}]}}}}"#,
+                    serde_json::to_string(&inner).unwrap()
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        format!("http://{addr}/mcp")
+    }
+
+    #[test]
+    fn two_stand_in_engines_give_two_rows_their_own_agent_counts() {
+        let alpha = engine_answering(r#"{"success":true,"data":{"agents":2}}"#);
+        let beta = engine_answering(r#"{"success":true,"data":{"agents":5}}"#);
+        let counts = engine_agents_at(&[
+            ("alpha".to_string(), alpha, "t".to_string()),
+            ("beta".to_string(), beta, "t".to_string()),
+        ]);
+        assert_eq!(counts.get("alpha").copied().flatten(), Some(2));
+        assert_eq!(counts.get("beta").copied().flatten(), Some(5));
+        assert_ne!(counts.get("alpha"), counts.get("beta"), "the two rows show one count");
+    }
+
+    #[test]
+    fn an_engine_that_does_not_answer_or_names_no_agents_keeps_null() {
+        let silent = "http://127.0.0.1:9/mcp".to_string();
+        let no_count = engine_answering(r#"{"success":true,"data":{"version":"4.6.45"}}"#);
+        let counts = engine_agents_at(&[
+            ("silent".to_string(), silent, "t".to_string()),
+            ("no_count".to_string(), no_count, "t".to_string()),
+        ]);
+        assert!(counts.contains_key("silent"), "a target that does not answer has an entry: {counts:?}");
+        assert!(counts.contains_key("no_count"), "a target that names no agents has an entry: {counts:?}");
+        assert_eq!(counts.get("silent").copied().flatten(), None);
+        assert_eq!(counts.get("no_count").copied().flatten(), None);
+    }
+
+    #[test]
+    fn read_engine_agents_takes_only_a_whole_non_negative_number() {
+        let at = |agents: serde_json::Value| read_engine_agents(&serde_json::json!({"data": {"agents": agents}}));
+        assert_eq!(at(serde_json::json!(3)), Some(3));
+        assert_eq!(at(serde_json::json!(0)), Some(0));
+        assert_eq!(at(serde_json::json!("3")), None);
+        assert_eq!(at(serde_json::json!(-1)), None);
+        assert_eq!(at(serde_json::json!(2.5)), None);
+        assert_eq!(at(serde_json::Value::Null), None);
+        assert_eq!(read_engine_agents(&serde_json::json!({"data": {}})), None);
+    }
 
     #[test]
     fn forwarder_target_for_a_stand_in_home_is_unchanged() {
