@@ -94,8 +94,14 @@ impl ManagerService {
             Ok(entries) => entries
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
                 .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-                .filter_map(|path| std::fs::read_to_string(&path).ok())
-                .filter_map(|text| {
+                .filter_map(|path| {
+                    let stored = std::fs::read_to_string(path.with_extension("name"))
+                        .ok()
+                        .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_string));
+                    if stored.is_some() {
+                        return stored;
+                    }
+                    let text = std::fs::read_to_string(&path).ok()?;
                     let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
                     let base = std::path::Path::new(first).file_name()?;
                     Some(base.to_string_lossy().into_owned())
@@ -443,6 +449,61 @@ mod tests {
         }).collect();
         assert!(labels.contains(&format!("  {glyph}  quantefakt-web (no Java)").as_str()), "{labels:?}");
         assert!(labels.contains(&format!("  {glyph}  notes (no Java)").as_str()), "{labels:?}");
+    }
+
+    /// 7d.4c-name: a window with a stored name is shown by that name, not by the first folder of its list.
+    #[test]
+    fn own_engine_tray_window_with_an_editor_name_shows_that_name_not_the_first_folder() {
+        let dir = unique_tempdir("own-tray-name");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w-named-1", &vec!["/x/other".to_string()]);
+        service.editor_remember_window_name(OWN_ENGINE_NAME, "w-named-1", "my-project");
+        let (_, names) = service.own_engine_tray_windows().expect("a state");
+        assert_eq!(names, vec!["my-project".to_string()], "the stored name, not the first folder");
+    }
+
+    /// 7d.4c-name control: a window with no stored name is still shown by the base name of its first folder.
+    #[test]
+    fn own_engine_tray_window_without_an_editor_name_shows_the_base_name_of_its_first_folder() {
+        let dir = unique_tempdir("own-tray-noname");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w-unnamed-1", &vec!["/x/other".to_string()]);
+        let (_, names) = service.own_engine_tray_windows().expect("a state");
+        assert_eq!(names, vec!["other".to_string()], "no name stored: the first folder's base name");
+    }
+
+    /// 7d.4c-name: the windows are sorted by the names they show, stored or from the folder.
+    #[test]
+    fn own_engine_tray_windows_with_and_without_a_name_are_sorted_by_the_shown_names() {
+        let dir = unique_tempdir("own-tray-sort");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w-zeta-3", &vec!["/x/zz-folder".to_string()]);
+        service.editor_remember_window_name(OWN_ENGINE_NAME, "w-zeta-3", "zeta");
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w-alpha-3", &vec!["/x/alpha".to_string()]);
+        let (_, names) = service.own_engine_tray_windows().expect("a state");
+        assert_eq!(names, vec!["alpha".to_string(), "zeta".to_string()], "sorted by the shown names");
+    }
+
+    /// 7d.4c-name: a window that has ended loses its list and its name, so no row and no name file are left.
+    #[test]
+    fn own_engine_tray_window_whose_list_is_gone_shows_no_row_and_keeps_no_name() {
+        let dir = unique_tempdir("own-tray-gone");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        service.editor_remember_folders(OWN_ENGINE_NAME, "w-gone-4", &vec!["/x/gone".to_string()]);
+        service.editor_remember_window_name(OWN_ENGINE_NAME, "w-gone-4", "gone-name");
+        service.editor_forget_window("w-gone-4");
+        let (_, names) = service.own_engine_tray_windows().expect("a state");
+        assert!(names.is_empty(), "a window that ended shows no row: {names:?}");
+        let name_file = service.own_engine_folder().join(crate::runtime_manager::EDITOR_FOLDERS_DIR).join("w-gone-4.name");
+        assert!(!name_file.exists(), "the name file of a window that ended is removed: {}", name_file.display());
     }
 
     #[test]

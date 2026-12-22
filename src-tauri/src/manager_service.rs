@@ -2792,6 +2792,14 @@ impl ManagerService {
         }
     }
 
+    /// The name a window gave its VS Code workspace, kept beside its folder list; a failure is logged and the launch goes on.
+    pub(crate) fn editor_remember_window_name(&self, workspace: &str, window: &str, name: &str) {
+        let dir = self.config_store.get_settings().workspace_root().join(workspace);
+        if let Err(error) = crate::runtime_manager::remember_editor_window_name(&dir, window, name) {
+            crate::studio_log::say(&format!("editor launch: the name of {workspace} could not be recorded: {error}"));
+        }
+    }
+
     /// The folders the window last recorded for the workspace (see [`Self::editor_remember_folders`]); `None` when none is recorded.
     pub(crate) fn editor_window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
         let dir = self.config_store.get_settings().workspace_root().join(workspace);

@@ -88,6 +88,23 @@ where
         .cloned()
 }
 
+/// The argument an extension names its window's VS Code workspace with: `--editor-name <name>`, the flag and then the name.
+pub const EDITOR_NAME_ARG: &str = "--editor-name";
+
+/// The name a launch carries with `--editor-name`, or none; a value that is empty or another flag names none.
+pub fn editor_name<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().skip(1).map(|a| a.as_ref().to_string()).collect();
+    args.iter()
+        .position(|a| a == EDITOR_NAME_ARG)
+        .and_then(|at| args.get(at + 1))
+        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+        .cloned()
+}
+
 /// The plans folder a launch names with `--plans-folder`, or none; a value that is empty or another flag names none.
 pub fn editor_plans_folder<I, S>(args: I) -> Option<String>
 where
@@ -380,6 +397,8 @@ pub trait EditorHost {
     /// Records the folders one editor window holds for the workspace, where the engine reads them on every access question (his word
     /// 2026-11-20). A host that keeps no record does nothing.
     fn remember_folders(&self, _workspace: &str, _window: &str, _folders: &[String]) {}
+    /// Records the name a window gave its VS Code workspace, beside the window's folder list. A host that keeps no record does nothing.
+    fn remember_window_name(&self, _workspace: &str, _window: &str, _name: &str) {}
     /// The folders the editor window `window` last had recorded for `workspace`; `None` when nothing is recorded or the window has no name.
     fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>>;
     /// Forgets a window that closed or holds no folder, in every workspace. A host that keeps no record does nothing.
@@ -528,12 +547,37 @@ pub fn take_launch(host: &dyn EditorHost, window: &str, sent: Option<u64>) -> u6
     launch
 }
 
+/// The name each window last carried with its launch, per window and studio (the same key as the launches).
+fn window_names() -> &'static Mutex<std::collections::HashMap<String, String>> {
+    static NAMES: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+    NAMES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Notes the name a launch of `window` carries: kept when the launch is named, forgotten when it is not, so a later list of the window
+/// is named only by a launch that names it.
+pub fn note_window_name(host: &dyn EditorHost, window: &str, name: Option<&str>) {
+    let mut names = window_names().lock().unwrap_or_else(|p| p.into_inner());
+    let key = launch_key(host, window);
+    match name {
+        Some(name) if !name.is_empty() => {
+            names.insert(key, name.to_string());
+        }
+        _ => {
+            names.remove(&key);
+        }
+    }
+}
+
 /// Records the window's folders for `workspace` unless a later launch of the window, or its close, reached the studio since; the check and
 /// the write are one step. A window with no name (an older extension) is not numbered and always writes.
 fn record_folders(host: &dyn EditorHost, window: &str, launch: u64, workspace: &str, folders: &[String]) {
     let latest = latest_launches().lock().unwrap_or_else(|p| p.into_inner());
     if window.is_empty() || latest.get(&launch_key(host, window)) == Some(&launch) {
         host.remember_folders(workspace, window, folders);
+        let name = window_names().lock().unwrap_or_else(|p| p.into_inner()).get(&launch_key(host, window)).cloned();
+        if let Some(name) = name {
+            host.remember_window_name(workspace, window, &name);
+        }
     }
 }
 
@@ -929,6 +973,9 @@ impl EditorHost for crate::manager_service::ManagerService {
     fn remember_folders(&self, workspace: &str, window: &str, folders: &[String]) {
         self.editor_remember_folders(workspace, window, folders);
     }
+    fn remember_window_name(&self, workspace: &str, window: &str, name: &str) {
+        self.editor_remember_window_name(workspace, window, name);
+    }
     fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
         self.editor_window_folders(workspace, window)
     }
@@ -992,6 +1039,7 @@ pub fn handle_editor_launch<R: Runtime>(app: &AppHandle<R>, argv: &[String]) -> 
     let named = window.unwrap_or_default();
     // numbered here, in the order the window's launches arrive, before the thread that scans (second audit 2026-11-20, finding 5)
     let launch = take_launch(&app.state::<AppState>().manager_service, &named, editor_seq(argv));
+    note_window_name(&app.state::<AppState>().manager_service, &named, editor_name(argv).as_deref());
     // a launch older than the window's latest notes no process either: after a restart of the window's extensions it would write back the
     // ended process (sign-off audit 2026-11-20, note 2)
     if let (false, true, Some(pid)) = (named.is_empty(), launch != 0, editor_pid(argv)) {
@@ -1078,6 +1126,15 @@ mod tests {
     }
 
     // ----- the arguments -----
+
+    #[test]
+    fn editor_name_of_a_launch_is_the_value_after_the_flag_and_none_for_an_empty_value_or_a_flag() {
+        assert_eq!(editor_name(["jawata-studio", "--editor-window", "w1", "--editor-name", "my-project"]), Some("my-project".to_string()), "the value after the flag");
+        assert_eq!(editor_name(["jawata-studio", "--editor-name", ""]), None, "an empty value names none");
+        assert_eq!(editor_name(["jawata-studio", "--editor-name", "--background"]), None, "a flag as the value names none");
+        assert_eq!(editor_name(["jawata-studio", "--editor-window", "w1"]), None, "an absent flag names none");
+        assert_eq!(editor_name(["--editor-name", "my-project"]), None, "the flag at argument zero is not read");
+    }
 
     #[test]
     fn several_editor_folders_are_read_in_order_as_passed_from_a_first_launch() {
@@ -1422,6 +1479,10 @@ mod tests {
         forgotten: RefCell<Vec<String>>,
         /// The folders last given to `remember_folders`, per (workspace, window).
         recorded: RefCell<BTreeMap<(String, String), Vec<String>>>,
+        /// Every window name given to `remember_window_name`, as `workspace window name`.
+        window_names: RefCell<Vec<String>>,
+        /// The order of the records: `folders` for each `remember_folders`, `name` for each `remember_window_name`.
+        order: RefCell<Vec<String>>,
     }
 
     impl FakeHost {
@@ -1488,6 +1549,11 @@ mod tests {
             // The real move: a window's lists live under one workspace only, so recording it there clears it everywhere else.
             self.recorded.borrow_mut().retain(|(w, win), _| win != window || w == workspace);
             self.recorded.borrow_mut().insert((workspace.to_string(), window.to_string()), folders.to_vec());
+            self.order.borrow_mut().push("folders".to_string());
+        }
+        fn remember_window_name(&self, workspace: &str, window: &str, name: &str) {
+            self.window_names.borrow_mut().push(format!("{workspace} {window} {name}"));
+            self.order.borrow_mut().push("name".to_string());
         }
         fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>> {
             if window.is_empty() {
@@ -1764,6 +1830,36 @@ mod tests {
         let after_the_no = host.remembered.borrow().clone();
         assert!(after_the_no.iter().all(|record| record == "shop window-test /p"), "a no recorded the window's folders elsewhere: {after_the_no:?}");
         assert!(host.forgotten.borrow().is_empty(), "a no took the window's folders back");
+    }
+
+    /// 7d.4c-name: a launch that carried a window name gives the host that name for the workspace the list went to, after the folders.
+    #[test]
+    fn a_launch_that_carried_an_editor_name_gives_the_host_that_name_after_the_folders() {
+        let s = Scratch::new("launch-name");
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a"]).with_scan("/p", &["/p/a"]);
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let launch = take_launch(&host, "named-w", None);
+        note_window_name(&host, "named-w", Some("my-project"));
+        run_numbered_launch(&host, &ui, &book, "named-w", launch, &strings(&["/p"]), QUICK);
+        assert_eq!(host.remembered.borrow().clone(), vec!["shop named-w /p".to_string()], "CONTROL: the folders were recorded");
+        assert_eq!(host.window_names.borrow().clone(), vec!["shop named-w my-project".to_string()], "the host is given the name for the workspace the list went to");
+        assert_eq!(host.order.borrow().clone(), vec!["folders".to_string(), "name".to_string()], "the name is recorded after the folders");
+    }
+
+    /// 7d.4c-name: a later launch of the same window that carries no name gives the host no name.
+    #[test]
+    fn a_later_launch_of_the_window_without_a_name_gives_the_host_no_name() {
+        let s = Scratch::new("launch-no-name");
+        let host = FakeHost::new(&s.0).with_workspace("shop", &["/p/a"]).with_scan("/p", &["/p/a"]);
+        let (ui, book) = (FakeUi::default(), PromptBook::default());
+        let first = take_launch(&host, "later-w", None);
+        note_window_name(&host, "later-w", Some("my-project"));
+        run_numbered_launch(&host, &ui, &book, "later-w", first, &strings(&["/p"]), QUICK);
+        assert_eq!(host.window_names.borrow().len(), 1, "CONTROL: the first launch gave its name");
+        let second = take_launch(&host, "later-w", None);
+        note_window_name(&host, "later-w", None);
+        run_numbered_launch(&host, &ui, &book, "later-w", second, &strings(&["/p"]), QUICK);
+        assert_eq!(host.window_names.borrow().clone(), vec!["shop later-w my-project".to_string()], "a later launch without a name gives the host no name");
     }
 
     /// Second audit 2026-11-20, finding 5: a launch scans on a thread of its own, so a window's launches can finish out of order; only the

@@ -572,6 +572,25 @@ pub const EDITOR_FOLDERS_DIR_ENV: &str = "JAWATA_EDITOR_FOLDERS_DIR";
 pub const DOOR_PROGRAM_ENV: &str = "JAWATA_DOOR_PROGRAM";
 pub const DOOR_ROUTES_ENV: &str = "JAWATA_DOOR_ROUTES";
 
+/// Keeps the VS Code workspace name a window gave in `<window>.name` beside its list, when that list exists and the name is not empty; otherwise removes that file.
+pub fn remember_editor_window_name(workspace_dir: &std::path::Path, window: &str, name: &str) -> std::io::Result<()> {
+    let folder = workspace_dir.join(EDITOR_FOLDERS_DIR);
+    let list = window_file(window);
+    let name_file = folder.join(format!("{}.name", list.trim_end_matches(".txt")));
+    let first = name.lines().map(str::trim).find(|line| !line.is_empty());
+    match first {
+        Some(first) if folder.join(&list).exists() => {
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(&name_file, first)
+        }
+        _ => match std::fs::remove_file(&name_file) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        },
+    }
+}
+
 /// A window's name as a file name: only letters, digits, `-` and `_` are kept, so no name can reach outside the folder.
 fn window_file(window: &str) -> String {
     let kept: String = window.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
@@ -709,13 +728,18 @@ pub fn forget_editor_window(workspace_root: &std::path::Path, window: &str) -> s
         if !workspace.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        let list = workspace.path().join(EDITOR_FOLDERS_DIR).join(window_file(window));
-        match std::fs::remove_file(&list) {
-            // one list that cannot be removed does not keep the window's other lists: each is tried, the first failure is reported
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                first_failure.get_or_insert(e);
+        let stem = window_file(window);
+        let stem = stem.trim_end_matches(".txt");
+        let list = workspace.path().join(EDITOR_FOLDERS_DIR).join(format!("{stem}.txt"));
+        let name = workspace.path().join(EDITOR_FOLDERS_DIR).join(format!("{stem}.name"));
+        for file in [list, name] {
+            match std::fs::remove_file(&file) {
+                // one file that cannot be removed does not keep the window's other files: each is tried, the first failure is reported
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    first_failure.get_or_insert(e);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     first_failure.map_or(Ok(()), Err)
