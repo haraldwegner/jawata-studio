@@ -67,6 +67,7 @@ mod first_studio;
 mod vscode_deploy;
 mod workflow;
 mod store_seed;
+mod second_start;
 mod studio_log;
 
 use config::ConfigStore;
@@ -564,11 +565,61 @@ fn draw_coffee_glyph_in(rgba: &mut [u8], white: [u8; 4]) {
     draw_line_v(rgba, 18, 7, 11, 1, white);
 }
 
+mod instance_lock;
+
+/// What a start answers once it has claimed its state folder (7d-arch-4a): a second studio built nothing and ends.
+pub enum Begin {
+    /// Another studio runs over this state folder; nothing was built here.
+    Second,
+    /// The store could not be opened: its problem text.
+    Problem(String),
+    /// This start went on: the service, and the lock while the run lasts.
+    Ready(Started),
+}
+
+/// What a started run keeps: the service and the claim it holds (None where the claim was unavailable).
+pub struct Started {
+    pub service: ManagerService,
+    pub lock: Option<instance_lock::InstanceLock>,
+}
+
+/// Claims the state folder BEFORE anything is built. A second start answers Second and opens nothing. `before_construct`
+/// runs after the claim and before construction (run() takes the login PATH there); `open` opens the store.
+pub fn begin_start(
+    state_dir: Option<&std::path::Path>,
+    before_construct: impl FnOnce(),
+    open: impl FnOnce() -> Result<ConfigStore, String>,
+) -> Begin {
+    let lock = match state_dir {
+        Some(dir) => match instance_lock::claim(dir) {
+            instance_lock::Claim::Taken => return Begin::Second,
+            instance_lock::Claim::Held(lock) => Some(lock),
+            instance_lock::Claim::Unavailable(_) => None,
+        },
+        None => None,
+    };
+    before_construct();
+    match construct_services(open) {
+        Ok(service) => Begin::Ready(Started { service, lock }),
+        Err(problem) => Begin::Problem(problem),
+    }
+}
+
+/// Opens the store the way `open` says, then builds the release manager, the runtime manager and the service over them.
+/// The Err is the store's problem text, which `run` shows in the startup window.
+fn construct_services(open: impl FnOnce() -> Result<ConfigStore, String>) -> Result<ManagerService, String> {
+    let config_store = open()?;
+    let release_manager = ReleaseManager::new().expect("failed to initialize release manager");
+    let runtime_manager = RuntimeManager::new(config_store.paths());
+    Ok(ManagerService::new(config_store, release_manager, runtime_manager))
+}
+
 pub fn run() {
     // Studio's own log, first — before anything that reports. The desktop launcher hands
     // studio a standard error that is /dev/null, so every background report (the release
     // check, the store reload) used to vanish. See studio_log.
-    if let Ok(paths) = config::AppPaths::detect() {
+    let detected = config::AppPaths::detect();
+    if let Ok(paths) = &detected {
         studio_log::install(&paths.log_dir);
         if let Some(message) = first_studio::second_start_says(
             &first_studio::heartbeat_file(&paths.log_dir),
@@ -597,18 +648,20 @@ pub fn run() {
 
     // 28h z21: a studio started from the desktop has the desktop session's PATH, not the person's shell's, so the engines it starts, the
     // brains those start and a hire's shell never found Maven. Taken once, before anything is started from it.
-    login_env::adopt_login_path();
-
     // One call site for both ways of starting: the macro may be expanded once only.
     let context = tauri::generate_context!();
-    // A file the studio cannot read is the person's to repair: say which and why, and touch nothing.
-    let config_store = match ConfigStore::new() {
-        Ok(store) => store,
-        Err(problem) => return startup_problem::run(problem, context),
+    // 7d-arch-4a: the claim on the state folder comes first; a second studio builds nothing. The login PATH (28h z21) is taken after the
+    // claim and before anything is built from it.
+    let state_dir = detected.as_ref().ok().map(|paths| paths.state_dir.clone());
+    let started = match begin_start(state_dir.as_deref(), login_env::adopt_login_path, ConfigStore::new) {
+        // 7d-arch-4a: a second studio hands over to the first and ends; the second_start module builds nothing.
+        Begin::Second => return second_start::run(context),
+        // A file the studio cannot read is the person's to repair: say which and why, and touch nothing.
+        Begin::Problem(problem) => return startup_problem::run(problem, context),
+        Begin::Ready(started) => started,
     };
-    let release_manager = ReleaseManager::new().expect("failed to initialize release manager");
-    let runtime_manager = RuntimeManager::new(config_store.paths());
-    let manager_service = ManagerService::new(config_store, release_manager, runtime_manager);
+    let manager_service = started.service;
+    let _instance_lock = started.lock;
 
     // Sprint 21b (item E): backups are plumbing — sweep historically scattered
     // .bak-<ms> files into the managed area once per launch, automatically. Only
@@ -2880,6 +2933,90 @@ mod canary_duty_tests {
     }
 }
 
+/// 7d-arch-4a: the claim of the state folder comes before any construction, and a second start builds and writes nothing.
+#[cfg(test)]
+mod second_start_tests {
+    use super::*;
+    use crate::testdir::TestDir;
+    use std::path::{Path, PathBuf};
+
+    /// Every file under `dir`, with its bytes and modification time, in path order.
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>, Option<std::time::SystemTime>)> {
+        let mut found = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                    found.push((path.clone(), std::fs::read(&path).unwrap(), modified));
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    }
+
+    #[test]
+    fn a_second_start_over_one_state_folder_constructs_nothing_and_writes_nothing() {
+        let dir = TestDir::new("second-start");
+        let root: PathBuf = dir.to_path_buf();
+        let first = match begin_start(Some(root.as_path()), || {}, || ConfigStore::in_directory(&root)) {
+            Begin::Ready(started) => started,
+            _ => panic!("the first start answers Ready"),
+        };
+        std::fs::write(root.join("routes.json"), "sentinel").unwrap();
+        let before = snapshot(&root);
+        let mut opened = false;
+        let second = begin_start(Some(root.as_path()), || {}, || {
+            opened = true;
+            ConfigStore::in_directory(&root)
+        });
+        assert!(matches!(second, Begin::Second), "a second start over a running studio answers Second");
+        assert!(!opened, "a second start opens no store");
+        assert_eq!(std::fs::read_to_string(root.join("routes.json")).unwrap(), "sentinel", "routes.json is not rewritten");
+        assert_eq!(snapshot(&root), before, "no other state file is written, changed or added");
+        drop(first);
+    }
+
+    #[test]
+    fn a_claim_over_a_folder_that_cannot_be_made_does_not_block_the_start() {
+        let dir = TestDir::new("start-unavailable");
+        let root: PathBuf = dir.to_path_buf();
+        let blocker = root.join("a-file");
+        std::fs::write(&blocker, "not a folder").unwrap();
+        let state = blocker.join("state");
+        let answer = begin_start(Some(state.as_path()), || {}, || ConfigStore::in_directory(&root));
+        assert!(matches!(answer, Begin::Ready(_)), "a claim that cannot be made does not stop the start");
+    }
+
+    /// 7d-arch-4a: a second start is handed to the second_start module after the claim, and the module builds nothing.
+    #[test]
+    fn a_second_start_calls_the_second_start_module() {
+        let source = include_str!("lib.rs");
+        let run = &source[source.find("pub fn run() {").unwrap()..];
+        let run = &run[..run.find("tauri::Builder::default()").unwrap()];
+        let claim = run.find("begin_start(").unwrap();
+        let hand_over = run.find("second_start::run(").expect("run() hands a second start to the second_start module");
+        assert!(hand_over > claim, "the second start comes after the claim");
+    }
+
+    #[test]
+    fn the_claim_comes_before_every_construction_in_run() {
+        let source = include_str!("lib.rs");
+        let begin = &source[source.find("pub fn begin_start(").unwrap()..source.find("pub fn run() {").unwrap()];
+        let claim = begin.find("instance_lock::claim(").expect("begin_start claims the state folder");
+        let callback = begin.find("before_construct()").expect("begin_start runs the callback before construction");
+        let build = begin.find("construct_services(").expect("begin_start builds the services");
+        assert!(claim < callback && callback < build, "the claim comes first, then the PATH callback, then the construction");
+        let run = &source[source.find("pub fn run() {").unwrap()..source.find("tauri::Builder::default()").unwrap()];
+        assert!(run.find("begin_start(").is_some(), "run() starts through begin_start");
+        assert!(run.find("construct_services(").is_none(), "run() builds nothing itself; begin_start does, after the claim");
+    }
+}
+
 /// 28h z21: the studio takes the person's login-shell PATH before it starts anything, so the engines, the brains they start and a hire's shell
 /// find the build tools the person's terminal finds.
 #[cfg(test)]
@@ -2887,9 +3024,11 @@ mod login_path_wiring_tests {
     #[test]
     fn run_adopts_the_login_path_before_it_builds_the_manager_that_starts_the_engines() {
         let source = include_str!("lib.rs");
-        let run = &source[source.find("pub fn run() {").unwrap()..source.find("tauri::Builder::default()").unwrap()];
-        let adopt = run.find("login_env::adopt_login_path()").expect("run() must adopt the login shell's PATH");
-        let manager = run.find("ManagerService::new(").expect("run() builds the manager");
+        // 7d-arch-4a re-aim: run() hands the PATH adoption to begin_start as its callback; begin_start calls it after the claim and before
+        // it builds the manager (construct_services). The assertion is the same: the PATH is taken before anything is started from it.
+        let begin = &source[source.find("pub fn begin_start(").unwrap()..source.find("pub fn run() {").unwrap()];
+        let adopt = begin.find("before_construct()").expect("begin_start takes the login PATH before it builds");
+        let manager = begin.find("construct_services(").expect("begin_start builds the manager");
         assert!(adopt < manager, "the PATH is taken before anything is started from it");
     }
 }
