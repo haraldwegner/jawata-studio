@@ -2790,6 +2790,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Characterization: `forget_editor_window` removes both `<window>.txt` and `<window>.name` of the window it is given, and leaves both
+    /// files of another window of the same workspace with their content.
+    #[test]
+    fn forgetting_an_editor_window_removes_its_list_and_its_name_file_and_keeps_another_windows_both() {
+        let root = TestDir::new("jawata-editor-forget-both");
+        let ws = root.join("wa");
+        std::fs::create_dir_all(&ws).unwrap();
+        let file = |name: &str| ws.join(EDITOR_FOLDERS_DIR).join(name);
+
+        remember_editor_folders(&ws, "w-a", &["/work/a".to_string()]).unwrap();
+        remember_editor_folders(&ws, "w-b", &["/work/b".to_string()]).unwrap();
+        remember_editor_window_name(&ws, "w-a", "Name A").unwrap();
+        remember_editor_window_name(&ws, "w-b", "Name B").unwrap();
+        assert_eq!(std::fs::read_to_string(file("w-a.name")).ok().as_deref(), Some("Name A"), "CONTROL: the first name was not written");
+        assert_eq!(std::fs::read_to_string(file("w-b.name")).ok().as_deref(), Some("Name B"), "CONTROL: the second name was not written");
+
+        forget_editor_window(&root, "w-a").unwrap();
+
+        assert!(!file("w-a.txt").exists(), "the forgotten window's list was left");
+        assert!(!file("w-a.name").exists(), "the forgotten window's name file was left");
+        assert_eq!(std::fs::read_to_string(file("w-b.txt")).ok().as_deref(), Some("/work/b"), "the other window's list went or changed");
+        assert_eq!(std::fs::read_to_string(file("w-b.name")).ok().as_deref(), Some("Name B"), "the other window's name file went or changed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Characterization of what THIS repository writes only: which files `remember_editor_folders` and `remember_editor_window_name` leave in
+    /// the editor-folders folder. How the engine reads that folder is Java code in another repository and is not pinned here.
+    #[test]
+    fn a_window_name_file_beside_the_lists_is_never_a_list_file() {
+        let root = TestDir::new("jawata-editor-name-not-list");
+        let ws = root.join("wa");
+        std::fs::create_dir_all(&ws).unwrap();
+        let files = |extension: Option<&str>| -> Vec<String> {
+            let mut found: Vec<String> = std::fs::read_dir(ws.join(EDITOR_FOLDERS_DIR))
+                .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            found.retain(|name| extension.is_none_or(|x| name.ends_with(x)));
+            found.sort();
+            found
+        };
+
+        remember_editor_folders(&ws, "w-a", &["/work/a".to_string()]).unwrap();
+        remember_editor_window_name(&ws, "w-a", "Name A").unwrap();
+        // a window with no list: its name is not kept
+        remember_editor_window_name(&ws, "w-none", "Name N").unwrap();
+
+        assert_eq!(files(None), vec!["w-a.name".to_string(), "w-a.txt".to_string()], "the folder holds other files than the list and the name of the window with a list");
+        assert_eq!(files(Some(".txt")), vec!["w-a.txt".to_string()], "a `.txt` file in the folder is not a list the studio wrote");
+
+        // FLAGGED: intent unverified — emptying a window's list also removes its `.name` file here (remember_editor_folders first forgets the
+        // window, which removes both files), so the name does not stay until the window is forgotten; a human must confirm that is meant.
+        remember_editor_folders(&ws, "w-a", &[]).unwrap();
+        assert!(files(Some(".txt")).is_empty(), "a window whose list was emptied keeps a `.txt` file");
+        assert!(!ws.join(EDITOR_FOLDERS_DIR).join("w-a.name").exists(), "the name file stayed after the list was emptied");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Second audit 2026-11-20, finding 3: a window keeps its list in one workspace only, so a window whose folders moved to another
     /// workspace leaves none behind in the old one; another window's list there stays.
     #[test]
