@@ -1478,21 +1478,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_tools_no_java_window_single_host_unlisted_own_listed_under_another_name() {
-        check_window("nj-single-unlisted", "windows-without-java", OWN, OWN, Mode::Single, &[]);
-    }
-
-    #[test]
-    fn agent_tools_no_java_window_team_main_host_unlisted_own_listed_under_another_name() {
-        check_window("nj-main-unlisted", "windows-without-java", OWN, OWN, Mode::TeamMain, &[]);
-    }
-
-    #[test]
-    fn agent_tools_no_java_window_team_worker_host_unlisted_own_listed_under_another_name() {
-        check_window("nj-worker-unlisted", "windows-without-java", OWN, OWN, Mode::TeamWorker, &[]);
-    }
-
-    #[test]
     fn agent_tools_cpp_window_single() {
         check_window("cpp-single", "cpp", OWN, "cpp", Mode::Single, &[("cpp_tool", "cpp")]);
     }
@@ -1520,35 +1505,6 @@ mod tests {
     #[test]
     fn agent_tools_java_window_team_worker() {
         check_window("java-worker", "one", OWN, "one", Mode::TeamWorker, &[("search_symbols", "java")]);
-    }
-
-    /// 28hb-304 step 7d.4b (a): a host the routes file does not list, named `windows-without-java`, is the own engine: the engine marked
-    /// `own` answers its list, a tool that is not Java and a Java call, in a folder no workspace holds.
-    #[test]
-    fn agent_unlisted_own_engine_host_goes_to_the_marked_entry() {
-        let dir = std::env::temp_dir().join(format!("jw-forwarder-own-marked-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("windows")).unwrap();
-        std::fs::write(dir.join("windows").join("window-a.txt"), "/q/website\n").unwrap();
-        let engines = vec![
-            Engine::start_listing("one", "key-one", "/w/one".into(), Mode::Single.tools(&[("search_symbols", "java")])),
-            Engine::start_listing(OWN, "key-own", String::new(), Mode::Single.tools(&[("search_symbols", "java")])),
-        ];
-        let setup = Setup { dir, engines };
-        setup.write_routes_for(OWN);
-        let config = crate::agent::AgentConfig { cwd: "/q/elsewhere".into(), ..agent_config("windows-without-java", None) };
-        let forwarder = setup.forwarder(None).agent(config);
-        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
-        let names: Vec<&str> = listed["result"]["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|t| t["name"].as_str().unwrap_or_default())
-            .collect();
-        assert!(names.contains(&"shell") && names.contains(&"search_symbols"), "the list: {listed}");
-        let plain = call(&forwarder, "shell", json!({}));
-        assert_eq!(data(&plain)["engine"], OWN, "{plain}");
-        let java = call(&forwarder, "search_symbols", json!({"query": "X"}));
-        assert_eq!(data(&java)["engine"], OWN, "{java}");
     }
 
     /// 28hb-304 step 7d.4b (a): a host the routes file does not list and that is not the own engine's name is refused, though the own engine

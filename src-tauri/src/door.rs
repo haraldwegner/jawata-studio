@@ -19,19 +19,6 @@ mod tests {
         entries.iter().map(|entry| entry["name"].as_str().unwrap_or("").to_string()).collect()
     }
 
-    /// The studio does not depend on the forwarder crate, so the tie reads the forwarder's source: the own engine's host name there must be the studio's own engine name.
-    #[test]
-    fn own_engine_name_of_the_studio_is_the_forwarders_own_engine_host() {
-        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("jawata-forwarder/src/agent.rs"))
-            .expect("the forwarder's agent.rs is read");
-        let line = source.lines().find(|line| line.contains("const OWN_ENGINE_HOST")).expect("the forwarder names OWN_ENGINE_HOST");
-        let host = line.split('"').nth(1).expect("OWN_ENGINE_HOST is a string literal");
-        assert_eq!(
-            host, OWN_ENGINE_NAME,
-            "OWN_ENGINE_HOST (forwarder agent.rs) = {host:?} must equal door::OWN_ENGINE_NAME = {OWN_ENGINE_NAME:?}"
-        );
-    }
-
     #[test]
     fn door_the_own_engine_is_listed_last_and_the_others_keep_their_order() {
         let entries = vec![json!({"name": OWN_ENGINE_NAME}), json!({"name": "a"}), json!({"name": "b"})];

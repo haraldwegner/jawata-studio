@@ -51,21 +51,9 @@ impl AgentConfig {
     }
 }
 
-/// The studio's name for the own engine (studio file src-tauri/src/door.rs, `OWN_ENGINE_NAME`). It is used ONLY to decide that an unlisted
-/// host is the own engine; the engine itself is still found by its `own` marker in the routes file.
-pub const OWN_ENGINE_HOST: &str = "windows-without-java";
-
-/// The index of the agent's engine among the listed engines, given as (name, marked own): the engine named as the host; when none is, and
-/// the host is `OWN_ENGINE_HOST`, the engine marked own; else none.
+/// The index of the agent's engine among the listed engines, given as (name, marked own): the engine named as the host, else none.
 pub fn agent_engine_index<'a>(host: &str, engines: impl IntoIterator<Item = (&'a str, bool)>) -> Option<usize> {
-    let listed: Vec<(&str, bool)> = engines.into_iter().collect();
-    listed.iter().position(|(name, _)| *name == host).or_else(|| {
-        if host == OWN_ENGINE_HOST {
-            listed.iter().position(|(_, own)| *own)
-        } else {
-            None
-        }
-    })
+    engines.into_iter().position(|(name, _)| name == host)
 }
 
 /// Where a Java call goes in agent mode: the workspace a call names by itself, else the java workspace, else the workspace that holds the
@@ -254,16 +242,6 @@ mod tests {
     fn agent_route_java_refuses_a_host_that_is_not_in_the_routes() {
         let routed = route_java(&config("gone", None), &two(), &json!({}), &Handles::default());
         assert!(matches!(routed, Route::Refused(ref why) if why.contains("gone")), "{routed:?}");
-    }
-
-    /// 28hb-304 step 7d.4b (a): a host the routes file does not list, named `windows-without-java`, goes to the workspace marked own, in a
-    /// folder no workspace holds and with no folder at all.
-    #[test]
-    fn agent_route_java_unlisted_own_engine_host_goes_to_the_marked_entry() {
-        let own_host = |cwd: &str| AgentConfig { cwd: cwd.into(), ..config("windows-without-java", None) };
-        assert_eq!(route_java(&own_host("/q/website"), &two_and_the_own_engine(), &json!({}), &Handles::default()), Route::One(2));
-        let routed = route_java(&own_host(""), &two_and_the_own_engine(), &json!({}), &Handles::default());
-        assert_eq!(routed, Route::One(2), "{routed:?}");
     }
 
     /// Control: the unlisted `windows-without-java` host with no workspace marked own is refused, as before.
