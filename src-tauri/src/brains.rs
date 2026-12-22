@@ -71,11 +71,12 @@ static SPECS: [Spec; 5] = [
 pub const HIRABLE: [&str; 5] = ["claude-code", "codex", "cursor", "copilot", "antigravity"];
 
 /// The hirable brains whose WRITES no mechanism refuses — Cursor's are held only by an instruction to
-/// the model, Antigravity's by nothing usable (measured 2026-11-23); jawata-mcp's `WriteContainment`
-/// answers INSTRUCTION or NONE for them. The engine does not refuse a hire on one (28h z56): the
+/// the model. Antigravity's writing seat is held by the hook guard the studio installs for agy on `write_file|edit_file`
+/// (ARCHITECTURE-28h-bugfixes-2f.md section 8.2, target), so it is not in this list; jawata-mcp's `WriteContainment`
+/// answers INSTRUCTION for Cursor. The engine does not refuse a hire on one (28h z56): the
 /// stored choice is the person's word. The Seats page warns, on a seat that is not allowed to
 /// change code, that the brain cannot be restricted from writing; nothing here prevents the choice.
-pub const HELD_BY_AN_INSTRUCTION: [&str; 2] = ["cursor", "antigravity"];
+pub const HELD_BY_AN_INSTRUCTION: [&str; 1] = ["cursor"];
 
 
 /// What one test run through a brain showed.
@@ -257,9 +258,9 @@ mod tests {
     #[test]
     fn the_brains_held_only_by_an_instruction_are_the_ones_the_engine_answers_for() {
         assert_eq!(
-            HELD_BY_AN_INSTRUCTION,
-            ["cursor", "antigravity"],
-            "jawata-mcp's TheBrainsHeldOnlyByAnInstructionAreTheOnesStudioListsTest pins the engine's side"
+            HELD_BY_AN_INSTRUCTION.as_slice(),
+            ["cursor"].as_slice(),
+            "jawata-mcp's TheBrainsHeldOnlyByAnInstructionAreTheOnesStudioListsTest pins the engine's side; antigravity's writing seat is held by the hook guard, ARCHITECTURE-28h-bugfixes-2f.md section 8.2 'The Antigravity write bound' (target)"
         );
         for brain in HELD_BY_AN_INSTRUCTION {
             assert!(HIRABLE.contains(&brain), "{brain} is listed as held by an instruction but cannot be hired");
