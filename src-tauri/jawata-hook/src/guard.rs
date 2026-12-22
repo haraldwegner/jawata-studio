@@ -418,6 +418,17 @@ fn own_str<'a>(input: &'a serde_json::Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty())
 }
 
+/// Whether the rules bind this path to the reads the shell half checks, by a dot extension. Unusable rules bind nothing;
+/// the own-editor refusal, not this check, reports them.
+fn read_bound(path: &str) -> bool {
+    crate::editing_rules::current().map(|r| r.read_gated_suffix(path)).unwrap_or(false)
+}
+
+/// Whether the rules bind this path to the writes the shell half watches, by a dot extension. Unusable rules bind nothing.
+fn write_bound(path: &str) -> bool {
+    crate::editing_rules::current().map(|r| r.write_watched_suffix(path)).unwrap_or(false)
+}
+
 /// Whether an own Grep, Glob or Read call names Java: by its file, its glob or type, or, for a Grep
 /// that no glob or type narrows, a folder that holds Java sources.
 fn names_java(tool: &str, input: &serde_json::Value) -> bool {
@@ -428,7 +439,7 @@ fn names_java(tool: &str, input: &serde_json::Value) -> bool {
         return false;
     }
     let path = own_str(input, "file_path").or_else(|| own_str(input, "path"));
-    if path.is_some_and(|p| p.to_ascii_lowercase().ends_with(".java")) {
+    if path.is_some_and(read_bound) {
         return true;
     }
     if own_str(input, "glob").is_some_and(|g| g.contains(".java")) {
@@ -459,7 +470,7 @@ fn folder_holds_java(folder: &str) -> bool {
     std::fs::read_dir(p).is_ok_and(|entries| {
         entries.flatten().any(|e| {
             e.file_type().is_ok_and(|t| t.is_file())
-                && e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".java")
+                && read_bound(&e.file_name().to_string_lossy())
         })
     })
 }
@@ -509,7 +520,7 @@ fn search_pattern_in(segment: &str) -> Option<String> {
     }
     after_tool
         .split_whitespace()
-        .find(|w| !w.starts_with('-') && !w.contains('/') && !w.to_lowercase().ends_with(".java"))
+        .find(|w| !w.starts_with('-') && !w.contains('/') && !read_bound(w))
         .map(str::to_string)
 }
 
@@ -615,7 +626,7 @@ fn write_routes(command: &str) -> Vec<&'static str> {
         let mut after_redirect = false;
         for raw in segment.split_whitespace() {
             if after_redirect {
-                if raw.trim_matches(['"', '\'']).ends_with(".java") {
+                if write_bound(raw.trim_matches(['"', '\''])) {
                     routes.push(">");
                 }
                 after_redirect = false;
@@ -623,7 +634,7 @@ fn write_routes(command: &str) -> Vec<&'static str> {
             if raw == ">" || raw == ">>" {
                 after_redirect = true;
             } else if let Some(target) = raw.strip_prefix(">>").or_else(|| raw.strip_prefix('>')) {
-                if target.trim_matches(['"', '\'']).ends_with(".java") {
+                if write_bound(target.trim_matches(['"', '\''])) {
                     routes.push(">");
                 }
             }
@@ -846,6 +857,33 @@ mod tests {
 
     fn denied(cmd: &str) -> bool {
         matches!(judge(cmd), Verdict::Deny { .. })
+    }
+
+    /// Rules that bind only kotlin: a `.java` path is not bound by them, a `.kt` path is.
+    const KOTLIN_ONLY: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"kotlin","extensions":[".kt"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+
+    #[test]
+    fn a_read_of_a_file_the_rules_do_not_name_is_not_a_java_read() {
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert!(!names_java("Read", &serde_json::json!({"file_path": "/p/A.java"})), "a java file the rules do not name");
+            assert!(names_java("Read", &serde_json::json!({"file_path": "/p/A.kt"})), "a kotlin file the rules name");
+        });
+    }
+
+    #[test]
+    fn a_redirect_into_a_file_the_rules_do_not_watch_is_no_write_route() {
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert!(write_routes("echo x > A.java").is_empty(), "a java target the rules do not watch");
+            assert!(!write_routes("echo x > A.kt").is_empty(), "a kotlin target the rules watch");
+        });
+    }
+
+    #[test]
+    fn an_unusable_rules_file_makes_the_shell_half_refuse_nothing_by_suffix() {
+        crate::editing_rules::with_rules("garbage", || {
+            assert!(!names_java("Read", &serde_json::json!({"file_path": "/p/A.java"})), "no bound file with unusable rules");
+            assert!(write_routes("echo x > A.java").is_empty(), "no bound target with unusable rules");
+        });
     }
 
     // ===== The suite-cadence gate (Harald, 2026-09-08) =====

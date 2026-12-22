@@ -58,14 +58,13 @@ use crate::state::StateDir;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::editing_rules;
+
 /// How long an authoring window stays open. Matches the script generation.
 ///
 /// Bounded on purpose: a window that never expired would be a permanent
 /// bypass one `jawata-author:` away, which is the opposite of an audit trail.
 pub const WINDOW_TTL_SECS: u64 = 1800;
-
-/// The tools that write source, and therefore pass through this gate.
-const EDITING_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit"];
 
 /// What the gate decided, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,25 +75,6 @@ pub enum EditVerdict {
     Allowed(&'static str),
     /// Denied, with the text the model and the human are shown.
     Denied(String),
-}
-
-/// Whether this tool writes source.
-pub fn is_editing_tool(tool_name: &str) -> bool {
-    EDITING_TOOLS.iter().any(|t| t.eq_ignore_ascii_case(tool_name))
-}
-
-/// Whether the path names a Java source file.
-///
-/// Deliberately narrow — the extension, case-insensitively. A path merely
-/// *mentioning* `.java` (a log file, a directory called `java`) is not a Java
-/// source file, and over-matching here blocks work the gate was never meant to
-/// touch.
-pub fn is_java_source(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("java"))
-        .unwrap_or(false)
 }
 
 /// Where a session's authoring window lives: `editgate/<session>` under the hooks' state folder (28i R1.1 F5: the hook holds no
@@ -234,6 +214,28 @@ pub fn pairs_against(on_disk: &str, written: &str) -> Vec<(String, String)> {
     pairs
 }
 
+/// Whether the rules bind this call: an editing tool of the rules on a path the rules gate. An unusable rules file binds
+/// nothing here (the edit gate answers that case itself).
+pub fn rules_bind(tool_name: &str, edit_path: &str) -> bool {
+    editing_rules::current().is_ok_and(|rules| rules.is_editing_tool(tool_name) && rules.edit_gated(edit_path))
+}
+
+/// Whether the tool is an editor of this session's own, not a jawata or other MCP tool.
+fn is_own_editor_call(tool_name: &str) -> bool {
+    !tool_name.starts_with("mcp__") && !tool_name.starts_with("MCP:")
+}
+
+/// Whether the payload carries text to write: a `content`, `old_string`, `new_string`, `new_str` or `edits` field,
+/// under `tool_input` or at the top level.
+fn own_editor_payload_has_text(payload: &str) -> bool {
+    const FIELDS: &[&str] = &["content", "old_string", "new_string", "new_str", "edits"];
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return false;
+    };
+    let carries = |v: &serde_json::Value| FIELDS.iter().any(|f| v.get(f).is_some_and(|x| !x.is_null()));
+    carries(&value) || value.get("tool_input").is_some_and(carries)
+}
+
 /// The most cells the comparison table of [`pairs_against`] may have: differing lines on disk times differing lines
 /// written. Four million is two thousand changed lines against two thousand, far past a hand-written file.
 pub const COMPARE_CELLS: usize = 4_000_000;
@@ -251,8 +253,18 @@ pub fn judge_edit(
     window_open: bool,
     on_disk: OnDisk,
 ) -> EditVerdict {
-    if !is_editing_tool(tool_name) || !is_java_source(edit_path) {
-        return EditVerdict::NotApplicable;
+    match editing_rules::current() {
+        Ok(rules) => {
+            if !(rules.is_editing_tool(tool_name) && rules.edit_gated(edit_path)) {
+                return EditVerdict::NotApplicable;
+            }
+        }
+        Err(sentence) => {
+            if is_own_editor_call(tool_name) && own_editor_payload_has_text(payload) {
+                return EditVerdict::Denied(sentence);
+            }
+            return EditVerdict::NotApplicable;
+        }
     }
     // The declared escape, same as the shell half.
     if payload.contains(crate::guard::FALLBACK_DECLARATION) {
@@ -428,6 +440,47 @@ pub fn edit_pairs(payload: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_of_a_language_the_rules_do_not_bind_is_not_our_business() {
+        const KOTLIN_ONLY: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"kotlin","extensions":[".kt"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert_eq!(EditVerdict::NotApplicable, judge_edit("Edit", "A.java", "{}", false, OnDisk::Unread));
+            assert_ne!(EditVerdict::NotApplicable, judge_edit("Write", "A.kt", "{}", false, OnDisk::Unread));
+        });
+    }
+
+    #[test]
+    fn an_unusable_rules_file_refuses_an_own_editor_write_naming_the_file() {
+        let write = r#"{"tool_name":"Write","tool_input":{"file_path":"/p/notes.md","content":"hello"}}"#;
+        let read = r#"{"tool_name":"Read","tool_input":{"file_path":"/p/notes.md"}}"#;
+        crate::editing_rules::with_rules("garbage", || {
+            match judge_edit("Write", "/p/notes.md", write, false, OnDisk::Nothing) {
+                EditVerdict::Denied(reason) => assert!(reason.contains("editing-rules.json"), "{reason}"),
+                other => panic!("an unusable rules file must refuse an own editor write, got {other:?}"),
+            }
+            assert_eq!(EditVerdict::NotApplicable, judge_edit("mcp__jawata__files", "/p/notes.md", write, false, OnDisk::Nothing));
+            assert_eq!(EditVerdict::NotApplicable, judge_edit("Read", "/p/notes.md", read, false, OnDisk::Nothing));
+        });
+    }
+
+    #[test]
+    fn a_build_file_named_by_whole_name_is_not_our_business() {
+        crate::editing_rules::with_rules(crate::editing_rules::JAVA_RENDERED, || {
+            assert_eq!(EditVerdict::NotApplicable, judge_edit("Edit", "/p/pom.xml", "{}", false, OnDisk::Unread));
+            assert_eq!(EditVerdict::NotApplicable, judge_edit("Write", "/p/pom.xml", "{}", false, OnDisk::Unread));
+            assert_ne!(EditVerdict::NotApplicable, judge_edit("Edit", "/p/A.java", "{}", false, OnDisk::Unread));
+        });
+    }
+
+    #[test]
+    fn the_editor_names_come_from_the_rules() {
+        const POKE: &str = r#"{"version":1,"editors":["Poke"],"languages":[{"language":"java","extensions":[".java"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+        crate::editing_rules::with_rules(POKE, || {
+            assert_ne!(EditVerdict::NotApplicable, judge_edit("Poke", "A.java", "{}", false, OnDisk::Unread));
+            assert_eq!(EditVerdict::NotApplicable, judge_edit("Edit", "A.java", "{}", false, OnDisk::Unread));
+        });
+    }
 
     #[test]
     fn a_whole_file_write_over_a_file_that_could_not_be_compared_is_denied_and_told_where_to_go() {

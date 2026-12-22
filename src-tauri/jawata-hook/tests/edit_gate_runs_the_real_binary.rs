@@ -23,6 +23,9 @@
 mod testdir;
 use testdir::TestDir;
 
+#[path = "support/editing_rules.rs"]
+mod editing_rules;
+
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
@@ -64,6 +67,7 @@ fn guard_says(payload: &str, home: &std::path::Path) -> String {
         "state_dir": state.display().to_string(),
     });
     std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
+    editing_rules::write_java_rules(&dir);
 
     // RETRY THE EXEC, not just the copy. Linux refuses to exec a binary that is
     // still open for writing (ETXTBSY, errno 26), and these tests run

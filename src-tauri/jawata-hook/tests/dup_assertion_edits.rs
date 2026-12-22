@@ -7,6 +7,8 @@
 use jawata_hook::dupgate::{judge, Mode, Verdict};
 use serde_json::{json, Value};
 use std::cell::Cell;
+#[path = "support/editing_rules.rs"]
+mod editing_rules;
 
 const TEST_FILE: &str = "/p/src/test/java/org/x/FooTest.java";
 const MAIN_FILE: &str = "/p/src/main/java/org/x/Foo.java";
@@ -25,6 +27,7 @@ fn multi_edit(path: &str, pairs: &[(&str, &str)]) -> String {
 
 /// Judge one payload with an `ask` that counts its calls and nominates nothing. Returns (verdict, asks).
 fn judged(path: &str, payload: &str) -> (Verdict, u32) {
+    editing_rules::ensure_java_rules_beside_this_test_exe();
     let asked = Cell::new(0u32);
     let tool = if payload.contains("MultiEdit") { "MultiEdit" } else { "Edit" };
     let verdict = judge(Mode::Block, tool, path, payload, |_, _| {

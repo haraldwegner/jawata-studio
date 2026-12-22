@@ -12,6 +12,9 @@ use jawata_hook::dupgate::{draft_text, judge, replaced_text, Mode, Verdict};
 use jawata_hook::editshape::classify;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
+#[path = "support/editing_rules.rs"]
+mod editing_rules;
+
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
@@ -39,6 +42,7 @@ fn guard_says(payload: &str, home: &std::path::Path, env: &[(&str, &str)]) -> St
         "state_dir": home.join("state").display().to_string(),
     });
     std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
+    editing_rules::write_java_rules(&dir);
 
     let mut attempt = 0;
     let mut command = Command::new(&exe);
@@ -182,6 +186,7 @@ fn a_comment_only_edit_does_not_ask_the_engine() {
     })
     .to_string();
     let asked = Cell::new(0u32);
+    editing_rules::ensure_java_rules_beside_this_test_exe();
     let verdict = judge(Mode::Block, "Edit", "/p/Main.java", &payload, |_, _| {
         asked.set(asked.get() + 1);
         Ok(json!({"nominees": []}))
@@ -204,6 +209,7 @@ fn the_text_sent_to_the_engine_has_no_comment_words() {
     })
     .to_string();
     let drafts = RefCell::new(Vec::<String>::new());
+    editing_rules::ensure_java_rules_beside_this_test_exe();
     let _ = judge(Mode::Block, "Edit", "/p/Main.java", &payload, |_, draft| {
         drafts.borrow_mut().push(draft.to_string());
         Ok(json!({"nominees": []}))

@@ -593,7 +593,7 @@ fn guard_rules_in(state: Option<crate::state::StateDir>, client: Client, payload
             let exists = std::path::Path::new(&path).exists();
             let mut on_disk = if exists { crate::editgate::OnDisk::Unread } else { crate::editgate::OnDisk::Nothing };
             let mut against_disk: Vec<(String, String)> = Vec::new();
-            if exists && tool.eq_ignore_ascii_case("Write") && crate::editgate::is_java_source(&path) {
+            if exists && tool.eq_ignore_ascii_case("Write") && crate::editgate::rules_bind(&tool, &path) {
                 if let (Ok(disk), Some(content)) = (std::fs::read_to_string(&path), crate::editgate::written_content(payload)) {
                     against_disk = crate::editgate::pairs_against(&disk, &content);
                     on_disk = crate::editgate::OnDisk::Compared;
@@ -601,7 +601,7 @@ fn guard_rules_in(state: Option<crate::state::StateDir>, client: Client, payload
             }
             // D1: an edit that PERFORMS a refactoring a tool performs is refused by name - inside
             // an authoring window too, because the window is how forty-seven of them got through.
-            if crate::editgate::is_editing_tool(&tool) && crate::editgate::is_java_source(&path) {
+            if crate::editgate::rules_bind(&tool, &path) {
                 // S14 (D24): a `Write` has no old text, so it is judged as a whole new file, which is
                 // boilerplate when it is a test skeleton typed by hand.
                 let written = crate::editgate::written_content(payload)
@@ -1491,6 +1491,11 @@ fn finish(
     }
 }
 
+/// Whether the rules read this file's path through jawata, so the area injection may look at it.
+fn opens_a_file_the_rules_read_through_jawata(path: &str) -> bool {
+    crate::editing_rules::current().map(|r| r.read_gated_suffix(path)).unwrap_or(false)
+}
+
 /// Put one body into this client's context, or say why it could not go.
 ///
 /// The one place a body becomes an emission, so "was it actually delivered?"
@@ -1515,7 +1520,7 @@ fn finish(
 /// that package again with nothing saying why.
 fn area_on_open(client: Client, payload: &str, store: &dyn Store) -> Option<Outcome> {
     let path = edit_path_in(payload)?;
-    if !path.ends_with(".java") {
+    if !opens_a_file_the_rules_read_through_jawata(&path) {
         return None;
     }
     let session = session_id_in(payload)?;
@@ -3129,6 +3134,21 @@ mod tests {
         }
     }
 
+    /// The area injection asks the rules, not a literal, which files it opens on.
+    #[test]
+    fn the_area_injection_asks_the_rules_which_files_it_opens_on() {
+        const KOTLIN_ONLY: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"kotlin","extensions":[".kt"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+        let under_kotlin = crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            (
+                opens_a_file_the_rules_read_through_jawata("/p/src/A.java"),
+                opens_a_file_the_rules_read_through_jawata("/p/src/A.kt"),
+            )
+        });
+        assert_eq!((false, true), under_kotlin, "under kotlin-only rules: .java is not read through jawata, .kt is");
+        assert!(opens_a_file_the_rules_read_through_jawata("/p/src/A.java"), "under the java rules .java is read through jawata");
+        assert!(!opens_a_file_the_rules_read_through_jawata("/p/src/A.md"), "under the java rules .md is not");
+    }
+
     /// Sprint 28f Stage 8 D6 — A FILE EDIT ALONE TRIGGERS NOTHING.
     ///
     /// An `Edit` carries a PATH, a path yields content tokens, and the symptom cue used to
@@ -4738,6 +4758,36 @@ mod payload_parsing_tests {
             ),
             other => panic!("expected the refusal, got {other:?}"),
         }
+    }
+
+    /// Control for the test below: the same rename-shaped Edit of a .java file under the default Java rules is denied.
+    #[test]
+    fn control_a_rename_shaped_edit_of_a_java_file_is_denied_under_the_java_rules() {
+        let store = Recording::new(Ok(Answer::Nothing));
+        let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x/A.java","symbol":"Foo#size","old_string":"class Foo {","new_string":"class Bar {"}}"#;
+        let outcome = guard_rules_in(None, Client::ClaudeCode, edit);
+        let denied = match &outcome {
+            Outcome::Emitted(text) => serde_json::from_str::<serde_json::Value>(text)
+                .map(|v| v["hookSpecificOutput"]["permissionDecision"] == "deny")
+                .unwrap_or(false),
+            Outcome::Silent(_) => false,
+        };
+        assert!(denied, "the java rules refuse the rename-shaped edit: {outcome:?}");
+    }
+
+    /// A rename-shaped Edit of a file whose language the rules do not bind is not refused by the pipeline.
+    #[test]
+    fn a_rename_shaped_edit_of_a_file_the_rules_do_not_bind_is_not_refused() {
+        const KOTLIN_ONLY: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"kotlin","extensions":[".kt"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+        let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x/A.java","symbol":"Foo#size","old_string":"class Foo {","new_string":"class Bar {"}}"#;
+        let outcome = crate::editing_rules::with_rules(KOTLIN_ONLY, || guard_rules_in(None, Client::ClaudeCode, edit));
+        let denied = match &outcome {
+            Outcome::Emitted(text) => serde_json::from_str::<serde_json::Value>(text)
+                .map(|v| v["hookSpecificOutput"]["permissionDecision"] == "deny")
+                .unwrap_or(false),
+            Outcome::Silent(_) => false,
+        };
+        assert!(!denied, "a file of a language the rules do not bind is not refused: {outcome:?}");
     }
 
     /// 28h z106: an edit carries the text it replaces, and the engine is given it, so a method

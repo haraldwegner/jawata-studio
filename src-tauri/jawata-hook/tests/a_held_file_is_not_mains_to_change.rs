@@ -9,6 +9,9 @@
 mod testdir;
 use testdir::TestDir;
 
+#[path = "support/editing_rules.rs"]
+mod editing_rules;
+
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
@@ -31,6 +34,7 @@ fn guard_says(payload: &str, home: &std::path::Path, env: &[(&str, &str)]) -> St
         "state_dir": home.join("state").display().to_string(),
     });
     std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
+    editing_rules::write_java_rules(&dir);
 
     let mut attempt = 0;
     let mut command = Command::new(&exe);
