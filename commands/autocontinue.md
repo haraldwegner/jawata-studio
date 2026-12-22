@@ -1,3 +1,11 @@
+---
+name: autocontinue
+kind: command
+purpose: Put this session into plan-execution mode: work the plan stage by stage and stop only at the checkpoints the plan numbers. Typed by the person; only /autocontinue-off ends it
+title: switch plan-execution mode on
+clients: deployed
+acts: start
+---
 `/autocontinue`: the person typed this to put THIS session into plan-execution mode.
 
 **What it does.** The prompt hook sees the typed line and records the grant for this session. The mode line at the top of your context then reads `AUTOCONTINUE: ON`. That line is the hook's own state, so trust it over your memory of earlier turns.

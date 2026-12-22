@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const raw = readFileSync(new URL("../../skills/sprint.md", import.meta.url), "utf8");
+const raw = readFileSync(new URL("../../commands/sprint.md", import.meta.url), "utf8");
 // The skill wraps its lines, so every comparison is made on whitespace-folded text.
 const fold = (s) => s.replace(/\s+/g, " ");
 

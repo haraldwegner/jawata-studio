@@ -16,7 +16,7 @@ const CONTENT: &str = "a released stage keeps its open findings";
 const SECTION_HEADING: &str = "### The release recommendation per stage";
 
 fn skill_text() -> String {
-    let path = format!("{}/../skills/sprint.md", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../commands/sprint.md", env!("CARGO_MANIFEST_DIR"));
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("skills/sprint.md must be readable: {}", e))
 }
 

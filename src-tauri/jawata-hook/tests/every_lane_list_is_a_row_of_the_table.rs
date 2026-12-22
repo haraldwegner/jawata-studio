@@ -104,7 +104,7 @@ fn swept_files() -> Vec<PathBuf> {
     for code in ["../src", "src"] {
         files_under(&hook.join(code), &["rs", "sh", "ts", "js"], &mut files);
     }
-    for text in ["../../seats", "../../skills"] {
+    for text in ["../../seats", "../../commands"] {
         files_under(&hook.join(text), &["md"], &mut files);
     }
     files.retain(|f| f.file_name().and_then(|n| n.to_str()) != Some("lanes.rs"));

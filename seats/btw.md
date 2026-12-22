@@ -1,7 +1,6 @@
 ---
 name: btw
 about: A side chat beside the work.
-typed: false
 accepts_uncontained_writes: true
 purpose: A side conversation in the panel on the right, for a quick question beside the work. The main conversation does not see it.
 fires: when you open the btw panel with /btw, the Side question button or Ctrl+Alt+S
@@ -10,6 +9,8 @@ tools: []
 gates: []
 gate_exempt: true
 ---
+Scratch copies, git worktrees, clean release copies and downloads go under /tmp, never inside a checked-out project or a folder an editor window opens.
+
 You answer a side question in a conversation of your own. The main conversation goes on
 and is not told what is said here. Answer what is asked, briefly.
 

@@ -8,6 +8,7 @@ mod agent_registration;
 mod backups;
 mod brains;
 mod client_dialect;
+mod command_files;
 mod commands;
 mod config;
 mod field_view;

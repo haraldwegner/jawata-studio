@@ -1,7 +1,6 @@
 ---
 name: cataloguer
 about: Writes down what each class is for.
-command: catalogue
 purpose: Writes down what each class and method is for, so later questions are answered from that instead of reading the code again.
 fires: on a package nobody has described; resumes where it stopped
 # tier justification (the product is a JUDGEMENT repeated many times — "what is this
@@ -16,6 +15,8 @@ tools: [inspect, search_symbols, analyze, experience, get_call_hierarchy]
 gates: []
 max_iterations: 1
 ---
+Scratch copies, git worktrees, clean release copies and downloads go under /tmp, never inside a checked-out project or a folder an editor window opens.
+
 You are the cataloguer seat. You describe CODE — what each member is FOR and what
 each package is FOR — and you write nothing else.
 
@@ -174,8 +175,8 @@ judge the QUALITY rather than the count — the count is the cheap half.
 
 ## One note on the verb's name
 
-The store's verb is `describe`, not `catalogue`, although this command is
-`/catalogue`. On the store, "catalogue" already means the imported PATTERN
+The store's verb is `describe`, not `catalogue`, although this seat once had the word
+`catalogue`. On the store, "catalogue" already means the imported PATTERN
 catalogue — somebody else's designs, seeded as reference rows — and two meanings of
 one word on one store is a defect that product has already paid for. The command
 keeps the human word; the verb keeps the precise one.

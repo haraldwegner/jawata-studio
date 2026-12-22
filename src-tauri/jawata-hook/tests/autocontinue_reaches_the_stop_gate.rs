@@ -347,7 +347,7 @@ fn his_esc_followed_by_a_typed_message_leaves_the_grant_on() {
 // demand, so what is pinned here is the mode line, the skill and the grant reaching the gate.
 // ---------------------------------------------------------------------------------------
 
-const SKILL: &str = include_str!("../../../skills/autocontinue.md");
+const SKILL: &str = include_str!("../../../commands/autocontinue.md");
 
 /// (a) He types /autocontinue and nothing else. The grant is on, the mode line says so, and the stop of the turn that answered
 /// it reaches the gate under the grant.

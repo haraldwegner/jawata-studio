@@ -1,3 +1,11 @@
+---
+name: autocontinue-off
+kind: command
+purpose: End plan-execution mode for this session: answer what each message asks and stop there until the person types /autocontinue again. Typed by the person
+title: switch plan-execution mode off
+clients: deployed
+acts: start
+---
 `/autocontinue-off`: the person typed this to end plan-execution mode for THIS session.
 
 **What it does.** The prompt hook sees the typed line, removes the grant and resets its counters. The mode line at the top of your context then reads `AUTOCONTINUE: OFF`. That line is the hook's own state, so trust it over your memory of earlier turns.
