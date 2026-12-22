@@ -1056,7 +1056,9 @@ impl ManagerService {
         &self,
         wait_for_next: &mut dyn FnMut(&ProjectRecord, &str),
     ) -> Result<ManagerDashboard, String> {
+        self.write_forwarder_routes();
         let errors = self.start_workspaces_one_path(None, wait_for_next);
+        self.write_forwarder_routes();
         if !errors.is_empty() {
             return Err(format!(
                 "Some runtimes failed to start: {}",
@@ -1113,6 +1115,7 @@ impl ManagerService {
     /// fast-paths into "already running" and the user gets no actual
     /// reload.
     pub fn reload_all_runtimes(&self) -> Result<ManagerDashboard, String> {
+        self.write_forwarder_routes();
         self.stop_all_runtimes()?;
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);

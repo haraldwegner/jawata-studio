@@ -66,6 +66,7 @@ impl ManagerService {
     /// The own engine's agent entry for the deploy: its address and key from its state. Stub: not written yet.
     pub(crate) fn own_engine_registration_entry(&self, jar_path: &str) -> Option<(String, crate::agent_registration::Launch)> {
         let state = self.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).ok()?;
+        self.write_forwarder_routes();
         let url = format!("http://127.0.0.1:{}/mcp", state.resident_port);
         Some((
             crate::agent_registration::OWN_ENGINE_AGENT.to_string(),
@@ -345,6 +346,35 @@ mod tests {
         let _ = service.reload_all_runtimes();
         assert!(routes.exists(), "the routes file was not written by the fleet action");
         assert_eq!(route_names(&routes).last().map(String::as_str), Some(OWN_ENGINE_NAME), "{:?}", route_names(&routes));
+    }
+
+    /// 7d.4b (b): the routes file lists the own engine once its registration entry has allocated its state.
+    #[test]
+    fn routes_list_the_own_engine_once_its_registration_entry_allocated_its_state() {
+        let dir = unique_tempdir("own-entry-routes");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        let routes = service.config_store.paths().state_dir.join("routes.json");
+        let _ = fs::remove_file(&routes);
+        let _ = service.own_engine_registration_entry("j.jar");
+        assert!(routes.exists(), "the routes file was not written when the own engine's state was allocated");
+        assert_eq!(route_names(&routes).last().map(String::as_str), Some(OWN_ENGINE_NAME), "{:?}", route_names(&routes));
+    }
+
+    /// 7d.4b (b): a fleet spawn of a workspace writes the routes file, whatever its start answers.
+    #[test]
+    fn routes_are_written_when_the_fleet_start_spawns_a_workspace() {
+        use crate::manager_service::fleet_start::StartPort;
+        let dir = unique_tempdir("spawn-routes");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        orb(&service, &dir);
+        let routes = service.config_store.paths().state_dir.join("routes.json");
+        let _ = fs::remove_file(&routes);
+        let project = service.config_store.list_projects().into_iter().find(|p| p.workspace_name == "orb").expect("the orb project");
+        // the jar does not exist: the spawn may fail, and its result is not asked
+        let _ = StartPort::spawn(&service, &project);
+        assert!(routes.exists(), "the routes file was not written by the fleet spawn");
     }
 
     /// 28hb-304 section 7c.4: every workspace's routes entry says where the studio files the lists of the windows its launch gave that
