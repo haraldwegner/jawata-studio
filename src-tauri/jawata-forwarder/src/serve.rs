@@ -639,6 +639,8 @@ mod tests {
         Status500Once,
         /// the JSON-RPC error with this message, and no result
         Error(&'static str),
+        /// its list is exactly these tools, each with its `_meta` code (`""` for none)
+        Named(&'static [(&'static str, &'static str)]),
     }
 
     struct Engine {
@@ -658,6 +660,11 @@ mod tests {
         /// A stand-in whose list also carries a Java tool, `search_symbols`, marked as Java in its `_meta`.
         fn start_marked(name: &'static str, key: &'static str, path: String, marked: bool) -> Engine {
             Engine::start_with(name, key, path, marked, ListMode::Lists)
+        }
+
+        /// A stand-in whose `tools/list` answers exactly these tools, each with its `_meta` code (`""` for none).
+        fn start_listing(name: &'static str, key: &'static str, path: String, tools: &'static [(&'static str, &'static str)]) -> Engine {
+            Engine::start_with(name, key, path, false, ListMode::Named(tools))
         }
 
         /// A stand-in whose `tools/list` answers as `list` says.
@@ -710,7 +717,15 @@ mod tests {
                         let text = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}]});
                         let result = match (method, tool) {
                             ("initialize", _) => json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
-                            ("tools/list", _) => {
+                            ("tools/list", _) => if let ListMode::Named(tools) = list {
+                                json!({"tools": tools.iter().map(|(name, code)| {
+                                    let mut tool = json!({"name": name, "inputSchema": {"type": "object", "properties": {}}});
+                                    if !code.is_empty() {
+                                        tool["_meta"] = json!({"jawata/code": code});
+                                    }
+                                    tool
+                                }).collect::<Vec<Value>>()})
+                            } else {
                                 let mut listed = vec![
                                     json!({"name": "compile_workspace", "inputSchema": {"type": "object", "properties": {"projectKey": {"type": "string"}}}}),
                                     json!({"name": "health_check", "inputSchema": {"type": "object", "properties": {}}}),
@@ -1358,5 +1373,148 @@ mod tests {
         let forwarder = agent_forwarder(&setup, "one", None);
         forwarder.handle(&request("tools/list", json!({}))).unwrap();
         assert!(!setup.dir.join("forwarder-tools.json").exists(), "agent mode writes no kept list");
+    }
+
+    /// The three modes of the 7d plan, and the tools the engine publishes to an agent in each.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        Single,
+        TeamMain,
+        TeamWorker,
+    }
+
+    impl Mode {
+        /// The tools the engine publishes in this mode, then `extra` (a tool its workspace carries, marked Java or C++).
+        fn tools(self, extra: &[(&'static str, &'static str)]) -> &'static [(&'static str, &'static str)] {
+            let base: &'static [&'static str] = match self {
+                Mode::Single | Mode::TeamWorker => &["shell", "files", "rename_symbol", "health_check"],
+                Mode::TeamMain => &["hire", "team", "plan_board", "files", "git", "experience", "health_check"],
+            };
+            let mut all: Vec<(&'static str, &'static str)> = base.iter().map(|name| (*name, "")).collect();
+            all.extend_from_slice(extra);
+            Box::leak(all.into_boxed_slice())
+        }
+    }
+
+    impl Setup {
+        /// The routes file with `own` as the own engine (marked, its windows the studio's list), and each workspace's window list when its folder `windows-<name>` exists.
+        fn write_routes_for(&self, own: &str) {
+            let workspaces: Vec<Value> = self
+                .engines
+                .iter()
+                .map(|e| {
+                    let mut entry = json!({"name": e.name, "url": e.url, "token": "t", "own": e.name == own});
+                    if e.name == own {
+                        entry["windows"] = json!(self.dir.join("windows").display().to_string());
+                    } else if self.dir.join(format!("windows-{}", e.name)).is_dir() {
+                        entry["windows"] = json!(self.dir.join(format!("windows-{}", e.name)).display().to_string());
+                    }
+                    entry
+                })
+                .collect();
+            std::fs::write(self.dir.join("routes.json"), json!({ "workspaces": workspaces }).to_string()).unwrap();
+        }
+    }
+
+    /// The routes of a window test (7d plan, step 7d.2): workspace `one` (Java-marked, /w/one), the C++ workspace `cpp` (/w/cpp,
+    /// with its window list), and the own engine named `own` (the window without Java is /q/website, in the own engine's list).
+    /// Every stand-in publishes the tools of `mode`; `one` and `cpp` add their marked tool.
+    fn window_setup(tag: &str, own: &'static str, mode: Mode) -> Setup {
+        let dir = std::env::temp_dir().join(format!("jw-forwarder-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("windows")).unwrap();
+        std::fs::write(dir.join("windows").join("window-a.txt"), "/q/website\n").unwrap();
+        std::fs::create_dir_all(dir.join("windows-cpp")).unwrap();
+        std::fs::write(dir.join("windows-cpp").join("jawata-dev.txt"), "/w/cpp\n").unwrap();
+        let engines = vec![
+            Engine::start_listing("one", "key-one", "/w/one".into(), mode.tools(&[("search_symbols", "java")])),
+            Engine::start_listing("cpp", "key-cpp", "/w/cpp".into(), mode.tools(&[("cpp_tool", "cpp")])),
+            Engine::start_listing(own, "key-own", String::new(), mode.tools(&[])),
+        ];
+        let setup = Setup { dir, engines };
+        setup.write_routes_for(own);
+        setup
+    }
+
+    /// One window test: the agent of `host` (cwd /w/one, no Java workspace) asks its list, which must be the mode's list plus `extra`;
+    /// then every tool of that list but health_check is called with {} arguments, and each answer must come from `answerer`.
+    fn check_window(tag: &str, host: &str, own: &'static str, answerer: &str, mode: Mode, extra: &[(&'static str, &'static str)]) {
+        let setup = window_setup(tag, own, mode);
+        let forwarder = agent_forwarder(&setup, host, None);
+        let expected: Vec<&str> = mode.tools(extra).iter().map(|(name, _)| *name).collect();
+        let listed = forwarder.handle(&request("tools/list", json!({}))).unwrap();
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| t["name"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(names, expected, "the list: {listed}");
+        if mode == Mode::TeamMain {
+            assert!(!names.contains(&"shell") && !names.contains(&"rename_symbol"), "team main has no shell and no editing tool: {listed}");
+        }
+        for name in names.iter().copied().filter(|n| *n != "health_check") {
+            let answer = call(&forwarder, name, json!({}));
+            assert_eq!(data(&answer)["engine"], answerer, "{name}: {answer}");
+        }
+    }
+
+    #[test]
+    fn agent_tools_no_java_window_single_host_listed() {
+        check_window("nj-single-listed", "windows-without-java", "windows-without-java", "windows-without-java", Mode::Single, &[]);
+    }
+
+    #[test]
+    fn agent_tools_no_java_window_team_main_host_listed() {
+        check_window("nj-main-listed", "windows-without-java", "windows-without-java", "windows-without-java", Mode::TeamMain, &[]);
+    }
+
+    #[test]
+    fn agent_tools_no_java_window_team_worker_host_listed() {
+        check_window("nj-worker-listed", "windows-without-java", "windows-without-java", "windows-without-java", Mode::TeamWorker, &[]);
+    }
+
+    #[test]
+    fn agent_tools_no_java_window_single_host_unlisted_own_listed_under_another_name() {
+        check_window("nj-single-unlisted", "windows-without-java", OWN, OWN, Mode::Single, &[]);
+    }
+
+    #[test]
+    fn agent_tools_no_java_window_team_main_host_unlisted_own_listed_under_another_name() {
+        check_window("nj-main-unlisted", "windows-without-java", OWN, OWN, Mode::TeamMain, &[]);
+    }
+
+    #[test]
+    fn agent_tools_no_java_window_team_worker_host_unlisted_own_listed_under_another_name() {
+        check_window("nj-worker-unlisted", "windows-without-java", OWN, OWN, Mode::TeamWorker, &[]);
+    }
+
+    #[test]
+    fn agent_tools_cpp_window_single() {
+        check_window("cpp-single", "cpp", OWN, "cpp", Mode::Single, &[("cpp_tool", "cpp")]);
+    }
+
+    #[test]
+    fn agent_tools_cpp_window_team_main() {
+        check_window("cpp-main", "cpp", OWN, "cpp", Mode::TeamMain, &[("cpp_tool", "cpp")]);
+    }
+
+    #[test]
+    fn agent_tools_cpp_window_team_worker() {
+        check_window("cpp-worker", "cpp", OWN, "cpp", Mode::TeamWorker, &[("cpp_tool", "cpp")]);
+    }
+
+    #[test]
+    fn agent_tools_java_window_single() {
+        check_window("java-single", "one", OWN, "one", Mode::Single, &[("search_symbols", "java")]);
+    }
+
+    #[test]
+    fn agent_tools_java_window_team_main() {
+        check_window("java-main", "one", OWN, "one", Mode::TeamMain, &[("search_symbols", "java")]);
+    }
+
+    #[test]
+    fn agent_tools_java_window_team_worker() {
+        check_window("java-worker", "one", OWN, "one", Mode::TeamWorker, &[("search_symbols", "java")]);
     }
 }

@@ -315,6 +315,38 @@ mod tests {
         assert!(first.get("own").is_none() || first["own"] == json!(false), "a workspace was marked as the own engine: {first}");
     }
 
+    /// 7d.2: the own engine's state made elsewhere (not by `write_forwarder_routes`), then a fleet action: the routes file lists the own engine last.
+    #[test]
+    fn routes_list_the_own_engine_after_start_all_runtimes_when_its_state_was_made_elsewhere() {
+        let dir = unique_tempdir("own-start-elsewhere");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        orb(&service, &dir);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        let routes = service.config_store.paths().state_dir.join("routes.json");
+        let _ = fs::remove_file(&routes);
+        // the jar does not exist: the start may fail, and its result is not asked
+        let _ = service.start_all_runtimes();
+        assert!(routes.exists(), "the routes file was not written by the fleet action");
+        assert_eq!(route_names(&routes).last().map(String::as_str), Some(OWN_ENGINE_NAME), "{:?}", route_names(&routes));
+    }
+
+    /// 7d.2: as the test above, with the fleet action `reload_all_runtimes`.
+    #[test]
+    fn routes_list_the_own_engine_after_reload_all_runtimes_when_its_state_was_made_elsewhere() {
+        let dir = unique_tempdir("own-reload-elsewhere");
+        let service = service_over(&dir);
+        own_jar(&service, &dir);
+        orb(&service, &dir);
+        service.config_store.get_or_allocate_workspace_state(OWN_ENGINE_NAME).expect("the own state");
+        let routes = service.config_store.paths().state_dir.join("routes.json");
+        let _ = fs::remove_file(&routes);
+        // the jar does not exist: the reload may fail, and its result is not asked
+        let _ = service.reload_all_runtimes();
+        assert!(routes.exists(), "the routes file was not written by the fleet action");
+        assert_eq!(route_names(&routes).last().map(String::as_str), Some(OWN_ENGINE_NAME), "{:?}", route_names(&routes));
+    }
+
     /// 28hb-304 section 7c.4: every workspace's routes entry says where the studio files the lists of the windows its launch gave that
     /// workspace (`editor_remember_folders`), so the forwarder serves a folder of such a window that is no Java project from that workspace.
     #[test]
