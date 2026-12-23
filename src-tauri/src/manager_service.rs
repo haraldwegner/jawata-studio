@@ -15047,7 +15047,7 @@ mod tests {
         assert!(!architect.exists(), "a seat turned off must lose its command file");
         assert!(debugger.exists(), "and turning one seat off must touch no other");
         assert!(
-            changed.iter().any(|p| p.contains("refactor")),
+            changed.iter().any(|p| p.contains("architect")),
             "the removal is reported as a change, or the deploy says it did nothing: {changed:?}"
         );
 
@@ -21826,7 +21826,7 @@ mod tests {
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files: Vec<std::path::PathBuf> = vec![root.join("src/assets/help.md"), root.join("README.md")];
-        for dir in ["seats", "skills"] {
+        for dir in ["seats", "commands"] {
             let mut entries: Vec<_> = std::fs::read_dir(root.join(dir))
                 .unwrap_or_else(|e| panic!("cannot list {dir}: {e} - this sweep did NOT run"))
                 .filter_map(|e| e.ok().map(|e| e.path()))
