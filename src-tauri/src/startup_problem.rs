@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 // The page's half is src/lib/components/StartupProblem.svelte, chosen in src/main.ts.
 
-/// Why this start stopped short. Managed only by the app [`run`] builds.
+/// Why this start stopped short. Managed only by the setup of `run()` in lib.rs, through [`show_in`].
 struct StartupProblem(String);
 
 /// What the page asks before it draws anything: `None` is a studio that started normally.
@@ -20,44 +20,47 @@ pub fn startup_problem<R: Runtime>(app: AppHandle<R>) -> Option<String> {
     app.try_state::<StartupProblem>().map(|stopped| stopped.0.clone())
 }
 
-/// What the stopped studio holds and answers, on whichever runtime the caller builds on.
-fn app<R: Runtime>(builder: tauri::Builder<R>, problem: String) -> tauri::Builder<R> {
-    builder
-        .manage(StartupProblem(problem))
-        .invoke_handler(tauri::generate_handler![startup_problem])
+/// Makes the running app a studio that says `problem`: the state the page asks about, and the studio log line.
+fn tell<R: Runtime>(app: &AppHandle<R>, problem: String) {
+    crate::studio_log::say(&format!("studio could not start: {problem}"));
+    app.manage(StartupProblem(problem));
 }
 
-/// Opens the window that tells the person `problem`, and returns when they close it.
-pub fn run(problem: String, context: tauri::Context) {
-    crate::studio_log::say(&format!("studio could not start: {problem}"));
-    app(
-        // A second launch raises this window: the person has to close it before a repaired file is read.
-        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            crate::show_main_window(app);
-        })),
-        problem,
-    )
-    .setup(|app| {
-        // Shown also for a `--background` launch: there is no tray here, so a hidden window would be a process
-        // nobody can see or end.
-        crate::show_main_window(app.handle());
-        Ok(())
-    })
-    .run(context)
-    .expect("error while showing why jawata-studio could not start");
+/// Makes the running app say `problem` and shows its window. Shown also for a `--background` launch: there is no tray here, so a
+/// hidden window would be a process nobody can see or end. A second launch raises this window (the person has to close it before a
+/// repaired file is read).
+pub fn show_in<R: Runtime>(app: &AppHandle<R>, problem: String) {
+    tell(app, problem);
+    crate::show_main_window(app);
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tell_makes_the_running_app_say_the_problem() {
+        let app = tauri::test::mock_app();
+        super::tell(&app.handle().clone(), "settings.json has no version".to_string());
+        assert_eq!(
+            super::startup_problem(app.handle().clone()),
+            Some("settings.json has no version".to_string()),
+            "the page is told the problem"
+        );
+    }
+
     /// `run` cannot be run without a display. What can be held is the wiring: a config store that does not load
-    /// leads here and not to a panic, and the page asks before it draws.
+    /// leads (in the setup of `run()`) to `startup_problem::show_in(` and not to a panic, and the page asks before it draws.
     #[test]
     fn a_config_store_that_does_not_load_opens_the_window_instead_of_panicking() {
         let source = include_str!("lib.rs");
         let from = source.find("pub fn run() {").unwrap();
-        let run = &source[from..from + source[from..].find("tauri::Builder::default()").unwrap()];
+        let end = from + source[from..].find("/// Ask the canary thread for a round NOW").unwrap();
+        let run = &source[from..end];
         assert!(!run.contains("failed to initialize config store"), "run() must not panic on a file it cannot read");
-        assert!(run.contains("startup_problem::run("), "run() must show the person why");
+        let problem = run.find("Begin::Problem(problem) =>").expect("the setup of run() answers a problem");
+        assert!(
+            run[problem..].find("startup_problem::show_in(").is_some_and(|shown| shown < 200),
+            "the setup must show the person why"
+        );
         assert!(
             source.contains("startup_problem::startup_problem,"),
             "the normal studio answers the page's question too"
@@ -78,9 +81,8 @@ mod tests {
             .err()
             .expect("control: this file does not load");
 
-        let stopped = super::app(tauri::test::mock_builder(), reason)
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .expect("the stopped studio builds");
+        let stopped = tauri::test::mock_app();
+        super::tell(&stopped.handle().clone(), reason);
         let told = super::startup_problem(stopped.handle().clone()).expect("the page is told");
 
         assert!(told.contains(&settings.display().to_string()), "it names the file: {told}");

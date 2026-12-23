@@ -67,7 +67,6 @@ mod first_studio;
 mod vscode_deploy;
 mod workflow;
 mod store_seed;
-mod second_start;
 mod studio_log;
 
 use config::ConfigStore;
@@ -566,6 +565,7 @@ fn draw_coffee_glyph_in(rgba: &mut [u8], white: [u8; 4]) {
 }
 
 mod instance_lock;
+mod early_launches;
 
 /// What a start answers once it has claimed its state folder (7d-arch-4a): a second studio built nothing and ends.
 pub enum Begin {
@@ -614,6 +614,30 @@ fn construct_services(open: impl FnOnce() -> Result<ConfigStore, String>) -> Res
     Ok(ManagerService::new(config_store, release_manager, runtime_manager))
 }
 
+/// Keeps the claim on the state folder for as long as the app lives (managed state; never read).
+struct InstanceHolder(#[allow(dead_code)] Option<instance_lock::InstanceLock>);
+
+/// What a launch that reaches the running studio does, once the studio is ready for it (7d-arch-9: `early.deliver` holds it until then).
+/// A studio that shows a problem has no `AppState`: it only raises its window.
+fn deliver_launch<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>) {
+    // Stage 21 (j): a second launch that carries the editor's folders is decided here, on a thread of its own,
+    // before the window is considered: the folders pick the jawata workspace, and only a partly matching one
+    // raises the window, by its own question.
+    if app.try_state::<AppState>().is_some() {
+        editor_launch::handle_editor_launch(app, &argv);
+    }
+    // Stage 21 (d): an extension may start the studio when it already runs. That second launch carries
+    // `--background` and must not raise a window the person did not ask for.
+    if is_background_launch(&argv) {
+        return;
+    }
+    // Sprint 28 (v3.6.1): through the one show path, so a second launch
+    // restores the foreground activation policy as well as the window.
+    // On macOS this is the route a Dock-icon click takes when Launch
+    // Services starts a second process instead of reopening the first.
+    show_main_window(app);
+}
+
 pub fn run() {
     // Studio's own log, first — before anything that reports. The desktop launcher hands
     // studio a standard error that is /dev/null, so every background report (the release
@@ -650,52 +674,21 @@ pub fn run() {
     // brains those start and a hire's shell never found Maven. Taken once, before anything is started from it.
     // One call site for both ways of starting: the macro may be expanded once only.
     let context = tauri::generate_context!();
-    // 7d-arch-4a: the claim on the state folder comes first; a second studio builds nothing. The login PATH (28h z21) is taken after the
-    // claim and before anything is built from it.
+    // 7d-arch-9: the single-instance name is taken first, before the claim on the state folder and before anything is built (the plugin
+    // takes it while the builder is built); the claim and the construction run in the app's own setup. A second start that arrives
+    // while this studio still constructs hands its arguments over, and they are held in `early` until the setup has opened it.
     let state_dir = detected.as_ref().ok().map(|paths| paths.state_dir.clone());
-    let started = match begin_start(state_dir.as_deref(), login_env::adopt_login_path, ConfigStore::new) {
-        // 7d-arch-4a: a second studio hands over to the first and ends; the second_start module builds nothing.
-        Begin::Second => return second_start::run(context),
-        // A file the studio cannot read is the person's to repair: say which and why, and touch nothing.
-        Begin::Problem(problem) => return startup_problem::run(problem, context),
-        Begin::Ready(started) => started,
-    };
-    let manager_service = started.service;
-    let _instance_lock = started.lock;
-
-    // Sprint 21b (item E): backups are plumbing — sweep historically scattered
-    // .bak-<ms> files into the managed area once per launch, automatically. Only
-    // recognized jawata-studio patterns move; unrecognized files are never touched.
-    let gc = manager_service.backups_gc(false);
-    if !gc.items.is_empty() || gc.unrecognized_skipped > 0 {
-        eprintln!(
-            "jawata-studio: backup GC — {} recognized backup(s) swept into the managed area, {} unrecognized left untouched ({} dirs scanned)",
-            gc.moved, gc.unrecognized_skipped, gc.scanned_dirs
-        );
-    }
+    let early = std::sync::Arc::new(early_launches::EarlyLaunches::new());
 
     tauri::Builder::default()
         // Sprint 14 (v0.14.0, bugs.md #3): single-instance MUST be the first
         // plugin in the chain so the duplicate process exits before any
         // expensive setup (tray icon registration, config-store init). The
         // callback fires on the *original* running process when the second
-        // launch is rejected — raise its main window so the user sees the
-        // dashboard they expected from re-clicking the app menu / dock entry.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            // Stage 21 (j): a second launch that carries the editor's folders is decided here, on a thread of its own,
-            // before the window is considered: the folders pick the jawata workspace, and only a partly matching one
-            // raises the window, by its own question.
-            editor_launch::handle_editor_launch(app, &argv);
-            // Stage 21 (d): an extension may start the studio when it already runs. That second launch carries
-            // `--background` and must not raise a window the person did not ask for.
-            if is_background_launch(&argv) {
-                return;
-            }
-            // Sprint 28 (v3.6.1): through the one show path, so a second launch
-            // restores the foreground activation policy as well as the window.
-            // On macOS this is the route a Dock-icon click takes when Launch
-            // Services starts a second process instead of reopening the first.
-            show_main_window(app);
+        // launch is rejected; `deliver_launch` decides it once the studio is ready for it.
+        .plugin(tauri_plugin_single_instance::init({
+            let early = early.clone();
+            move |app, argv, _cwd| early.deliver(argv, |argv| deliver_launch(app, argv))
         }))
         // Sprint 14 (v0.14.0): autostart-on-boot. Per-OS plumbing
         // (Linux ~/.config/autostart/, macOS LaunchAgent, Windows
@@ -708,8 +701,38 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { manager_service })
-        .setup(|app| {
+        .setup(move |app| {
+            // The claim on the state folder comes first; a second studio builds nothing. The login PATH (28h z21) is taken after the
+            // claim and before anything is built from it.
+            let started = match begin_start(state_dir.as_deref(), login_env::adopt_login_path, ConfigStore::new) {
+                Begin::Second => {
+                    // Another studio holds the claim: it has the launch arguments this one was started with, if the plugin passed them.
+                    studio_log::say("another studio holds the state folder: this start ends");
+                    app.handle().exit(0);
+                    return Ok(());
+                }
+                // A file the studio cannot read is the person's to repair: say which and why, and touch nothing. No state, no tray.
+                Begin::Problem(problem) => {
+                    startup_problem::show_in(app.handle(), problem);
+                    early.open(|argv| deliver_launch(app.handle(), argv));
+                    return Ok(());
+                }
+                Begin::Ready(started) => started,
+            };
+            app.manage(AppState { manager_service: started.service });
+            // The claim lasts as long as the process does.
+            app.manage(InstanceHolder(started.lock));
+
+            // Sprint 21b (item E): backups are plumbing — sweep historically scattered
+            // .bak-<ms> files into the managed area once per launch, automatically. Only
+            // recognized jawata-studio patterns move; unrecognized files are never touched.
+            let gc = app.state::<AppState>().manager_service.backups_gc(false);
+            if !gc.items.is_empty() || gc.unrecognized_skipped > 0 {
+                eprintln!(
+                    "jawata-studio: backup GC — {} recognized backup(s) swept into the managed area, {} unrecognized left untouched ({} dirs scanned)",
+                    gc.moved, gc.unrecognized_skipped, gc.scanned_dirs
+                );
+            }
             if let Ok(paths) = config::AppPaths::detect() {
                 first_studio::keep_heartbeat(app.handle().clone(), first_studio::heartbeat_file(&paths.log_dir));
             }
@@ -1071,11 +1094,16 @@ pub fn run() {
                 });
             }
 
+            // Last: the studio is ready, so the launches that arrived while it was constructing are decided now, in arrival order.
+            early.open(|argv| deliver_launch(app.handle(), argv));
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<AppState>();
+                // A studio that shows a problem has no state: its window closes as any window does.
+                let Some(state) = window.try_state::<AppState>() else {
+                    return;
+                };
                 if state.manager_service.should_close_to_tray() {
                     api.prevent_close();
                     hide_main_window(window.app_handle());
@@ -1169,8 +1197,10 @@ pub fn run() {
             }
             // Quitting stops every process the studio recorded, by its recorded handle or pid only, on every target.
             if let tauri::RunEvent::Exit = _event {
-                let state = _app_handle.state::<AppState>();
-                state.manager_service.stop_recorded_on_exit();
+                // A studio that ended before it had a state (a second start, a problem) has nothing recorded to stop.
+                if let Some(state) = _app_handle.try_state::<AppState>() {
+                    state.manager_service.stop_recorded_on_exit();
+                }
             }
         });
 }
@@ -2667,6 +2697,10 @@ mod ui_thread_tests {
             closure[exit..].contains("stop_recorded_on_exit("),
             "the Exit arm must stop every recorded runtime"
         );
+        assert!(
+            closure[exit..].contains("try_state::<AppState>()"),
+            "7d-arch-9: a studio that ends before it has a state (a second start, a problem) must not panic in the Exit arm"
+        );
     }
 
     /// A second start is checked for a hanging first studio before the window system is built, and the first studio
@@ -2680,7 +2714,7 @@ mod ui_thread_tests {
             source[from..builder].contains("first_studio::second_start_says("),
             "run() must check for a hanging first studio before the builder"
         );
-        let setup = source.find(".setup(|app| {").expect("the builder has a setup closure");
+        let setup = source.find(".setup(move |app| {").expect("the builder has a setup closure");
         let end = setup + source[setup..].find("#[cfg(test)]").expect("the setup closure is followed by the test modules");
         assert!(
             source[setup..end].contains("first_studio::keep_heartbeat("),
@@ -2823,7 +2857,7 @@ mod background_launch_tests {
         assert!(!restore_services_at_launch(false, false), "a plain launch with autostart off starts nothing");
         // the real setup block only: from its first occurrence to this test module, so the test's own text cannot satisfy the check
         let source = include_str!("lib.rs");
-        let from = source.find(".setup(|app| {").unwrap();
+        let from = source.find(".setup(move |app| {").unwrap();
         let to = source.find("mod background_launch_tests").unwrap();
         let setup = &source[from..to];
         assert!(
@@ -2833,27 +2867,31 @@ mod background_launch_tests {
         );
     }
 
-    /// Stage 21 (j): both launches reach `handle_editor_launch`, and neither raises the window by itself. The regions are the
-    /// real code (from the builder to this test module), so this test cannot read its own text.
+    /// Stage 21 (j): both launches reach `handle_editor_launch`, and neither raises the window by itself. 7d-arch-9: the second
+    /// launch reaches it through `deliver_launch`, which the plugin callback runs through `early.deliver`. The regions are the real
+    /// code (from `deliver_launch` to this test module), so this test cannot read its own text.
     #[test]
     fn both_launches_reach_the_one_editor_function_and_neither_raises_the_window_for_it() {
         let source = include_str!("lib.rs");
-        let real = &source[source.find("tauri::Builder::default()").unwrap()..source.find("mod background_launch_tests").unwrap()];
+        let real = &source[source.find("fn deliver_launch<").unwrap()..source.find("mod background_launch_tests").unwrap()];
         assert_eq!(real.matches("editor_launch::handle_editor_launch(").count(), 2, "one call for each launch kind");
-        let callback = real.split("tauri_plugin_single_instance::init(").nth(1).unwrap().split(".plugin(tauri_plugin_autostart").next().unwrap();
-        assert!(callback.contains("editor_launch::handle_editor_launch(app, &argv)"), "the second launch hands its own argv over");
+        let deliver = &real[..real.find("pub fn run() {").unwrap()];
+        assert!(deliver.contains("editor_launch::handle_editor_launch(app, &argv)"), "the second launch hands its own argv over");
         assert!(
-            callback.find("handle_editor_launch(").unwrap() < callback.find("is_background_launch(&argv)").unwrap(),
+            deliver.find("handle_editor_launch(").unwrap() < deliver.find("is_background_launch(&argv)").unwrap(),
             "and does so before the background return, which is what a background launch takes"
         );
-        let setup = real.split(".setup(|app| {").nth(1).unwrap();
+        let callback = real.split("tauri_plugin_single_instance::init(").nth(1).unwrap().split(".plugin(tauri_plugin_autostart").next().unwrap();
+        assert!(callback.contains("deliver_launch(app, argv)"), "the plugin callback hands the launch to deliver_launch");
+        let setup = real.split(".setup(move |app| {").nth(1).unwrap();
         assert!(
             setup.contains("editor_launch::handle_editor_launch(app.handle(), &std::env::args().collect::<Vec<_>>())"),
             "the first launch hands over the process's own arguments"
         );
         // the function raises a window only through the question (held in editor_launch's own tests); here, that the two
         // launch paths add no show_main_window of their own beside the ones that were there
-        assert_eq!(callback.matches("show_main_window(").count(), 1, "the callback's only raise is the plain second launch");
+        assert_eq!(deliver.matches("show_main_window(").count(), 1, "deliver_launch's only raise is the plain second launch");
+        assert!(!callback.contains("show_main_window("), "the plugin callback raises nothing itself");
     }
 
     #[test]
@@ -2874,16 +2912,20 @@ mod background_launch_tests {
         assert_eq!(window["label"], "main");
         assert_eq!(window["visible"], false, "created hidden, so a background launch never flashes a window");
         let source = include_str!("lib.rs");
-        let setup = source.split(".setup(|app| {").nth(1).unwrap();
+        let setup = source.split(".setup(move |app| {").nth(1).unwrap();
         assert!(
             setup.find("!is_background_launch(std::env::args())").unwrap() < setup.find("show_main_window(app.handle())").unwrap(),
             "setup shows the window only for a launch that is not a background one"
         );
-        let callback = source.split("tauri_plugin_single_instance::init(").nth(1).unwrap();
-        let callback = callback.split(".plugin(tauri_plugin_autostart").next().unwrap();
+        let deliver = source.split("fn deliver_launch<").nth(1).unwrap();
+        let deliver = deliver.split("pub fn run() {").next().unwrap();
         assert!(
-            callback.find("is_background_launch(&argv)").unwrap() < callback.find("show_main_window(app)").unwrap(),
+            deliver.find("is_background_launch(&argv)").unwrap() < deliver.find("show_main_window(app)").unwrap(),
             "a second launch with the argument returns before it raises the window"
+        );
+        assert!(
+            deliver.contains("try_state::<AppState>()"),
+            "a studio that shows a problem has no state: its second launch only raises the window"
         );
     }
 }
@@ -2992,15 +3034,19 @@ mod second_start_tests {
         assert!(matches!(answer, Begin::Ready(_)), "a claim that cannot be made does not stop the start");
     }
 
-    /// 7d-arch-4a: a second start is handed to the second_start module after the claim, and the module builds nothing.
+    /// 7d-arch-4a, re-aimed by 7d-arch-9: a second start has handed its arguments over through the plugin callback; where the claim
+    /// is still held by another studio, the setup ends this start, after the claim and before anything is built or managed.
     #[test]
-    fn a_second_start_calls_the_second_start_module() {
+    fn a_second_start_ends_in_the_setup_after_the_claim() {
         let source = include_str!("lib.rs");
         let run = &source[source.find("pub fn run() {").unwrap()..];
-        let run = &run[..run.find("tauri::Builder::default()").unwrap()];
+        let run = &run[..run.find("/// Ask the canary thread for a round NOW").unwrap()];
+        assert!(!run.contains("second_start::"), "no second_start module any more: the plugin hands the launch over");
         let claim = run.find("begin_start(").unwrap();
-        let hand_over = run.find("second_start::run(").expect("run() hands a second start to the second_start module");
-        assert!(hand_over > claim, "the second start comes after the claim");
+        let second = run.find("Begin::Second =>").expect("the setup answers a second start");
+        let exit = run[second..].find("app.handle().exit(0)").expect("a second start ends") + second;
+        let managed = run.find("app.manage(AppState").unwrap();
+        assert!(claim < second && second < exit && exit < managed, "the second start ends after the claim, before AppState is managed");
     }
 
     #[test]
@@ -3011,8 +3057,14 @@ mod second_start_tests {
         let callback = begin.find("before_construct()").expect("begin_start runs the callback before construction");
         let build = begin.find("construct_services(").expect("begin_start builds the services");
         assert!(claim < callback && callback < build, "the claim comes first, then the PATH callback, then the construction");
-        let run = &source[source.find("pub fn run() {").unwrap()..source.find("tauri::Builder::default()").unwrap()];
-        assert!(run.find("begin_start(").is_some(), "run() starts through begin_start");
+        let run = &source[source.find("pub fn run() {").unwrap()..source.find("/// Ask the canary thread for a round NOW").unwrap()];
+        let setup = run.find(".setup(move |app| {").expect("run() constructs in the app's setup");
+        let started = run.find("begin_start(").expect("run() starts through begin_start");
+        assert!(started > setup, "the claim and the construction are in the setup, after the plugin took the name");
+        assert!(
+            run[setup..started].find("app.manage(").is_none() && run[setup..started].find("ConfigStore::new").is_none(),
+            "the claim is the first thing the setup does: nothing is managed or opened before it"
+        );
         assert!(run.find("construct_services(").is_none(), "run() builds nothing itself; begin_start does, after the claim");
     }
 }
@@ -3030,5 +3082,82 @@ mod login_path_wiring_tests {
         let adopt = begin.find("before_construct()").expect("begin_start takes the login PATH before it builds");
         let manager = begin.find("construct_services(").expect("begin_start builds the manager");
         assert!(adopt < manager, "the PATH is taken before anything is started from it");
+        // 7d-arch-9: and run() hands that adoption to begin_start in its setup, which is where the manager is built
+        let run = &source[source.find("pub fn run() {").unwrap()..source.find("/// Ask the canary thread for a round NOW").unwrap()];
+        let setup = run.find(".setup(move |app| {").expect("run() constructs in the app's setup");
+        assert!(
+            run[setup..].contains("begin_start(state_dir.as_deref(), login_env::adopt_login_path, ConfigStore::new)"),
+            "the setup's claim takes the login PATH before it builds the manager"
+        );
+    }
+}
+
+/// 7d-arch-9: the single-instance name is registered before anything is constructed, so a second start that arrives while the first
+/// studio still constructs hands its launch arguments over, and they are held until the first studio is ready for them.
+#[cfg(test)]
+mod early_start_tests {
+    /// The text of `run()`, from its head to the doc comment of the function after it, so no test module's own text is in it.
+    fn run_text() -> &'static str {
+        let source = include_str!("lib.rs");
+        let from = source.find("pub fn run() {").expect("run() is in lib.rs");
+        let end = from + source[from..].find("/// Ask the canary thread for a round NOW").expect("run() is followed by the canary wake");
+        &source[from..end]
+    }
+
+    #[test]
+    fn the_single_instance_name_is_registered_before_the_claim_and_every_construction() {
+        let run = run_text();
+        let plugin = run.find("tauri_plugin_single_instance::init(");
+        let claim = run.find("begin_start(");
+        assert!(plugin.is_some(), "run() registers the single-instance plugin");
+        assert!(claim.is_some(), "run() starts through begin_start");
+        assert!(plugin < claim, "the plugin is registered before begin_start claims and constructs");
+    }
+
+    #[test]
+    fn the_plugin_callback_goes_through_the_early_launches() {
+        let run = run_text();
+        let from = run.find("tauri_plugin_single_instance::init(").expect("run() registers the single-instance plugin");
+        let init = &run[from..];
+        let init = &init[..init.find(".plugin(tauri_plugin_autostart").expect("the autostart plugin follows")];
+        assert!(init.contains("early.deliver("), "the callback hands the launch to early.deliver, which holds it until the studio is ready");
+        assert!(!init.contains("handle_editor_launch("), "the callback does not decide a launch itself");
+    }
+
+    #[test]
+    fn the_setup_opens_the_early_launches_after_the_state_is_managed() {
+        let run = run_text();
+        let managed = run.find("app.manage(AppState");
+        assert!(managed.is_some(), "the setup manages AppState");
+        // the last call: the setup's end (a studio that shows a problem opens its own, earlier, with no state to wait for)
+        let open = run.rfind("early.open(");
+        assert!(open.is_some(), "the setup opens the early launches");
+        assert!(managed < open, "the held launches are delivered only after AppState is managed");
+    }
+
+    /// 7d-arch-9 measurement, kept as the guard of the premise: a plugin's own set-up (where the single-instance plugin takes its name)
+    /// runs before the app's `.setup` closure (where the studio constructs) on tauri's mock runtime.
+    #[test]
+    fn a_plugin_is_set_up_before_the_apps_own_setup() {
+        let order: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>> = Default::default();
+        let plugin_order = order.clone();
+        let probe = tauri::plugin::Builder::<tauri::test::MockRuntime>::new("order-probe")
+            .setup(move |_app, _api| {
+                plugin_order.lock().unwrap().push("plugin");
+                Ok(())
+            })
+            .build();
+        let app_order = order.clone();
+        let mut app = tauri::test::mock_builder()
+            .plugin(probe)
+            .setup(move |_app| {
+                app_order.lock().unwrap().push("setup");
+                Ok(())
+            })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("the mock app builds");
+        app.run_iteration(|_handle, _event| {});
+        let recorded = order.lock().unwrap().clone();
+        assert_eq!(recorded, vec!["plugin", "setup"], "the plugin's set-up runs before the app's own set-up");
     }
 }
