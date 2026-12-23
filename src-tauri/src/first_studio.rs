@@ -40,8 +40,8 @@ pub fn second_start_says(file: &Path, now_ms: u64, own_pid: u32, alive: impl Fn(
     ))
 }
 
-/// Whether the heartbeat file holds a fresh beat of another process: `<pid> <ms>`, pid not ours, age within the limit.
-pub fn heartbeat_is_fresh(file: &Path, now_ms: u64, own_pid: u32) -> bool {
+/// Whether the heartbeat file holds a fresh beat of another process: `<pid> <ms>`, pid not ours, age within the limit, process alive.
+pub fn heartbeat_is_fresh(file: &Path, now_ms: u64, own_pid: u32, alive: impl Fn(u32) -> bool) -> bool {
     let Ok(text) = std::fs::read_to_string(file) else {
         return false;
     };
@@ -52,7 +52,7 @@ pub fn heartbeat_is_fresh(file: &Path, now_ms: u64, own_pid: u32) -> bool {
     let (Ok(pid), Ok(ms)) = (pid.parse::<u32>(), ms.parse::<u64>()) else {
         return false;
     };
-    pid != own_pid && now_ms.saturating_sub(ms) <= HEARTBEAT_STALE_MS
+    pid != own_pid && now_ms.saturating_sub(ms) <= HEARTBEAT_STALE_MS && alive(pid)
 }
 
 /// Tells the person a message: the studio log and, best effort, the desktop.

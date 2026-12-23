@@ -32,7 +32,7 @@ pub fn wait_for_the_first_studio(log_dir: &std::path::Path, timeout: std::time::
     let file = crate::first_studio::heartbeat_file(log_dir);
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if crate::first_studio::heartbeat_is_fresh(&file, crate::field_view::now_millis(), std::process::id()) {
+        if crate::first_studio::heartbeat_is_fresh(&file, crate::field_view::now_millis(), std::process::id(), crate::runtime_manager::process_alive) {
             return Wait::Ready;
         }
         if std::time::Instant::now() >= deadline {
@@ -44,6 +44,7 @@ pub fn wait_for_the_first_studio(log_dir: &std::path::Path, timeout: std::time::
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     #[test]
     fn the_wait_is_ready_when_the_first_studio_writes_its_heartbeat() {
         let dir = crate::testdir::TestDir::new("jawata-studio-wait-ready");
@@ -51,7 +52,7 @@ mod tests {
         let file = crate::first_studio::heartbeat_file(&log);
         let writer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            crate::first_studio::write_heartbeat(&file, 77, crate::field_view::now_millis()).unwrap();
+            crate::first_studio::write_heartbeat(&file, std::os::unix::process::parent_id(), crate::field_view::now_millis()).unwrap();
         });
         let got = super::wait_for_the_first_studio(&log, std::time::Duration::from_secs(5), std::time::Duration::from_millis(20));
         writer.join().unwrap();
@@ -83,11 +84,22 @@ mod tests {
         let now = crate::field_view::now_millis();
         let own = std::process::id();
         crate::first_studio::write_heartbeat(&file, own, now).unwrap();
-        assert!(!crate::first_studio::heartbeat_is_fresh(&file, now, own), "our own pid is not another studio");
+        assert!(!crate::first_studio::heartbeat_is_fresh(&file, now, own, |_| true), "our own pid is not another studio");
         std::fs::write(&file, "garbage\n").unwrap();
-        assert!(!crate::first_studio::heartbeat_is_fresh(&file, now, own), "a file that is not a heartbeat is not fresh");
+        assert!(!crate::first_studio::heartbeat_is_fresh(&file, now, own, |_| true), "a file that is not a heartbeat is not fresh");
         crate::first_studio::write_heartbeat(&file, 77, now).unwrap();
-        assert!(crate::first_studio::heartbeat_is_fresh(&file, now, own), "another pid written now is fresh");
+        assert!(crate::first_studio::heartbeat_is_fresh(&file, now, own, |_| true), "another pid written now is fresh");
+    }
+
+    #[test]
+    fn a_fresh_beat_of_a_dead_process_is_not_ready() {
+        let dir = crate::testdir::TestDir::new("jawata-studio-dead");
+        let file = dir.join("studio-heartbeat.txt");
+        let now = crate::field_view::now_millis();
+        let own = std::process::id();
+        crate::first_studio::write_heartbeat(&file, 77, now - 1000).unwrap();
+        assert!(!crate::first_studio::heartbeat_is_fresh(&file, now, own, |_| false), "a beat of a dead process is not ready");
+        assert!(crate::first_studio::heartbeat_is_fresh(&file, now, own, |_| true), "the same beat of a live process is ready");
     }
 
     #[test]
