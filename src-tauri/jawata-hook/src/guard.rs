@@ -442,13 +442,13 @@ fn names_java(tool: &str, input: &serde_json::Value) -> bool {
     if path.is_some_and(read_bound) {
         return true;
     }
-    if own_str(input, "glob").is_some_and(|g| g.contains(".java")) {
+    if own_str(input, "glob").is_some_and(|g| crate::editing_rules::current().map(|r| r.read_gated_mentions(g)).unwrap_or(false)) {
         return true;
     }
     if own_str(input, "type").is_some_and(|t| t.eq_ignore_ascii_case("java")) {
         return true;
     }
-    if is_glob && own_str(input, "pattern").is_some_and(|p| p.contains(".java")) {
+    if is_glob && own_str(input, "pattern").is_some_and(|p| crate::editing_rules::current().map(|r| r.read_gated_mentions(p)).unwrap_or(false)) {
         return true;
     }
     let narrowed = own_str(input, "glob").is_some() || own_str(input, "type").is_some();
@@ -686,7 +686,7 @@ fn write_routes(command: &str) -> Vec<&'static str> {
 /// path or a glob. Widening this is how a guard starts denying things nobody
 /// asked it to.
 fn mentions_java_source(command: &str) -> bool {
-    command.contains(".java")
+    crate::editing_rules::current().map(|r| r.write_watched_mentions(command)).unwrap_or(false)
 }
 
 /// Interpreters whose only route to a write is the script they are handed — the
@@ -741,7 +741,7 @@ fn only_prose_mentions_java(command: &str) -> bool {
         return false;
     }
     let mut found = false;
-    for (at, _) in command.match_indices(".java") {
+    for at in crate::editing_rules::current().map(|r| r.write_watched_positions(command)).unwrap_or_default() {
         found = true;
         // The innermost frame containing the mention: the one that opened last.
         let Some(frame) = frames
@@ -875,6 +875,42 @@ mod tests {
         crate::editing_rules::with_rules(KOTLIN_ONLY, || {
             assert!(write_routes("echo x > A.java").is_empty(), "a java target the rules do not watch");
             assert!(!write_routes("echo x > A.kt").is_empty(), "a kotlin target the rules watch");
+        });
+    }
+
+    #[test]
+    fn a_grep_glob_naming_a_file_the_rules_do_not_name_is_not_a_java_read() {
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert!(names_java("Grep", &serde_json::json!({"glob": "*.kt"})), "a grep glob naming a kotlin file");
+            assert!(!names_java("Grep", &serde_json::json!({"glob": "*.java"})), "a grep glob naming a java file the rules do not name");
+        });
+    }
+
+    #[test]
+    fn a_glob_pattern_naming_a_file_the_rules_do_not_name_is_not_a_java_read() {
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert!(names_java("Glob", &serde_json::json!({"pattern": "**/*.kt"})), "a glob pattern naming a kotlin file");
+            assert!(!names_java("Glob", &serde_json::json!({"pattern": "**/*.java"})), "a glob pattern naming a java file the rules do not name");
+        });
+    }
+
+    #[test]
+    fn a_shell_command_mentions_a_source_only_for_the_extensions_the_rules_watch() {
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert!(mentions_java_source("cat A.kt"), "a command naming a kotlin file the rules watch");
+            assert!(!mentions_java_source("cat A.java"), "a command naming a java file the rules do not watch");
+        });
+        crate::editing_rules::with_rules("garbage", || {
+            assert!(!mentions_java_source("cat A.kt"), "unusable rules name nothing");
+            assert!(!mentions_java_source("cat A.java"), "unusable rules name nothing");
+        });
+    }
+
+    #[test]
+    fn a_quoted_sentence_naming_a_watched_extension_is_prose_and_an_unwatched_one_is_no_mention() {
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert!(only_prose_mentions_java("python3 -c \"open('a.md','w').write('see Foo.kt')\""), "a sentence naming a watched .kt is prose");
+            assert!(!only_prose_mentions_java("python3 -c \"open('a.md','w').write('see Foo.java')\""), "a .java the rules do not watch is no mention");
         });
     }
 

@@ -381,7 +381,7 @@ pub(crate) fn run_for(client: Client, role: Role, config: &HookConfig, payload: 
 /// change code is the engine's own flag, read from the vendored surface
 /// (`crate::surface`), under whichever spelling the client gives the name.
 fn is_mutating_tool(tool: &str) -> bool {
-    matches!(tool, "Edit" | "Write" | "NotebookEdit" | "Bash") || crate::surface::changes_code(tool)
+    crate::editing_rules::current().is_ok_and(|r| r.is_editing_tool(tool)) || tool == "Bash" || crate::surface::changes_code(tool)
 }
 
 /// `Some(reason)` when this call would turn an answer into a launch pad.
@@ -5509,5 +5509,23 @@ mod mutating_tool_tests {
         ] {
             assert!(!is_mutating_tool(read), "{read} writes nothing and answering him may need it");
         }
+    }
+
+    #[test]
+    fn the_tools_that_change_something_are_the_rules_editors_and_the_shell() {
+        let kotlin = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"kotlin","extensions":[".kt"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+        crate::editing_rules::with_rules(kotlin, || {
+            assert!(is_mutating_tool("MultiEdit"), "MultiEdit is an editor of the rules");
+            assert!(is_mutating_tool("Bash"), "Bash is the shell");
+            assert!(!is_mutating_tool("Read"), "Read changes nothing");
+        });
+        crate::editing_rules::with_rules(r#"{"version":1,"editors":["Poke"],"languages":[]}"#, || {
+            assert!(is_mutating_tool("Poke"), "Poke is the rules' only editor");
+            assert!(!is_mutating_tool("Write"), "Write is not an editor of these rules");
+        });
+        crate::editing_rules::with_rules("garbage", || {
+            assert!(!is_mutating_tool("Write"), "unusable rules name no editor");
+            assert!(is_mutating_tool("Bash"), "Bash still is the shell");
+        });
     }
 }

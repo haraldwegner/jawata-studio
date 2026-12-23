@@ -113,6 +113,37 @@ impl EditingRules {
             .iter()
             .any(|l| l.shell_writes_watched && l.extensions.iter().any(|e| suffix_matches(e, path)))
     }
+
+    /// Whether a dot extension of a language whose readers go through jawata occurs in the text, ignoring case.
+    pub fn read_gated_mentions(&self, text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        self.languages.iter().any(|l| {
+            l.own_readers_through_jawata
+                && l.extensions.iter().any(|e| e.starts_with('.') && lower.contains(&e.to_ascii_lowercase()))
+        })
+    }
+
+    /// Whether a dot extension of a language whose shell writes are watched occurs in the text, ignoring case.
+    pub fn write_watched_mentions(&self, text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        self.languages.iter().any(|l| {
+            l.shell_writes_watched && l.extensions.iter().any(|e| e.starts_with('.') && lower.contains(&e.to_ascii_lowercase()))
+        })
+    }
+
+    /// The ascending byte offsets where a dot extension of a language whose shell writes are watched starts in the text.
+    pub fn write_watched_positions(&self, text: &str) -> Vec<usize> {
+        let lower = text.to_ascii_lowercase();
+        let mut at: Vec<usize> = Vec::new();
+        for l in self.languages.iter().filter(|l| l.shell_writes_watched) {
+            for e in l.extensions.iter().filter(|e| e.starts_with('.')) {
+                at.extend(lower.match_indices(&e.to_ascii_lowercase()).map(|(i, _)| i));
+            }
+        }
+        at.sort_unstable();
+        at.dedup();
+        at
+    }
 }
 
 /// Loads a rules file from a path. A missing, empty or unreadable file is a named refusal, like a bad one.
@@ -218,6 +249,35 @@ mod tests {
 
         assert!(rules.is_editing_tool("Poke"));
         assert!(!rules.is_editing_tool("Edit"));
+    }
+
+    #[test]
+    fn read_gated_mentions_find_a_dot_extension_of_a_read_gated_language_without_case() {
+        let gated = parse(&one_language("AUTHORING_ONLY", "THROUGH_JAWATA", true)).expect("parses");
+        assert!(gated.read_gated_mentions("**/*.kt"));
+        assert!(gated.read_gated_mentions("A.KT"));
+        assert!(!gated.read_gated_mentions("**/*.java"));
+        let free = parse(&one_language("AUTHORING_ONLY", "FREE", true)).expect("parses");
+        assert!(!free.read_gated_mentions("**/*.kt"), "a language whose readers are free has no read-gated mention");
+    }
+
+    #[test]
+    fn write_watched_mentions_find_a_dot_extension_of_a_watched_language_without_case() {
+        let watched = parse(&one_language("AUTHORING_ONLY", "THROUGH_JAWATA", true)).expect("parses");
+        assert!(watched.write_watched_mentions("cat A.KT"));
+        let unwatched = parse(&one_language("AUTHORING_ONLY", "THROUGH_JAWATA", false)).expect("parses");
+        assert!(!unwatched.write_watched_mentions("cat A.kt"), "a language whose shell writes are not watched has no mention");
+        let java = parse(JAVA_RENDERED).expect("parses");
+        assert!(java.write_watched_mentions("cat A.java"));
+        assert!(java.write_watched_mentions("x/.classpath"));
+        assert!(!java.write_watched_mentions("cat pom.xml"), "a name entry matches nothing");
+    }
+
+    #[test]
+    fn write_watched_positions_list_every_start_of_a_watched_extension_without_case() {
+        let watched = parse(&one_language("AUTHORING_ONLY", "THROUGH_JAWATA", true)).expect("parses");
+        assert_eq!(watched.write_watched_positions("a.kt b.KT c.java"), vec![1, 6]);
+        assert_eq!(watched.write_watched_positions("cat notes.txt"), Vec::<usize>::new());
     }
 
     #[test]

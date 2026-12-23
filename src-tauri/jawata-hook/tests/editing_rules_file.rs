@@ -174,12 +174,15 @@ fn a_present_java_rules_file_still_refuses_the_rename_shaped_edit_by_the_tools_n
 fn scan_hook_source(text: &str) -> Vec<(usize, String, &'static str)> {
     // The language-name test (a Grep's `type` argument) and the folder-name test (a `java` path component) of guard.rs are
     // not extension tests; they stay until the rules carry a language name (finding of M2b).
-    const FORBIDDEN: [&str; 5] = [
+    const FORBIDDEN: [&str; 8] = [
         "EDITING_TOOLS",
         "fn is_java_source",
         "fn is_editing_tool",
         "ends_with(\".java\")",
         "Some(\"java\")",
+        "contains(\".java\")",
+        "match_indices(\".java\")",
+        "matches!(tool, \"Edit\" | \"Write\" | \"NotebookEdit\" | \"Bash\")",
     ];
     let lines: Vec<&str> = text.lines().collect();
     let cut = (0..lines.len())
@@ -219,4 +222,25 @@ fn no_hook_module_holds_its_own_editor_list_or_dot_java_test() {
         }
     }
     assert!(found.is_empty(), "the hook holds its own editor list or .java test; the rules are the file's:\n{}", found.join("\n"));
+}
+
+/// The scanner finds each of the three texts moved out of the hook's modules, and not the same texts in a comment.
+#[test]
+fn the_fence_scanner_finds_each_moved_site_pattern() {
+    let controls = [
+        "fn a() { let g = x.contains(\".java\"); }\n",
+        "fn b() { let g = x.match_indices(\".java\"); }\n",
+        "fn c() { let t = matches!(tool, \"Edit\" | \"Write\" | \"NotebookEdit\" | \"Bash\"); }\n",
+    ];
+    for text in controls {
+        assert!(!scan_hook_source(text).is_empty(), "the scanner must find a forbidden text in {text}");
+    }
+    let comments = [
+        "// let g = x.contains(\".java\");\n",
+        "// let g = x.match_indices(\".java\");\n",
+        "// let t = matches!(tool, \"Edit\" | \"Write\" | \"NotebookEdit\" | \"Bash\");\n",
+    ];
+    for text in comments {
+        assert!(scan_hook_source(text).is_empty(), "a comment is not scanned: {text}");
+    }
 }
