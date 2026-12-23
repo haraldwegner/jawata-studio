@@ -9,6 +9,12 @@
 /// their order).
 pub const JAVA_RULES: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"java","extensions":[".classpath",".java","MANIFEST.MF","build.gradle","pom.xml"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
 
+/// The text the engine renders with C++ bound together with Java, character for character.
+pub const CPP_AND_JAVA_RULES: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"cpp","extensions":[".cc",".cpp",".cxx",".h",".hh",".hpp",".hxx"],"ownEditor":"FREE","ownReaders":"FREE","shellWritesWatched":false},{"language":"java","extensions":[".classpath",".java","MANIFEST.MF","build.gradle","pom.xml"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+
+/// The text the engine renders with C++ bound alone, character for character.
+pub const CPP_ONLY_RULES: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"cpp","extensions":[".cc",".cpp",".cxx",".h",".hh",".hpp",".hxx"],"ownEditor":"FREE","ownReaders":"FREE","shellWritesWatched":false}]}"#;
+
 /// Writes the Java rules into `dir` as `editing-rules.json`.
 pub fn write_java_rules(dir: &std::path::Path) {
     write_rules(dir, JAVA_RULES);

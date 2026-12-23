@@ -168,6 +168,72 @@ fn a_present_java_rules_file_still_refuses_the_rename_shaped_edit_by_the_tools_n
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A developer's write of a `.cpp` file passes when C++ and Java are both bound by the rendered rules.
+#[test]
+fn a_developers_write_of_a_cpp_file_passes_with_cpp_bound_with_java() {
+    let home = scratch("cpp-with-java");
+    let target = home.join("scratch").join("new.cpp");
+
+    let out = guard_with_rules(Some(editing_rules::CPP_AND_JAVA_RULES), &write_of("s-cpp-java", &target, "int main() { return 0; }\n"), &home);
+    assert_ne!("deny", decision_of(&out), "a .cpp file with C++ and Java bound must pass: {out}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A developer's write of a `.cpp` file passes when C++ alone is bound by the rendered rules.
+#[test]
+fn a_developers_write_of_a_cpp_file_passes_with_cpp_bound_alone() {
+    let home = scratch("cpp-alone");
+    let target = home.join("scratch").join("new.cpp");
+
+    let out = guard_with_rules(Some(editing_rules::CPP_ONLY_RULES), &write_of("s-cpp-alone", &target, "int main() { return 0; }\n"), &home);
+    assert_ne!("deny", decision_of(&out), "a .cpp file with C++ alone bound must pass: {out}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// With C++ and Java bound, a tool-shaped edit of a `.java` file is refused by the tool's name, and a `.cpp` write in
+/// the same scratch home still passes.
+#[test]
+fn with_cpp_bound_with_java_an_edit_of_a_java_file_is_refused_by_the_tools_name_and_a_cpp_write_passes_in_the_same_run() {
+    let home = scratch("cpp-java-same-run");
+    let slot = home.join("Slot.java");
+    std::fs::write(&slot, "class Slot {\n    private long exitTs() {\n        return 1;\n    }\n}\n").unwrap();
+
+    let java_out = guard_with_rules(Some(editing_rules::CPP_AND_JAVA_RULES), &edit("s-same-java", &slot, VIS_OLD, VIS_NEW), &home);
+    assert_eq!("deny", decision_of(&java_out), "a visibility change by hand on a .java file must be refused: {java_out}");
+    assert!(java_out.contains("change_method_signature"), "the refusal names the tool: {java_out}");
+
+    let cpp = home.join("scratch").join("new.cpp");
+    let cpp_out = guard_with_rules(Some(editing_rules::CPP_AND_JAVA_RULES), &write_of("s-same-cpp", &cpp, "int main() { return 0; }\n"), &home);
+    assert_ne!("deny", decision_of(&cpp_out), "a .cpp write in the same run must pass: {cpp_out}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The language entry of the rendered rules named `language`, if there is one.
+fn language_entry<'a>(rules: &'a serde_json::Value, language: &str) -> Option<&'a serde_json::Value> {
+    rules["languages"].as_array()?.iter().find(|e| e["language"].as_str() == Some(language))
+}
+
+/// Each constant binds C++ with the free rule and `.cpp`; only the combined text also binds Java.
+#[test]
+fn the_rendered_rules_bind_cpp_with_the_free_rule_and_the_cpp_extension() {
+    let both: serde_json::Value = serde_json::from_str(editing_rules::CPP_AND_JAVA_RULES).expect("CPP_AND_JAVA_RULES is JSON");
+    let only: serde_json::Value = serde_json::from_str(editing_rules::CPP_ONLY_RULES).expect("CPP_ONLY_RULES is JSON");
+    for (name, rules) in [("CPP_AND_JAVA_RULES", &both), ("CPP_ONLY_RULES", &only)] {
+        let cpp = language_entry(rules, "cpp").unwrap_or_else(|| panic!("{name}: no cpp entry"));
+        assert_eq!(Some("FREE"), cpp["ownEditor"].as_str(), "{name}: the cpp entry's ownEditor is not FREE");
+        let has_cpp = cpp["extensions"].as_array().map(|e| e.iter().any(|x| x.as_str() == Some(".cpp"))).unwrap_or(false);
+        assert!(has_cpp, "{name}: the cpp entry's extensions lack .cpp");
+    }
+    let java = language_entry(&both, "java").unwrap_or_else(|| panic!("CPP_AND_JAVA_RULES: no java entry"));
+    assert_eq!(Some("AUTHORING_ONLY"), java["ownEditor"].as_str(), "CPP_AND_JAVA_RULES: the java entry's ownEditor is not AUTHORING_ONLY");
+    let has_java = java["extensions"].as_array().map(|e| e.iter().any(|x| x.as_str() == Some(".java"))).unwrap_or(false);
+    assert!(has_java, "CPP_AND_JAVA_RULES: the java entry's extensions lack .java");
+    assert!(language_entry(&only, "java").is_none(), "CPP_ONLY_RULES names java, but it must not");
+}
+
 /// Scans one source text for the forbidden lines of the hook's own editor list and its `.java` test. Returns the line
 /// number, the line and the pattern of every hit. Comments (lines whose trimmed text starts with `//`) are not scanned,
 /// and nothing from the first `#[cfg(test)]` that opens a `mod` to the end of the file is scanned.
