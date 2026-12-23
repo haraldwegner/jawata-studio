@@ -2105,16 +2105,7 @@ impl ManagerService {
         if board.is_empty() {
             return None;
         }
-        let readings: Vec<(String, bool)> = servers
-            .iter()
-            .filter(|server| !server.url.is_empty() && !server.token.is_empty())
-            .map(|server| {
-                (
-                    server.workspace_name.clone(),
-                    workspace_readable_probe(&server.url, &server.token),
-                )
-            })
-            .collect();
+        let readings = readability_readings(servers, &self.engine_readings_snapshot());
         if !crate::field_view::apply_readability(&mut board, &readings) {
             return None;
         }
@@ -2805,11 +2796,19 @@ impl ManagerService {
             crate::studio_log::say(&format!("editor launch: the folders of a closed window could not be forgotten: {error}"));
         }
         crate::runtime_manager::forget_editor_window_process(&self.editor_windows_dir(), window);
+        self.editor_note_window_workspace_file(window, None);
     }
 
     /// Where the process of each editor window's extensions is kept: beside the handoff files, outside every workspace folder.
     fn editor_windows_dir(&self) -> std::path::PathBuf {
         crate::editor_launch::handoff_dir(&self.studio_config_dir()).join("windows")
+    }
+
+    /// Keeps (or, with None, removes) the workspace file of an editor window, for workspaces.json.
+    pub(crate) fn editor_note_window_workspace_file(&self, window: &str, file: Option<&str>) {
+        if let Err(error) = crate::runtime_manager::note_editor_window_workspace_file(&self.editor_windows_dir(), window, file) {
+            crate::studio_log::say(&format!("editor launch: the workspace file of window {window} could not be kept: {error}"));
+        }
     }
 
     /// Keeps the process of a window's extensions, so the window's lists can be dropped once it has ended (second audit 2026-11-20).
@@ -2854,6 +2853,9 @@ impl ManagerService {
             &|name| counts.get(name).copied().flatten(),
             &|name| projects.iter().find(|(workspace, _)| workspace == name).map(|(_, paths)| paths.clone()).unwrap_or_default(),
         );
+        let rows = crate::workspaces_file::with_workspace_files(rows, &|window| {
+            crate::runtime_manager::editor_window_workspace_file(&self.editor_windows_dir(), window)
+        });
         if let Err(error) = crate::workspaces_file::write_file(&crate::editor_launch::handoff_dir(&self.studio_config_dir()), &rows) {
             crate::studio_log::say(&format!("editor launch: workspaces.json could not be written: {error}"));
         }
@@ -8778,6 +8780,12 @@ fn read_engine_agents(body: &serde_json::Value) -> Option<u32> {
         .and_then(|count| u32::try_from(count).ok())
 }
 
+/// What `health_check` says of the engine's own workspace, from its body: `workspace.healthy`. Pure.
+fn read_engine_workspace_healthy(body: &serde_json::Value) -> Option<bool> {
+    body.pointer("/data/workspace/healthy")
+        .and_then(serde_json::Value::as_bool)
+}
+
 /// One engine's reading of `health_check`: its version, its start and its agent count. A field is None where the engine did not
 /// answer or does not say it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -8785,6 +8793,7 @@ pub(crate) struct EngineReading {
     pub(crate) version: Option<String>,
     pub(crate) started_at: Option<String>,
     pub(crate) agents: Option<u32>,
+    pub(crate) workspace_healthy: Option<bool>,
 }
 
 /// The engines one reading asks: every server with an address and a token. Pure.
@@ -8807,7 +8816,7 @@ pub(crate) fn read_engine_readings(targets: &[(String, String, String)]) -> std:
                     call_tool_json(url, token, "health_check", serde_json::json!({}), 3)
                         .map(|body| {
                             let (version, started_at) = read_engine_version(&body);
-                            EngineReading { version, started_at, agents: read_engine_agents(&body) }
+                            EngineReading { version, started_at, agents: read_engine_agents(&body), workspace_healthy: read_engine_workspace_healthy(&body) }
                         })
                         .unwrap_or_default()
                 });
@@ -8833,12 +8842,26 @@ pub(crate) fn engine_version_rows(servers: &[ManagedDeployServer], readings: &st
         .collect()
 }
 
+/// The readability row of each server, from the kept readings of the engines: an engine that says `workspace.healthy` gives
+/// that value, one with no reading or that says nothing reads true. A server with no address or no token is left out. Pure.
+pub(crate) fn readability_readings(servers: &[ManagedDeployServer], readings: &std::collections::BTreeMap<String, EngineReading>) -> Vec<(String, bool)> {
+    servers
+        .iter()
+        .filter(|server| !server.url.is_empty() && !server.token.is_empty())
+        .map(|server| {
+            let healthy = readings
+                .get(&server.workspace_name)
+                .and_then(|reading| reading.workspace_healthy)
+                .unwrap_or(true);
+            (server.workspace_name.clone(), healthy)
+        })
+        .collect()
+}
+
 /// Can the resident READ its own workspace? Its own `workspace.healthy`.
 ///
-/// ONE implementation, asked by two cadences — the deep canary every five
-/// minutes and the readability timer every five seconds. Measured against the
-/// twenty-nine project workspace: twenty milliseconds, process start included,
-/// which is why the fast cadence costs nothing worth counting.
+/// Asked by the deep canary every five minutes. The readability tick no longer
+/// asks it: it reads the readings the reading thread keeps (`readability_readings`).
 fn workspace_readable_probe(url: &str, token: &str) -> bool {
     call_tool_json(url, token, "health_check", serde_json::json!({}), 5)
         .ok()
@@ -12159,6 +12182,40 @@ mod tests {
         assert_eq!(row("beta").started_at.as_deref(), Some("2026-12-02T10:00:00Z"));
     }
 
+    #[test]
+    fn the_readability_readings_come_from_the_engines_kept_readings_and_ask_no_engine() {
+        let (alpha_url, alpha_hits) = engine_counting(r#"{"success":true,"data":{"version":"4.6.1","agents":2,"workspace":{"healthy":false}}}"#);
+        let (beta_url, beta_hits) = engine_counting(r#"{"success":true,"data":{"version":"4.6.2","agents":5}}"#);
+        let mut alpha = ws_server("alpha-id", "alpha", 0, "t", &[]);
+        alpha.url = alpha_url;
+        let mut beta = ws_server("beta-id", "beta", 0, "t", &[]);
+        beta.url = beta_url;
+        let mut gamma = ws_server("gamma-id", "gamma", 0, "t", &[]);
+        gamma.url = String::new();
+        let servers = vec![alpha, beta, gamma];
+
+        let readings = read_engine_readings(&engine_targets(&servers));
+        let before = (
+            alpha_hits.load(std::sync::atomic::Ordering::SeqCst),
+            beta_hits.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        let rows = readability_readings(&servers, &readings);
+
+        assert_eq!(
+            rows,
+            vec![("alpha".to_string(), false), ("beta".to_string(), true)],
+            "an engine saying workspace.healthy false reads false, one saying nothing reads true, a server without url is left out"
+        );
+        assert_eq!(
+            (
+                alpha_hits.load(std::sync::atomic::Ordering::SeqCst),
+                beta_hits.load(std::sync::atomic::Ordering::SeqCst),
+            ),
+            before,
+            "readability_readings asked no engine: the hit counts are unchanged"
+        );
+    }
+
     /// A stand-in engine that accepts a connection and never answers: it holds each connection for a minute.
     fn engine_hanging() -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -13051,6 +13108,31 @@ mod tests {
             .find(|row| row["name"] == "shop")
             .expect("a row for shop");
         assert_eq!(row["windows"], serde_json::json!([]), "the forgotten window is no longer named");
+    }
+
+    /// Instruction 1 of 28i-C2-arch-6 (studio): a window launched with a workspace file shows it in its workspaces.json row, and one without shows none.
+    #[test]
+    fn a_window_launched_with_a_workspace_file_shows_it_in_its_workspaces_row_and_one_without_shows_none() {
+        let dir = unique_tempdir("workspace-file-row");
+        let service = service_over(&dir);
+        service.editor_remember_folders("shop", "w1", &["/tmp/a".to_string()]);
+        service.editor_remember_folders("mart", "w2", &["/tmp/b".to_string()]);
+        let with_file: Vec<String> = ["jawata-studio", "--editor-folder", "/tmp/a", "--editor-window", "w1", "--editor-workspace-file", "/home/h/proj.code-workspace"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let without_file: Vec<String> = ["jawata-studio", "--editor-folder", "/tmp/b", "--editor-window", "w2"].iter().map(|s| s.to_string()).collect();
+        crate::editor_launch::note_launch_workspace_file(&service, &with_file, "w1", 5);
+        crate::editor_launch::note_launch_workspace_file(&service, &without_file, "w2", 6);
+        service.editor_sweep_ended_windows();
+        let path = crate::editor_launch::handoff_dir(&service.studio_config_dir()).join("workspaces.json");
+        let text = fs::read_to_string(&path).expect("the sweep wrote workspaces.json");
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let rows = value["workspaces"].as_array().unwrap();
+        let shop = rows.iter().find(|row| row["name"] == "shop").expect("a row for shop");
+        let mart = rows.iter().find(|row| row["name"] == "mart").expect("a row for mart");
+        assert_eq!(shop["workspaceFile"], "/home/h/proj.code-workspace", "the row of the window that sent a workspace file names it");
+        assert!(mart.get("workspaceFile").is_none(), "the row of a window that sent none has no workspaceFile key: {mart}");
     }
 
     /// Claude Code installed (its `.claude` folder exists): every jawata entry in the settings file names a program in the hooks home, and the six roles each have one.

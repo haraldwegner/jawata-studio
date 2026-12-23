@@ -14,6 +14,19 @@ pub struct WorkspaceRow {
     /// The workspace's absolute folder paths: the union of its open windows' lists, else the folders registered for it.
     #[serde(default)]
     pub folders: Vec<String>,
+    /// The workspace file (`vscode.workspace.workspaceFile`) of the first window of `windows` that sent one; absent when none did.
+    #[serde(rename = "workspaceFile", default, skip_serializing_if = "Option::is_none")]
+    pub workspace_file: Option<String>,
+}
+
+/// Sets each row's workspace file to the first file its windows (in their order) send; a row none of whose windows sent one has none.
+pub fn with_workspace_files(rows: Vec<WorkspaceRow>, file_of_window: &dyn Fn(&str) -> Option<String>) -> Vec<WorkspaceRow> {
+    rows.into_iter()
+        .map(|row| {
+            let workspace_file = row.windows.iter().find_map(|window| file_of_window(window));
+            WorkspaceRow { workspace_file, ..row }
+        })
+        .collect()
 }
 
 /// Where a workspace stands for one VS Code window.
@@ -92,7 +105,7 @@ pub fn read_rows(
             let windows = windows_of(&entry.path());
             let count = agents(&name);
             let folders = if windows.is_empty() { registered(&name) } else { folders_of(&entry.path(), &windows) };
-            WorkspaceRow { name, running: is_running, windows, agents: count, folders }
+            WorkspaceRow { name, running: is_running, windows, agents: count, folders, workspace_file: None }
         })
         .collect();
     rows.sort_by(|a, b| a.name.cmp(&b.name));
@@ -171,8 +184,8 @@ mod tests {
     fn written_rows_read_back_equal_and_a_second_write_replaces_the_first_without_a_temporary_file() {
         let handoff = scratch("write").join("handoff");
         let first = vec![
-            WorkspaceRow { name: "alpha".into(), running: true, windows: vec!["w1".into()], agents: Some(3), folders: vec![] },
-            WorkspaceRow { name: "beta".into(), running: false, windows: vec![], agents: None, folders: vec![] },
+            WorkspaceRow { name: "alpha".into(), running: true, windows: vec!["w1".into()], agents: Some(3), folders: vec![], workspace_file: None },
+            WorkspaceRow { name: "beta".into(), running: false, windows: vec![], agents: None, folders: vec![], workspace_file: None },
         ];
         write_file(&handoff, &first).unwrap();
 
@@ -182,7 +195,7 @@ mod tests {
         let read_back: Vec<WorkspaceRow> = serde_json::from_value(value["workspaces"].clone()).unwrap();
         assert_eq!(read_back, first);
 
-        let second = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None, folders: vec![] }];
+        let second = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None, folders: vec![], workspace_file: None }];
         write_file(&handoff, &second).unwrap();
         let text = fs::read_to_string(handoff.join("workspaces.json")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -241,7 +254,7 @@ mod tests {
     #[test]
     fn a_workspace_without_an_agent_answer_is_written_as_null_and_read_back_as_none() {
         let handoff = scratch("nulls").join("handoff");
-        let rows = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None, folders: vec![] }];
+        let rows = vec![WorkspaceRow { name: "gamma".into(), running: false, windows: vec![], agents: None, folders: vec![], workspace_file: None }];
         write_file(&handoff, &rows).unwrap();
 
         let text = fs::read_to_string(handoff.join("workspaces.json")).unwrap();

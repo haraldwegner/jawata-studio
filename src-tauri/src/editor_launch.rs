@@ -51,6 +51,30 @@ pub const EDITOR_PID_ARG: &str = "--editor-pid";
 /// window sent last even when two launches arrive swapped (third audit 2026-11-20, finding E).
 pub const EDITOR_SEQ_ARG: &str = "--editor-seq";
 
+/// The argument the chat passes with the window's workspace file (`vscode.workspace.workspaceFile`), only when the window has one.
+pub const EDITOR_WORKSPACE_FILE_ARG: &str = "--editor-workspace-file";
+
+/// The workspace file a launch names with `--editor-workspace-file`, or none; a value that is empty or another flag names none.
+pub fn editor_workspace_file<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().skip(1).map(|a| a.as_ref().to_string()).collect();
+    args.iter()
+        .position(|a| a == EDITOR_WORKSPACE_FILE_ARG)
+        .and_then(|at| args.get(at + 1))
+        .filter(|v| !v.is_empty() && !v.starts_with("--"))
+        .cloned()
+}
+
+/// Notes the window's workspace file from a launch: the file the launch names, or none, for the window's latest launch only.
+pub fn note_launch_workspace_file(host: &dyn EditorHost, argv: &[String], window: &str, launch: u64) {
+    if !window.is_empty() && launch != 0 {
+        with_launch_table(|| host.note_window_workspace_file(window, editor_workspace_file(argv).as_deref()));
+    }
+}
+
 /// The argument the chat passes with the plans folder chosen for a launch's workspace.
 pub const PLANS_FOLDER_ARG: &str = "--plans-folder";
 
@@ -384,6 +408,8 @@ pub trait EditorHost {
     fn window_folders(&self, workspace: &str, window: &str) -> Option<Vec<String>>;
     /// Forgets a window that closed or holds no folder, in every workspace. A host that keeps no record does nothing.
     fn forget_window(&self, _window: &str) {}
+    /// Records (or, with None, clears) the workspace file of one editor window. A host that keeps no record does nothing.
+    fn note_window_workspace_file(&self, _window: &str, _file: Option<&str>) {}
     /// Starts a workspace by the start path the studio already has.
     fn start(&self, workspace: &str) -> Result<(), String>;
     /// Whether the studio is set to run a managed engine that is not installed (yet): the one condition under which a
@@ -935,6 +961,9 @@ impl EditorHost for crate::manager_service::ManagerService {
     fn forget_window(&self, window: &str) {
         self.editor_forget_window(window);
     }
+    fn note_window_workspace_file(&self, window: &str, file: Option<&str>) {
+        self.editor_note_window_workspace_file(window, file);
+    }
     fn start(&self, workspace: &str) -> Result<(), String> {
         self.editor_start_workspace(workspace)
     }
@@ -997,6 +1026,7 @@ pub fn handle_editor_launch<R: Runtime>(app: &AppHandle<R>, argv: &[String]) -> 
     if let (false, true, Some(pid)) = (named.is_empty(), launch != 0, editor_pid(argv)) {
         with_launch_table(|| app.state::<AppState>().manager_service.editor_note_window_process(&named, pid));
     }
+    note_launch_workspace_file(&app.state::<AppState>().manager_service, argv, &named, launch);
     let plans_folder = editor_plans_folder(argv);
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("editor-launch".into()).spawn(move || {
@@ -1393,6 +1423,74 @@ mod tests {
         let read: Handoff = serde_json::from_str(older).unwrap();
         assert_eq!(read.workspace, "shop");
         assert_eq!(serde_json::to_value(&read).unwrap()["projectMarkers"], serde_json::json!([]), "an older file reads with an empty list");
+    }
+
+    /// A host that records each workspace file it is told of and answers nothing else.
+    #[derive(Default)]
+    struct RecordingHost {
+        noted: RefCell<Vec<(String, Option<String>)>>,
+    }
+
+    impl EditorHost for RecordingHost {
+        fn handoff_dir(&self) -> PathBuf {
+            PathBuf::new()
+        }
+        fn workspaces(&self) -> Vec<(String, Vec<String>)> {
+            Vec::new()
+        }
+        fn scan_folder(&self, _folder: &str) -> Result<Vec<WorkspaceProjectCandidate>, String> {
+            Err("no scans".into())
+        }
+        fn add_projects(&self, _workspace: &str, _projects: &[WorkspaceProjectCandidate]) -> Result<Vec<String>, String> {
+            Ok(vec![])
+        }
+        fn window_folders(&self, _workspace: &str, _window: &str) -> Option<Vec<String>> {
+            None
+        }
+        fn start(&self, _workspace: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn engine_missing(&self) -> bool {
+            false
+        }
+        fn readiness(&self, _workspace: &str) -> Readiness {
+            Readiness::Waiting
+        }
+        fn endpoint(&self, _workspace: &str) -> Result<(String, String), String> {
+            Err("no endpoint".into())
+        }
+        fn set_plans_folder(&self, _workspace: &str, _folder: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn note_window_workspace_file(&self, window: &str, file: Option<&str>) {
+            self.noted.borrow_mut().push((window.to_string(), file.map(str::to_string)));
+        }
+    }
+
+    /// Instruction 1 of 28i-C2-arch-6 (studio): a launch numbered 0 notes no workspace file, a later launch with the argument notes its path,
+    /// and a later launch without the argument clears it.
+    #[test]
+    fn a_launch_numbered_zero_notes_no_workspace_file_and_a_later_launch_without_the_argument_clears_it() {
+        let host = RecordingHost::default();
+        let with_file = strings(&["jawata-studio", "--editor-window", "w1", "--editor-workspace-file", "/home/h/proj.code-workspace"]);
+        let without_file = strings(&["jawata-studio", "--editor-window", "w1"]);
+
+        note_launch_workspace_file(&host, &with_file, "w1", 0);
+        assert!(host.noted.borrow().is_empty(), "a launch numbered 0 notes nothing");
+
+        note_launch_workspace_file(&host, &with_file, "w1", 7);
+        assert_eq!(
+            *host.noted.borrow(),
+            vec![("w1".to_string(), Some("/home/h/proj.code-workspace".to_string()))],
+            "a later launch with the argument notes its path, once"
+        );
+
+        note_launch_workspace_file(&host, &without_file, "w1", 8);
+        assert_eq!(host.noted.borrow().last(), Some(&("w1".to_string(), None)), "a later launch without the argument clears the file");
+
+        let before = host.noted.borrow().len();
+        note_launch_workspace_file(&host, &with_file, "", 9);
+        assert_eq!(host.noted.borrow().len(), before, "a window with no name notes none");
     }
 
     // ----- the rule, run against a fake studio -----

@@ -662,6 +662,36 @@ pub fn note_editor_window_process(windows_dir: &std::path::Path, window: &str, p
     std::fs::write(window_process_file(windows_dir, window), noted)
 }
 
+/// The file in `windows_dir` that keeps the workspace file of an editor window, `<window>.workspace`.
+fn window_workspace_path(windows_dir: &std::path::Path, window: &str) -> std::path::PathBuf {
+    windows_dir.join(window_file(window).replace(".txt", ".workspace"))
+}
+
+/// Keeps the workspace file of an editor window in `windows_dir`, replacing what was kept; with None it removes what was kept.
+pub fn note_editor_window_workspace_file(windows_dir: &std::path::Path, window: &str, file: Option<&str>) -> std::io::Result<()> {
+    let path = window_workspace_path(windows_dir, window);
+    match file {
+        Some(file) => {
+            std::fs::create_dir_all(windows_dir)?;
+            std::fs::write(path, file)
+        }
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The workspace file kept for an editor window in `windows_dir`; none when nothing is kept, the file is blank, or the window has no name.
+pub fn editor_window_workspace_file(windows_dir: &std::path::Path, window: &str) -> Option<String> {
+    if window.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(window_workspace_path(windows_dir, window)).ok()?;
+    let file = text.trim();
+    (!file.is_empty()).then(|| file.to_string())
+}
+
 /// Removes the kept process of a window that said it closed.
 pub fn forget_editor_window_process(windows_dir: &std::path::Path, window: &str) {
     let _ = std::fs::remove_file(window_process_file(windows_dir, window));
@@ -692,6 +722,7 @@ pub fn sweep_ended_editor_windows(windows_dir: &std::path::Path, workspace_root:
         }
         if forget_editor_window(workspace_root, &window).is_ok() {
             let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(window_workspace_path(windows_dir, &window));
             ended.push(window);
         }
     }
@@ -2810,6 +2841,30 @@ mod tests {
         assert_eq!(list(&wb, "open").as_deref(), Some("/work"), "CONTROL: an open window's list was dropped");
         assert_eq!(list(&wb, "older-extension").as_deref(), Some("/kept"), "CONTROL: a window whose process was never kept was dropped");
         assert!(sweep_ended_editor_windows(&windows, &workspaces, |pid, _: Option<&str>| pid == 8).is_empty(), "a second sweep found the same window again");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Instruction 1 of 28i-C2-arch-6 (studio): a window's workspace file is kept, replaced, removed on None, and dropped with the window's ended process.
+    #[test]
+    fn a_window_workspace_file_is_kept_replaced_removed_and_dropped_with_an_ended_window() {
+        let root = TestDir::new("jawata-editor-workspace-file");
+        let (workspaces, windows) = (root.join("workspaces"), root.join("windows"));
+        std::fs::create_dir_all(&workspaces).unwrap();
+
+        note_editor_window_workspace_file(&windows, "w1", Some("/a.code-workspace")).unwrap();
+        assert_eq!(editor_window_workspace_file(&windows, "w1").as_deref(), Some("/a.code-workspace"), "the kept file is read back");
+
+        note_editor_window_workspace_file(&windows, "w1", Some("/b.code-workspace")).unwrap();
+        assert_eq!(editor_window_workspace_file(&windows, "w1").as_deref(), Some("/b.code-workspace"), "a second file replaces the first");
+
+        note_editor_window_workspace_file(&windows, "w1", None).unwrap();
+        assert_eq!(editor_window_workspace_file(&windows, "w1"), None, "no file removes the kept one");
+
+        note_editor_window_workspace_file(&windows, "w1", Some("/c.code-workspace")).unwrap();
+        note_editor_window_process(&windows, "w1", 7, None).unwrap();
+        let ended = sweep_ended_editor_windows(&windows, &workspaces, |_, _: Option<&str>| false);
+        assert_eq!(ended, vec!["w1".to_string()], "the window's process ended");
+        assert_eq!(editor_window_workspace_file(&windows, "w1"), None, "an ended window's workspace file is dropped");
         let _ = std::fs::remove_dir_all(&root);
     }
 
