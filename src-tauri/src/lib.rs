@@ -23,7 +23,7 @@ mod door;
 mod routes_file;
 mod studio_door;
 mod door_calls;
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(windows), feature = "offline-door"))]
 mod door_calls_offline;
 mod editor_launch;
 mod workspaces_file;

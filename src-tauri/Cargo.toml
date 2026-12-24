@@ -48,6 +48,11 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
 
+# 28l S5 (C3 fix): the tests of src/door_calls_offline.rs must run with no network, so they are compiled only with this feature;
+# the row door-net-test-locked of jawata-commands.md turns it on, a plain `cargo test` (the gates' workspace run included) does not.
+[features]
+offline-door = []
+
 # 28k Stage 20: the test that the copy of the engine's note fixtures is byte-identical checks sha256 sums.
 [dev-dependencies]
 # 28h S15 slice 2: the canary round is run for real against a mock app, so the link from the round to the seat
