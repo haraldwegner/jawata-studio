@@ -35,6 +35,8 @@ mod fleet_start;
 mod host_port;
 mod engine_calls;
 mod after_call;
+mod host_actions;
+pub use host_actions::{QuitAction, QuitPromptContext};
 
 /// Represents the overall state of the manager, including settings, projects, and runtime statuses.
 #[derive(Debug, Clone, Serialize)]

@@ -131,24 +131,35 @@ fn the_staggered_start_is_async_because_it_sleeps() {
     );
 }
 
-/// Methods `manager_service.rs` declares blocking, by their own doc comment.
+/// Methods the manager object declares blocking, by their own doc comment, in `manager_service.rs` and in every file
+/// of `manager_service/`.
 fn methods_marked_blocking() -> Vec<String> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/manager_service.rs");
-    let src = fs::read_to_string(&p).unwrap_or_else(|e| panic!("cannot read: {e}"));
-    let lines: Vec<&str> = src.lines().collect();
-    let mut marked = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        if !line.contains("must never be called from the main thread") {
-            continue;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("manager_service.rs")];
+    let folder = root.join("manager_service");
+    for entry in fs::read_dir(&folder).unwrap_or_else(|e| panic!("cannot read {}: {e}", folder.display())) {
+        let path = entry.unwrap_or_else(|e| panic!("cannot list {}: {e}", folder.display())).path();
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
         }
-        // the next `pub fn` below the marker is the method it describes
-        for probe in lines.iter().skip(i) {
-            let t = probe.trim_start();
-            if let Some(rest) = t.strip_prefix("pub fn ") {
-                if let Some(name) = rest.split('(').next() {
-                    marked.push(name.to_string());
+    }
+    let mut marked = Vec::new();
+    for p in files {
+        let src = fs::read_to_string(&p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()));
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.contains("must never be called from the main thread") {
+                continue;
+            }
+            // the next `pub fn` below the marker is the method it describes
+            for probe in lines.iter().skip(i) {
+                let t = probe.trim_start();
+                if let Some(rest) = t.strip_prefix("pub fn ") {
+                    if let Some(name) = rest.split('(').next() {
+                        marked.push(name.to_string());
+                    }
+                    break;
                 }
-                break;
             }
         }
     }
@@ -173,7 +184,13 @@ fn calls_outside_a_spawn(body: &str, method: &str) -> bool {
     let mut depth: i32 = 0;
     let mut spawn_depth: Option<i32> = None;
     for line in body.lines() {
-        if spawn_depth.is_none() && (line.contains("thread::spawn") || line.contains("spawn(")) {
+        // `in_background(` and `on_blocking_thread(` are the commands' own helpers: each hands its closure to another thread
+        if spawn_depth.is_none()
+            && (line.contains("thread::spawn")
+                || line.contains("spawn(")
+                || line.contains("in_background(")
+                || line.contains("on_blocking_thread("))
+        {
             spawn_depth = Some(depth);
         }
         if spawn_depth.is_none() && line.contains(&needle) {
@@ -289,5 +306,59 @@ fn the_spawn_control_the_blocking_check_needs() {
         !calls_outside_a_spawn(spawned, "sync_releases_now"),
         "a call inside a spawned closure runs on another thread and must NOT be \
          flagged — this is update_settings, which is correct code"
+    );
+}
+
+#[test]
+fn the_blocking_marker_sees_the_moved_calls() {
+    // S4 moved the blocking calls out of the command bodies into manager methods
+    // of `manager_service/after_call.rs`. A marker read only from
+    // `manager_service.rs` stops seeing a sync command that calls one of them.
+    let marked = methods_marked_blocking();
+    for name in [
+        // the marker at manager_service.rs:708 stands above `sync_releases_throttled`, not above `sync_releases_now`
+        "sync_releases_throttled",
+        "start_all_runtimes",
+        "resync_releases_now",
+        "check_for_newer_engine_now",
+        "start_all_runtimes_and_ask_canary",
+        "reload_all_runtimes_and_ask_canary",
+    ] {
+        assert!(
+            marked.iter().any(|m| m == name),
+            "`{name}` blocks and must carry the marker; the marked methods are {marked:?}"
+        );
+    }
+}
+
+#[test]
+fn the_wrapper_control_the_blocking_check_needs() {
+    // Both directions again, for the helpers the commands hand their work to.
+    let direct = r#"
+    state.manager_service.resync_releases_now();
+    Ok(dashboard)
+"#;
+    assert!(
+        calls_outside_a_spawn(direct, "resync_releases_now"),
+        "a call made straight from the command body must be flagged"
+    );
+
+    let in_background = r#"
+    if release_repo_changed {
+        in_background(app, |manager| manager.resync_releases_now());
+    }
+    Ok(dashboard)
+"#;
+    assert!(
+        !calls_outside_a_spawn(in_background, "resync_releases_now"),
+        "a call handed to `in_background` runs on a thread of its own and must NOT be flagged"
+    );
+
+    let on_blocking = r#"
+    on_blocking_thread(app, "failed", |manager| manager.resync_releases_now()).await
+"#;
+    assert!(
+        !calls_outside_a_spawn(on_blocking, "resync_releases_now"),
+        "a call handed to `on_blocking_thread` runs on a blocking worker and must NOT be flagged"
     );
 }

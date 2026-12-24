@@ -9,24 +9,9 @@ use crate::{
     runtime_manager::RuntimeStatusRecord,
     AppState,
 };
-use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuitPromptContext {
-    pub running_services: usize,
-    pub tray_enabled: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum QuitAction {
-    Cancel,
-    HideToTray,
-    StopAndQuit,
-    Quit,
-}
+pub use crate::manager_service::{QuitAction, QuitPromptContext};
 
 /// Runs `work` on a blocking worker with the manager object, so a command that waits on an engine never holds the
 /// thread a person is looking at. A worker that panics is the page's `Err("<failure>: <why>")`, never a command that
@@ -54,12 +39,13 @@ fn in_background<R: tauri::Runtime>(
 
 /// The questions that wait for an answer: a jawata workspace holds only some of an editor workspace's projects.
 #[tauri::command]
-pub fn editor_update_prompts() -> Vec<crate::editor_launch::UpdatePrompt> {
-    crate::editor_launch::book().list()
+pub fn editor_update_prompts(state: State<'_, AppState>) -> Vec<crate::editor_launch::UpdatePrompt> {
+    state.manager_service.editor_update_prompts()
 }
 
 /// "Update workspace" (`update` true) or "Not now". Returns at once: the answer runs on a thread of its own, because
 /// adding projects and waiting for the resident takes as long as the resident does.
+// Exception (S4 G3a): `answer_in_background` takes the application handle and belongs to the host side, so this stays a delegation to it.
 #[tauri::command]
 pub fn answer_editor_update(app: AppHandle, id: String, update: bool) -> Result<(), String> {
     crate::editor_launch::answer_in_background(&app, &id, update)
@@ -289,19 +275,10 @@ pub fn delete_all_projects(state: State<'_, AppState>) -> Result<ManagerDashboar
 /// is rebuilt for the caller.
 #[tauri::command]
 pub fn set_autostart_on_boot(
-    app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<ManagerDashboard, String> {
-    use tauri_plugin_autostart::ManagerExt;
-    state.manager_service.set_autostart_on_boot(enabled)?;
-    let autolaunch = app.autolaunch();
-    if enabled {
-        autolaunch.enable().map_err(|error| error.to_string())?;
-    } else {
-        autolaunch.disable().map_err(|error| error.to_string())?;
-    }
-    state.manager_service.load_dashboard()
+    state.manager_service.apply_autostart_on_boot(enabled)
 }
 
 /// studio#27: `async` is load-bearing, not decoration.
@@ -450,45 +427,12 @@ pub async fn deploy_seats(app: tauri::AppHandle) -> Result<DeployToAgentsResult,
 
 #[tauri::command]
 pub fn get_quit_prompt_context(state: State<'_, AppState>) -> Result<QuitPromptContext, String> {
-    Ok(QuitPromptContext {
-        running_services: state.manager_service.running_services_count(),
-        tray_enabled: state.manager_service.is_system_tray_enabled(),
-    })
+    Ok(state.manager_service.quit_prompt_context())
 }
 
 #[tauri::command]
-pub fn perform_quit_action(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    action: QuitAction,
-) -> Result<(), String> {
-    match action {
-        QuitAction::Cancel => Ok(()),
-        QuitAction::HideToTray => {
-            let window = app
-                .get_webview_window("main")
-                .ok_or_else(|| "Main window not found".to_string())?;
-            window.hide().map_err(|error| error.to_string())?;
-            Ok(())
-        }
-        QuitAction::StopAndQuit => {
-            if state.manager_service.has_running_services() {
-                state.manager_service.stop_all_runtimes()?;
-            }
-            app.exit(0);
-            Ok(())
-        }
-        QuitAction::Quit => {
-            // Sprint 16 (bugs.md #13): residents are manager-owned — no
-            // quit path may orphan them. Best-effort: a stop failure is
-            // logged by the service layer and never blocks the exit.
-            if state.manager_service.has_running_services() {
-                let _ = state.manager_service.stop_all_runtimes();
-            }
-            app.exit(0);
-            Ok(())
-        }
-    }
+pub fn perform_quit_action(state: State<'_, AppState>, action: QuitAction) -> Result<(), String> {
+    state.manager_service.perform_quit(action)
 }
 
 // ===== Sprint 28b (D2 / D6 / D10): the field view + the seat lane =====
@@ -597,30 +541,11 @@ pub async fn engine_versions(app: tauri::AppHandle) -> Result<Vec<crate::manager
     Ok(app.state::<AppState>().manager_service.engine_versions_view())
 }
 
-/// What the page is told when a brain's login, started from it, ended in failure.
-#[derive(Clone, serde::Serialize)]
-struct BrainLoginFailed {
-    brain: String,
-    why: String,
-}
-
 /// Connects a brain that is not logged in: starts the login command the ENGINE names for it, which opens the browser. The studio does not
 /// pick the command itself (the roster is the engine's), and a brain the engine does not know is refused by name.
 #[tauri::command]
 pub async fn brain_connect(app: tauri::AppHandle, brain: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let servers = app.state::<AppState>().manager_service.knowledge_servers();
-        let status = crate::manager_service::engine_brain_status(&servers, std::slice::from_ref(&brain))?;
-        let Some(found) = status.into_iter().next() else {
-            return Err(format!("the engine does not know a brain called {brain}"));
-        };
-        let (told, label) = (app.clone(), brain.clone());
-        crate::brains::connect(&found.login_command, move |why| {
-            let _ = tauri::Emitter::emit(&told, "jawata://brain-login-failed", BrainLoginFailed { brain: label, why });
-        })
-    })
-    .await
-    .map_err(|e| format!("connect failed: {e}"))?
+    on_blocking_thread(app, "connect failed", move |manager| manager.connect_brain(&brain)).await
 }
 
 /// One test run through a brain, as the engine runs it (it answers one word, in an empty folder), so a brain or model is chosen only once it

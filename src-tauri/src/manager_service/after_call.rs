@@ -6,6 +6,7 @@ use super::{ManagerDashboard, ManagerService, RuntimeStatusRecord};
 
 impl ManagerService {
     /// The fleet start, then a canary round asked for whatever the start answered.
+    /// Blocks; must never be called from the main thread.
     pub fn start_all_runtimes_and_ask_canary(&self) -> Result<ManagerDashboard, String> {
         let started = self.start_all_runtimes();
         crate::request_canary_round();
@@ -20,6 +21,7 @@ impl ManagerService {
     }
 
     /// The fleet reload, then a canary round asked for whatever the reload answered.
+    /// Blocks; must never be called from the main thread.
     pub fn reload_all_runtimes_and_ask_canary(&self) -> Result<ManagerDashboard, String> {
         let reloaded = self.reload_all_runtimes();
         crate::request_canary_round();
@@ -50,6 +52,7 @@ impl ManagerService {
     }
 
     /// The throttled release check that follows a stop or a reload, announced by its outcome.
+    /// Blocks; must never be called from the main thread.
     pub fn check_for_newer_engine_now(&self) {
         self.announce_release_outcome(
             self.sync_releases_throttled(std::time::Duration::from_secs(600)),
@@ -58,6 +61,7 @@ impl ManagerService {
     }
 
     /// The release re-poll that follows a change of the release repository, announced by its outcome.
+    /// Blocks; must never be called from the main thread.
     pub fn resync_releases_now(&self) {
         self.announce_release_outcome(self.sync_releases_now(), "release re-poll failed");
     }
