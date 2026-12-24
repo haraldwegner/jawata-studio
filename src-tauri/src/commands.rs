@@ -41,6 +41,15 @@ async fn on_blocking_thread<R: tauri::Runtime, T: Send + 'static>(
         .map_err(|e| format!("{failure}: {e}"))?
 }
 
+/// Runs `work` on a thread of its own with the manager object and answers at once: the follow-up of a command that
+/// nobody waits for (a release check, a model warm-up).
+fn in_background<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    work: impl FnOnce(&crate::manager_service::ManagerService) + Send + 'static,
+) {
+    std::thread::spawn(move || work(&app.state::<AppState>().manager_service));
+}
+
 // ===== Sprint 28h Stage 21 (j): the editor's partly matching workspace =====
 
 /// The questions that wait for an answer: a jawata workspace holds only some of an editor workspace's projects.
@@ -224,11 +233,8 @@ pub fn delete_project(
 /// mechanically what a comment could only ask of a reader.
 #[tauri::command]
 pub async fn start_all_runtimes(state: State<'_, AppState>) -> Result<ManagerDashboard, String> {
-    let dashboard = state.manager_service.start_all_runtimes();
-    // studio#21: residents just changed state — ask the canary now instead of
-    // wearing a verdict from before they existed.
-    crate::request_canary_round();
-    dashboard
+    // studio#21: residents just changed state; the manager asks the canary after the start.
+    state.manager_service.start_all_runtimes_and_ask_canary()
 }
 
 /// The page's Start workspace and Start selected (C1.1-4 F4): the workspaces named, through the one start path. It is async
@@ -247,31 +253,15 @@ pub fn fleet_start_running(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.manager_service.fleet_start_running())
 }
 
-/// His word, 2026-10-27: "It should search for a new version if you stop or reload." The same release check as at
-/// start, off the UI thread (a download once froze the window), skipped when one ran in the last ten minutes. A newer
-/// engine is tried against what this studio expects before it replaces the working one, and it takes effect at the
-/// next start.
-fn check_for_newer_engine(app: tauri::AppHandle) {
-    std::thread::spawn(move || {
-        let state = app.state::<AppState>();
-        match state.manager_service.sync_releases_throttled(std::time::Duration::from_secs(600)) {
-            Ok(true) => {
-                let _ = tauri::Emitter::emit(&app, "jawata://settings-changed", ());
-            }
-            Ok(false) => {}
-            Err(error) => crate::studio_log::say(&format!("release check after stop or reload failed: {error}")),
-        }
-    });
-}
-
+/// His word, 2026-10-27: "It should search for a new version if you stop or reload." The release check runs off the
+/// UI thread (a download once froze the window).
 #[tauri::command]
 pub fn stop_all_runtimes(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<ManagerDashboard, String> {
-    let dashboard = state.manager_service.stop_all_runtimes();
-    crate::request_canary_round();   // studio#21
-    check_for_newer_engine(app);
+    let dashboard = state.manager_service.stop_all_runtimes_and_ask_canary();
+    in_background(app, |manager| manager.check_for_newer_engine_now());
     dashboard
 }
 
@@ -283,9 +273,8 @@ pub async fn reload_all_runtimes(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<ManagerDashboard, String> {
-    let dashboard = state.manager_service.reload_all_runtimes();
-    crate::request_canary_round();   // studio#21
-    check_for_newer_engine(app);
+    let dashboard = state.manager_service.reload_all_runtimes_and_ask_canary();
+    in_background(app, |manager| manager.check_for_newer_engine_now());
     dashboard
 }
 
@@ -363,20 +352,9 @@ pub fn update_settings(
     input: UpdateSettingsInput,
 ) -> Result<ManagerDashboard, String> {
     let (dashboard, release_repo_changed) = state.manager_service.update_settings(input)?;
-    // Sprint 28 (v3.6.2): a changed release repo still warrants a fresh check — but off
-    // the main thread. Doing it inline meant Save could block on a 112 MB download.
+    // Sprint 28 (v3.6.2): a changed release repo is checked again off the main thread; inline, Save blocked on a 112 MB download.
     if release_repo_changed {
-        let app_handle = app.clone();
-        std::thread::spawn(move || {
-            let state = app_handle.state::<AppState>();
-            match state.manager_service.sync_releases_now() {
-                Ok(true) => {
-                    let _ = tauri::Emitter::emit(&app_handle, "jawata://settings-changed", ());
-                }
-                Ok(false) => {}
-                Err(error) => crate::studio_log::say(&format!("release re-poll failed: {error}")),
-            }
-        });
+        in_background(app, |manager| manager.resync_releases_now());
     }
     Ok(dashboard)
 }
@@ -396,9 +374,7 @@ pub fn start_runtime(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<RuntimeStatusRecord, String> {
-    let started = state.manager_service.start_runtime(&project_id);
-    crate::request_canary_round();   // studio#21
-    started
+    state.manager_service.start_runtime_and_ask_canary(&project_id)
 }
 
 #[tauri::command]
@@ -408,7 +384,7 @@ pub fn stop_runtime(
     project_id: String,
 ) -> Result<RuntimeStatusRecord, String> {
     let stopped = state.manager_service.stop_runtime(&project_id);
-    check_for_newer_engine(app);
+    in_background(app, |manager| manager.check_for_newer_engine_now());
     stopped
 }
 
@@ -457,22 +433,10 @@ pub async fn deploy_to_agents(
     app: tauri::AppHandle,
     input: DeployToAgentsInput,
 ) -> Result<DeployToAgentsResult, String> {
-    let result = tauri::async_runtime::spawn_blocking({
-        let app = app.clone();
-        move || {
-            let state = app.state::<AppState>();
-            state.manager_service.deploy_to_agents(input)
-        }
-    })
-    .await
-    .map_err(|e| format!("the deploy stopped unexpectedly: {e}"))?;
+    let result = on_blocking_thread(app.clone(), "the deploy stopped unexpectedly", move |manager| manager.deploy_to_agents(input)).await;
     if result.is_ok() {
-        // 28h D57 (c): a deploy is where a brain's adapter arrives, so the engine is asked once for every chat brain's models; its catalogue
-        // keeps them, and the Seats page then starts nothing. The answer is not shown: a brain that could not be opened is asked again there.
-        let servers = app.state::<AppState>().manager_service.knowledge_servers();
-        std::thread::spawn(move || {
-            let _ = crate::manager_service::engine_models(&servers, None, 180);
-        });
+        // 28h D57 (c): a deploy is where a brain's adapter arrives, so the engine is asked once for every chat brain's models; the answer is not shown.
+        in_background(app, |manager| manager.warm_conversation_models());
     }
     result
 }
@@ -481,12 +445,7 @@ pub async fn deploy_to_agents(
 /// does not rewrite every client's MCP configuration or start a store load.
 #[tauri::command]
 pub async fn deploy_seats(app: tauri::AppHandle) -> Result<DeployToAgentsResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        state.manager_service.deploy_seats()
-    })
-    .await
-    .map_err(|e| format!("the seat deploy stopped unexpectedly: {e}"))?
+    on_blocking_thread(app, "the seat deploy stopped unexpectedly", |manager| manager.deploy_seats()).await
 }
 
 #[tauri::command]
@@ -578,8 +537,7 @@ pub fn forget_eclipse_workspace(state: State<'_, AppState>, path: String) -> Res
 /// every 5 seconds — it keeps at most one round queued behind the one running.
 #[tauri::command]
 pub fn field_status(state: State<'_, AppState>) -> Result<crate::field_view::FieldStatus, String> {
-    crate::request_canary_round();
-    Ok(state.manager_service.field_status())
+    Ok(state.manager_service.field_status_and_ask_canary())
 }
 
 /// Set one or both of the field switches for a workspace.
@@ -727,6 +685,20 @@ mod on_blocking_thread_tests {
             |manager| Ok(manager.knowledge_status_view().len()),
         ));
 
+        assert_eq!(got, Ok(1), "the worker asked the manager of the app state, which knows one workspace");
+    }
+
+    #[test]
+    fn in_background_hands_the_worker_the_manager_of_the_app_state() {
+        let mut fixture = EngineSwitch::new("in-background-manager");
+        let app = app_over(&mut fixture);
+        let (sender, receiver) = std::sync::mpsc::channel();
+
+        in_background(app.handle().clone(), move |manager| {
+            let _ = sender.send(manager.knowledge_status_view().len());
+        });
+
+        let got = receiver.recv_timeout(std::time::Duration::from_secs(10));
         assert_eq!(got, Ok(1), "the worker asked the manager of the app state, which knows one workspace");
     }
 

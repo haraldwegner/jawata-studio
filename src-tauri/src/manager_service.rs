@@ -34,6 +34,7 @@ mod own_engine;
 mod fleet_start;
 mod host_port;
 mod engine_calls;
+mod after_call;
 
 /// Represents the overall state of the manager, including settings, projects, and runtime statuses.
 #[derive(Debug, Clone, Serialize)]

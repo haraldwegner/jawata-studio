@@ -1277,8 +1277,35 @@ static CANARY_WAKE: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> =
     std::sync::OnceLock::new();
 
 pub(crate) fn request_canary_round() {
+    #[cfg(test)]
+    CANARY_REQUESTS_ON_THIS_THREAD.with(|count| count.set(count.get() + 1));
     if let Some(tx) = CANARY_WAKE.get() {
         let _ = tx.try_send(());
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static CANARY_REQUESTS_ON_THIS_THREAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often the canary was asked for a round on the calling thread: the seam a test of the manager reads, because a
+/// test thread of its own sees no other test's requests.
+#[cfg(test)]
+pub(crate) fn canary_requests_on_this_thread() -> usize {
+    CANARY_REQUESTS_ON_THIS_THREAD.with(|count| count.get())
+}
+
+#[cfg(test)]
+mod canary_counter_tests {
+    #[test]
+    fn after_call_canary_counter_counts_this_threads_requests() {
+        let before = crate::canary_requests_on_this_thread();
+
+        crate::request_canary_round();
+        crate::request_canary_round();
+
+        assert_eq!(crate::canary_requests_on_this_thread(), before + 2);
     }
 }
 
@@ -2820,7 +2847,10 @@ mod ui_thread_tests {
                 .find(|(_, name, _)| name == wanted)
                 .unwrap_or_else(|| panic!("the command scan found {wanted}"));
             assert!(*is_async, "{wanted} must be async: a synchronous command runs on the main thread");
-            assert!(body.contains("spawn_blocking"), "{wanted} must run its work on a blocking worker");
+            assert!(
+                body.contains("spawn_blocking") || body.contains("on_blocking_thread("),
+                "{wanted} must run its work on a blocking worker (`on_blocking_thread` is the one that spawns it)"
+            );
             assert!(
                 body.contains("stopped unexpectedly"),
                 "{wanted} must turn a panic in the worker into an error the page can show"
