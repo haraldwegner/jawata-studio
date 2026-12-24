@@ -9,7 +9,7 @@
   // LAYOUT: mirrors the Settings page — global panel/settings-grid/section-intro/field/
   // checkbox-row/hint classes from app.css, two-column grid, sticky save footer.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
-  import { open, save } from "@tauri-apps/plugin-dialog";
+  import { openDialog, openFolders, saveDialog } from "../api/tauriAdapter";
   import { confirmDestructive } from "../dialog";
   import { memoryNotice } from "../memoryNotice";
   import {
@@ -690,7 +690,7 @@
 
   async function runExport() {
     if (!selectedRow || busyAction) return;
-    const path = await save({
+    const path = await saveDialog({
       title: "Export memory store",
       defaultPath: "jawata-memory-export.json",
       filters: [{ name: "JSON", extensions: ["json"] }]
@@ -701,7 +701,7 @@
 
   async function runImport() {
     if (!selectedRow || busyAction) return;
-    const path = await open({
+    const path = await openDialog({
       title: "Import memory export",
       multiple: false,
       directory: false,
@@ -946,7 +946,7 @@
    * picker, and with the recursive crawl + skip-unchanged, a file's parent folder is
    * equivalent to the file — so folders are the one mode that covers everything. */
   async function addRoot() {
-    const picked = await open({ title: "Add memory root folder", directory: true, multiple: true });
+    const picked = await openFolders({ title: "Add memory root folder", directory: true, multiple: true });
     if (!picked) return;
     for (const dir of Array.isArray(picked) ? picked : [picked]) {
       if (typeof dir === "string" && !memoryRoots.includes(dir)) {

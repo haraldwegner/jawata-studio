@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { openDialog } from "../api/tauriAdapter";
   import { confirmDestructive } from "../dialog";
   import { saveSettingsTitle } from "../saveSettingsTitle";
   import { createEventDispatcher, onDestroy, tick } from "svelte";
@@ -483,12 +483,12 @@
   $: interactionDisabled = disabled || !hasHydratedSettings;
 
   async function choosePlansFolder(workspaceName: string) {
-    const selected = await open({ directory: true, multiple: false, title: `Where ${workspaceName} keeps its plans` });
+    const selected = await openDialog({ directory: true, multiple: false, title: `Where ${workspaceName} keeps its plans` });
     if (typeof selected === "string") dispatch("setWorkspacePlansFolder", { workspaceName, folder: selected });
   }
 
   async function chooseDataRoot() {
-    const selected = await open({
+    const selected = await openDialog({
       directory: true,
       multiple: false,
       title: "Select Manager Data Root directory"
@@ -502,7 +502,7 @@
   }
 
   async function chooseLocalJar() {
-    const selected = await open({
+    const selected = await openDialog({
       directory: false,
       multiple: false,
       title: "Select JAWATA JAR",
@@ -522,7 +522,7 @@
   }
 
   async function chooseMcpPath(client: keyof McpClientPaths) {
-    const selected = await open({
+    const selected = await openDialog({
       directory: false,
       multiple: false,
       title: `Select ${client} MCP config file`

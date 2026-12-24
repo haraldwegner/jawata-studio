@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import { listen } from "@tauri-apps/api/event";
+import { onEvent } from "../api/tauriAdapter";
 import {
   cleanGeneratedData,
   cleanLogs,
@@ -174,7 +174,7 @@ export function createAppStore() {
       // app process's lifetime.
       if (!settingsChangedListenerAttached) {
         settingsChangedListenerAttached = true;
-        listen("jawata://settings-changed", async () => {
+        onEvent("jawata://settings-changed", async () => {
           try {
             syncDashboard(await getDashboard());
           } catch (e) {

@@ -1,4 +1,4 @@
-import { getVersion } from "@tauri-apps/api/app";
+import { version } from "./api/tauriAdapter";
 
 let cached: string | null = null;
 
@@ -6,7 +6,7 @@ let cached: string | null = null;
 export async function getManagerAppVersion(): Promise<string> {
   if (cached) return cached;
   try {
-    cached = await getVersion();
+    cached = await version();
   } catch {
     cached = "dev";
   }

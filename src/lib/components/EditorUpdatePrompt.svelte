@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { listen } from "@tauri-apps/api/event";
+  import { onEvent as listen } from "../api/tauriAdapter";
   import { answerEditorUpdate, editorUpdatePrompts, type EditorUpdatePrompt } from "../api/tauri";
   import { describePrompt, nextPrompt } from "../editorPrompt";
 

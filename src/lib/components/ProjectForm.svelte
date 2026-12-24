@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { openDialog } from "../api/tauriAdapter";
   import { createEventDispatcher, onMount } from "svelte";
   import {
     addProject,
@@ -89,7 +89,7 @@
   });
 
   async function chooseProjectFolder() {
-    const selected = await open({
+    const selected = await openDialog({
       directory: true,
       multiple: false,
       title: "Select a Java project, or a folder that holds several"
@@ -167,7 +167,7 @@
   }
 
   async function chooseWorkspaceFile() {
-    const selected = await open({
+    const selected = await openDialog({
       directory: false,
       multiple: false,
       title: "Select a VS Code workspace file, or an IntelliJ project's .idea/modules.xml",

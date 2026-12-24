@@ -1,0 +1,20 @@
+{
+  "name": "@jawata/screens-port",
+  "private": true,
+  "version": "0.0.0",
+  "license": "AGPL-3.0-only",
+  "description": "The one port between jawata's screens and the host they run in: its types, PORT_CALLS and HOST_VARIABLES; knows no UI framework and no host",
+  "type": "module",
+  "sideEffects": false,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ]
+}

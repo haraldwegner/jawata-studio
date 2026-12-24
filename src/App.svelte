@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { followEditorTheme } from "./lib/editorTheme";
-  import { listen } from "@tauri-apps/api/event";
+  import { onEvent as listen } from "./lib/api/tauriAdapter";
   import ContextMenu from "./lib/components/ContextMenu.svelte";
   import ProjectForm from "./lib/components/ProjectForm.svelte";
   import ProjectList from "./lib/components/ProjectList.svelte";
@@ -235,7 +235,7 @@
   onMount(followEditorTheme);
   // A login can fail long after the Seats page was left: the app hears it, the page shows it.
   onMount(() => {
-    const stop = listen<LoginFailure>(LOGIN_FAILED_EVENT, ({ payload }) => loginFailures.failed(payload));
+    const stop = listen<LoginFailure>(LOGIN_FAILED_EVENT, (payload) => loginFailures.failed(payload));
     return () => {
       void stop.then((off) => off()).catch(() => {});
     };
@@ -285,8 +285,8 @@
   async function subscribeQuitRequested() {
     unlistenQuitRequested = await listen<QuitPromptPayload>(
       "jawata://quit-requested",
-      async (event) => {
-        await handleQuitPrompt(event.payload);
+      async (payload) => {
+        await handleQuitPrompt(payload);
       }
     );
   }
