@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
 use crate::manager_service::WorkspaceProjectCandidate;
 use crate::AppState;
@@ -1038,10 +1038,10 @@ impl<R: Runtime> EditorUi for AppUi<R> {
         crate::show_main_window(&self.app);
     }
     fn prompts_changed(&self) {
-        let _ = self.app.emit(PROMPTS_CHANGED_EVENT, ());
+        crate::studio_door::publish_to_pages(&self.app, PROMPTS_CHANGED_EVENT, serde_json::Value::Null);
     }
     fn workspaces_changed(&self) {
-        let _ = self.app.emit("jawata://settings-changed", ());
+        crate::studio_door::publish_to_pages(&self.app, "jawata://settings-changed", serde_json::Value::Null);
     }
     fn restore_last_running(&self) {
         let state = self.app.state::<AppState>();

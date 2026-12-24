@@ -2,7 +2,7 @@
 //! host with the application handle it wraps.
 
 use crate::manager_host::ManagerHost;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 /// The host of the manager inside the running application.
 pub struct TauriHost<R: tauri::Runtime> {
@@ -18,7 +18,7 @@ impl<R: tauri::Runtime> TauriHost<R> {
 impl<R: tauri::Runtime> ManagerHost for TauriHost<R> {
     fn emit(&self, event: &str, payload: serde_json::Value) {
         // an event nobody hears is not an error, as with every emit of the application
-        let _ = self.app.emit(event, payload);
+        crate::studio_door::publish_to_pages(&self.app, event, payload);
     }
 
     fn set_autostart(&self, enabled: bool) -> Result<(), String> {

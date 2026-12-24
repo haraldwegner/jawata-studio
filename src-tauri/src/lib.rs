@@ -21,6 +21,7 @@ mod conductor;
 mod eclipse_notes;
 mod door;
 mod routes_file;
+mod studio_door;
 mod editor_launch;
 mod workspaces_file;
 mod engine_activity;
@@ -744,6 +745,7 @@ pub fn run() {
             if let Ok(paths) = config::AppPaths::detect() {
                 first_studio::keep_heartbeat(app.handle().clone(), first_studio::heartbeat_file(&paths.log_dir));
             }
+            studio_door::start_in_setup(app.handle());
             // Stage 21 (d): the main window is configured hidden (tauri.conf.json `visible: false`), so a launch
             // with `--background` shows nothing but the tray icon, and every other launch shows it here, before
             // the macOS activation policy below reads its visibility.
@@ -755,7 +757,7 @@ pub fn run() {
             {
                 let announce = app.handle().clone();
                 engine_activity::set_notifier(std::sync::Arc::new(move || {
-                    let _ = announce.emit("jawata://settings-changed", ());
+                    studio_door::publish_to_pages(&announce, "jawata://settings-changed", serde_json::Value::Null);
                 }));
             }
             // Sprint 13 (v0.13.0): native dynamic menu — the libappindicator
@@ -832,7 +834,7 @@ pub fn run() {
                             // locally-cached Svelte variables. Payload
                             // is unit — the listener just calls
                             // getDashboard() to pull the fresh state.
-                            let _ = app_handle.emit("jawata://settings-changed", ());
+                            studio_door::publish_to_pages(app_handle, "jawata://settings-changed", serde_json::Value::Null);
                         }
                         "tray_quit" => {
                             // The quit prompt is a window dialog, so the window
@@ -1079,7 +1081,7 @@ pub fn run() {
                         // Only nudge the UI when something actually changed; a routine
                         // "already current" must not churn the dashboard.
                         Ok(true) => {
-                            let _ = app_handle.emit("jawata://settings-changed", ());
+                            studio_door::publish_to_pages(&app_handle, "jawata://settings-changed", serde_json::Value::Null);
                         }
                         Ok(false) => {}
                         Err(error) => {
@@ -1489,7 +1491,7 @@ fn apply_canary_health_to_tray<R: Runtime>(
         .paint(health, field_view::now_millis(), &AppTraySink { app });
 }
 
-fn emit_quit_prompt_event(app_handle: &tauri::AppHandle, source: &str) {
+fn emit_quit_prompt_event<R: Runtime>(app_handle: &tauri::AppHandle<R>, source: &str) {
     let state = app_handle.state::<AppState>();
     let payload = QuitPromptEvent {
         source: source.to_string(),
