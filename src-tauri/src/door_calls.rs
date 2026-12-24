@@ -218,6 +218,10 @@ pub(crate) mod contract_tests {
     pub(crate) const UNSAFE: [&str; 1] = ["downloadOrUpdateJawata"];
     /// Fleet calls: run over a manager that holds no project, so no engine process is started.
     const EMPTIED: [&str; 3] = ["startAllRuntimes", "stopAllRuntimes", "reloadAllRuntimes"];
+    /// Calls that would start a real JVM on the fixture's jar (not a jar): what such a JVM's death says depends on whether the OS
+    /// reports the closed pipe on the write or on the read, so these run with no jar at all; the manager answers at once, with
+    /// no process, the same words in both transports (C3 fix 3b).
+    const NO_JAR: [&str; 1] = ["probeServices"];
 
     /// A mock app over a fresh sandboxed manager, with the 38 commands registered and one mock window to invoke them from.
     pub(crate) struct World {
@@ -242,7 +246,11 @@ pub(crate) mod contract_tests {
     pub(crate) fn world(label: &str, emptied: bool) -> World {
         let mut fixture = EngineSwitch::new(label);
         let dir = fixture.dir().display().to_string();
-        let service = fixture.take_service();
+        // The Eclipse workspaces the manager lists come from notes in a folder: an empty folder of the sandbox, so the
+        // answer never depends on an Eclipse running on this machine (C3 fix 3).
+        let notes = fixture.dir().join("eclipse-notes");
+        std::fs::create_dir_all(&notes).expect("an empty notes folder");
+        let service = fixture.take_service().with_eclipse_notes_dir(notes);
         let dashboard = service.load_dashboard().expect("a dashboard");
         let project_id = dashboard.projects[0].id.clone();
         let mut settings = serde_json::to_value(&dashboard.settings).expect("settings as JSON");
@@ -439,8 +447,14 @@ pub(crate) mod contract_tests {
             }
             let emptied = EMPTIED.contains(&port);
             let first = world(&format!("contract-invoke-{port}"), emptied);
+            if NO_JAR.contains(&port) {
+                std::fs::remove_file(format!("{}/jawata.jar", first.dir)).expect("the fixture's jar to remove");
+            }
             let by_invoke = normalised(port, through_invoke(&first, port, body_of(port, &first)), &first);
             let second = world(&format!("contract-door-{port}"), emptied);
+            if NO_JAR.contains(&port) {
+                std::fs::remove_file(format!("{}/jawata.jar", second.dir)).expect("the fixture's jar to remove");
+            }
             let by_door = normalised(port, through_door(&second, port, &body_of(port, &second)), &second);
             compared += 1;
             if by_invoke != by_door {
