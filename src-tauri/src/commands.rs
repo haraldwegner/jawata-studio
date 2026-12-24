@@ -28,6 +28,19 @@ pub enum QuitAction {
     Quit,
 }
 
+/// Runs `work` on a blocking worker with the manager object, so a command that waits on an engine never holds the
+/// thread a person is looking at. A worker that panics is the page's `Err("<failure>: <why>")`, never a command that
+/// does not settle.
+async fn on_blocking_thread<R: tauri::Runtime, T: Send + 'static>(
+    app: tauri::AppHandle<R>,
+    failure: &'static str,
+    work: impl FnOnce(&crate::manager_service::ManagerService) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work(&app.state::<AppState>().manager_service))
+        .await
+        .map_err(|e| format!("{failure}: {e}"))?
+}
+
 // ===== Sprint 28h Stage 21 (j): the editor's partly matching workspace =====
 
 /// The questions that wait for an answer: a jawata workspace holds only some of an editor workspace's projects.
@@ -52,77 +65,49 @@ pub fn get_dashboard(state: State<'_, AppState>) -> Result<ManagerDashboard, Str
 
 #[tauri::command]
 pub async fn knowledge_status(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Vec<crate::manager_service::KnowledgeWorkspaceStatus>, String> {
-    // Sprint 21b: sync Tauri commands run ON THE MAIN THREAD — this one makes up to
-    // N×5 s of HTTP calls and is polled by the Memory view, which froze the entire UI
-    // while residents were booting. Config reads stay here; HTTP goes off-thread.
-    let servers = state.manager_service.knowledge_servers();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::manager_service::ManagerService::knowledge_status_for(&servers)
-    })
-    .await
-    .map_err(|e| format!("status task failed: {e}"))
+    // Sprint 21b: a sync command runs ON THE MAIN THREAD and this one makes up to N×5 s of HTTP calls, so it runs off-thread.
+    on_blocking_thread(app, "status task failed", move |manager| Ok(manager.knowledge_status_view())).await
 }
 
 /// The Permissions section (28h-bugfixes 1a, M1a): the three lists of the engine's permission file, read from the file each time.
 #[tauri::command]
-pub async fn permissions_view(state: State<'_, AppState>) -> Result<crate::permissions::Permissions, String> {
-    let servers = state.manager_service.knowledge_servers();
-    tauri::async_runtime::spawn_blocking(move || {
-        let file = crate::manager_service::engine_permission_file(&servers)?;
-        crate::permissions::read(&file)
-    })
-    .await
-    .map_err(|e| format!("permissions task failed: {e}"))?
+pub async fn permissions_view(app: tauri::AppHandle) -> Result<crate::permissions::Permissions, String> {
+    on_blocking_thread(app, "permissions task failed", move |manager| manager.permissions_view()).await
 }
 
 /// Saves the three lists into the engine's permission file; the engine's next call follows them.
 #[tauri::command]
 pub async fn save_permissions(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     allow: Vec<String>,
     deny: Vec<String>,
     environment: Vec<String>,
     shell_without_hooks: String,
 ) -> Result<crate::permissions::Permissions, String> {
-    let servers = state.manager_service.knowledge_servers();
-    tauri::async_runtime::spawn_blocking(move || {
-        let file = crate::manager_service::engine_permission_file(&servers)?;
-        crate::permissions::save(&file, &allow, &deny, &environment, &shell_without_hooks)
+    on_blocking_thread(app, "permissions task failed", move |manager| {
+        manager.permissions_save(&allow, &deny, &environment, &shell_without_hooks)
     })
     .await
-    .map_err(|e| format!("permissions task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn resolution_status(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Vec<crate::manager_service::ResolutionStatus>, String> {
-    // Sprint 21b: sync Tauri commands run ON THE MAIN THREAD — this one makes up to
-    // N×5 s of HTTP calls and is polled by the Memory view, which froze the entire UI
-    // while residents were booting. Config reads stay here; HTTP goes off-thread.
-    let servers = state.manager_service.knowledge_servers();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::manager_service::resolution_status_for(&servers)
-    })
-    .await
-    .map_err(|e| format!("status task failed: {e}"))
+    // Sprint 21b: a sync command runs ON THE MAIN THREAD and this one makes up to N×5 s of HTTP calls, so it runs off-thread.
+    on_blocking_thread(app, "status task failed", move |manager| Ok(manager.resolution_status_view())).await
 }
 
 #[tauri::command]
 pub async fn experience_verb(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     workspace: String,
     kind: String,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let server = state.manager_service.find_knowledge_server(&workspace)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::manager_service::ManagerService::experience_verb_on(&server, &kind, args)
-    })
-    .await
-    .map_err(|e| format!("verb task failed: {e}"))?
+    on_blocking_thread(app, "verb task failed", move |manager| manager.experience_verb_in(&workspace, &kind, args)).await
 }
 
 #[tauri::command]
@@ -644,19 +629,14 @@ pub fn workflow_view(state: State<'_, AppState>) -> Result<crate::workflow::Work
 /// review): the studio asks no program itself. Off the main thread: the engine starts a short program per brain.
 #[tauri::command]
 pub async fn brains_status(app: tauri::AppHandle, ids: Vec<String>) -> Result<Vec<crate::brains::BrainStatus>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let servers = app.state::<AppState>().manager_service.knowledge_servers();
-        crate::manager_service::engine_brain_status(&servers, &ids)
-    })
-    .await
-    .map_err(|e| format!("brain check failed: {e}"))?
+    on_blocking_thread(app, "brain check failed", move |manager| manager.brains_status_view(&ids)).await
 }
 
 /// The version each workspace's engine REPORTS about itself (its own `health_check`), for the status bar: the installed version is a file on
 /// disk, the running one is what the process says. Read from the latest reading the engine-reading thread kept: no engine is asked here.
 #[tauri::command]
 pub async fn engine_versions(app: tauri::AppHandle) -> Result<Vec<crate::manager_service::EngineVersionRow>, String> {
-    Ok(app.state::<AppState>().manager_service.version_rows_of_engines())
+    Ok(app.state::<AppState>().manager_service.engine_versions_view())
 }
 
 /// What the page is told when a brain's login, started from it, ended in failure.
@@ -690,12 +670,7 @@ pub async fn brain_connect(app: tauri::AppHandle, brain: String) -> Result<(), S
 /// run takes seconds.
 #[tauri::command]
 pub async fn brain_probe(app: tauri::AppHandle, brain: String, model: Option<String>) -> Result<crate::brains::ProbeResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let servers = app.state::<AppState>().manager_service.knowledge_servers();
-        crate::manager_service::engine_brain_probe(&servers, &brain, model.as_deref())
-    })
-    .await
-    .map_err(|e| format!("test run failed: {e}"))?
+    on_blocking_thread(app, "test run failed", move |manager| manager.brain_probe_view(&brain, model.as_deref())).await
 }
 
 /// D56 (f), 28h D57 (c): the model names a conversation brain's own session offers, less its own default, read from the engine's one
@@ -703,29 +678,19 @@ pub async fn brain_probe(app: tauri::AppHandle, brain: String, model: Option<Str
 /// opens one session of it, which takes seconds.
 #[tauri::command]
 pub async fn conversation_models(app: tauri::AppHandle, brain: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let servers = app.state::<AppState>().manager_service.knowledge_servers();
-        let answer = crate::manager_service::engine_models(&servers, Some(&brain), 60)?;
-        Ok(answer.into_iter().find(|(id, _)| *id == brain).map(|(_, models)| models).unwrap_or_default())
-    })
-    .await
-    .map_err(|e| format!("model list failed: {e}"))?
+    on_blocking_thread(app, "model list failed", move |manager| manager.conversation_models_view(&brain)).await
 }
 
 /// Save the seats' shown choices as a named configuration. Off the main thread: it asks the engine.
 #[tauri::command]
 pub async fn seat_config_save(app: tauri::AppHandle, name: String) -> Result<crate::seat_settings::SeatsView, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().manager_service.seat_config_save(&name))
-        .await
-        .map_err(|e| format!("saving the configuration failed: {e}"))?
+    on_blocking_thread(app, "saving the configuration failed", move |manager| manager.seat_config_save(&name)).await
 }
 
 /// Store a named configuration's choices. Off the main thread: one engine call per role.
 #[tauri::command]
 pub async fn seat_config_apply(app: tauri::AppHandle, name: String) -> Result<crate::seat_settings::SeatsView, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().manager_service.seat_config_apply(&name))
-        .await
-        .map_err(|e| format!("picking the configuration failed: {e}"))?
+    on_blocking_thread(app, "picking the configuration failed", move |manager| manager.seat_config_apply(&name)).await
 }
 
 /// Change ONE setting of ONE seat (on/off, clients, brain, or reset to shipped) and return the
@@ -738,4 +703,59 @@ pub fn seat_change(
     change: crate::seat_settings::SeatChange,
 ) -> Result<crate::seat_settings::SeatsView, String> {
     state.manager_service.seat_change(&seat, change)
+}
+
+#[cfg(all(test, not(windows)))]
+mod on_blocking_thread_tests {
+    use super::*;
+    use crate::manager_service::engine_switch_fixture::EngineSwitch;
+
+    fn app_over(fixture: &mut EngineSwitch) -> tauri::App<tauri::test::MockRuntime> {
+        let app = tauri::test::mock_app();
+        app.manage(AppState { manager_service: fixture.take_service() });
+        app
+    }
+
+    #[test]
+    fn on_blocking_thread_hands_the_worker_the_manager_of_the_app_state() {
+        let mut fixture = EngineSwitch::new("on-blocking-manager");
+        let app = app_over(&mut fixture);
+
+        let got = tauri::async_runtime::block_on(on_blocking_thread(
+            app.handle().clone(),
+            "status task failed",
+            |manager| Ok(manager.knowledge_status_view().len()),
+        ));
+
+        assert_eq!(got, Ok(1), "the worker asked the manager of the app state, which knows one workspace");
+    }
+
+    #[test]
+    fn on_blocking_thread_answers_a_panicking_worker_with_the_failure_text() {
+        let mut fixture = EngineSwitch::new("on-blocking-panic");
+        let app = app_over(&mut fixture);
+
+        let got = tauri::async_runtime::block_on(on_blocking_thread(
+            app.handle().clone(),
+            "status task failed",
+            |_manager| -> Result<usize, String> { panic!("boom") },
+        ));
+
+        let text = got.expect_err("a worker that panics is an error");
+        assert!(text.starts_with("status task failed: "), "the failure text, a colon and a space, then the reason: {text}");
+    }
+
+    #[test]
+    fn on_blocking_thread_passes_a_worker_error_through_unwrapped() {
+        let mut fixture = EngineSwitch::new("on-blocking-error");
+        let app = app_over(&mut fixture);
+
+        let got = tauri::async_runtime::block_on(on_blocking_thread(
+            app.handle().clone(),
+            "status task failed",
+            |_manager| Err::<usize, String>("x".to_string()),
+        ));
+
+        assert_eq!(got, Err("x".to_string()), "the worker's own error is not wrapped in the failure text");
+    }
 }
