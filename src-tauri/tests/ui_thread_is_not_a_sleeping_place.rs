@@ -316,7 +316,7 @@ fn the_blocking_marker_sees_the_moved_calls() {
     // `manager_service.rs` stops seeing a sync command that calls one of them.
     let marked = methods_marked_blocking();
     for name in [
-        // the marker at manager_service.rs:708 stands above `sync_releases_throttled`, not above `sync_releases_now`
+        "sync_releases_now",
         "sync_releases_throttled",
         "start_all_runtimes",
         "resync_releases_now",

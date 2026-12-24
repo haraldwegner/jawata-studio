@@ -761,6 +761,8 @@ impl ManagerService {
         }
     }
 
+    /// Blocks; must never be called from the main thread: a network fetch and, under `UpdatePolicy::Always`, a 112 MB download.
+    /// Call it from a spawned thread (`resync_releases_now` in manager_service/after_call.rs does).
     pub fn sync_releases_now(&self) -> Result<bool, String> {
         use std::sync::atomic::Ordering;
         if self
