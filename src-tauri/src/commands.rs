@@ -28,7 +28,7 @@ async fn on_blocking_thread<R: tauri::Runtime, T: Send + 'static>(
 
 /// Runs `work` on a thread of its own with the manager object and answers at once: the follow-up of a command that
 /// nobody waits for (a release check, a model warm-up).
-fn in_background<R: tauri::Runtime>(
+pub(crate) fn in_background<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     work: impl FnOnce(&crate::manager_service::ManagerService) + Send + 'static,
 ) {
@@ -47,7 +47,7 @@ pub fn editor_update_prompts(state: State<'_, AppState>) -> Vec<crate::editor_la
 /// adding projects and waiting for the resident takes as long as the resident does.
 // Exception (S4 G3a): `answer_in_background` takes the application handle and belongs to the host side, so this stays a delegation to it.
 #[tauri::command]
-pub fn answer_editor_update(app: AppHandle, id: String, update: bool) -> Result<(), String> {
+pub fn answer_editor_update<R: tauri::Runtime>(app: AppHandle<R>, id: String, update: bool) -> Result<(), String> {
     crate::editor_launch::answer_in_background(&app, &id, update)
 }
 
@@ -68,14 +68,14 @@ pub async fn knowledge_status(
 
 /// The Permissions section (28h-bugfixes 1a, M1a): the three lists of the engine's permission file, read from the file each time.
 #[tauri::command]
-pub async fn permissions_view(app: tauri::AppHandle) -> Result<crate::permissions::Permissions, String> {
+pub async fn permissions_view<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<crate::permissions::Permissions, String> {
     on_blocking_thread(app, "permissions task failed", move |manager| manager.permissions_view()).await
 }
 
 /// Saves the three lists into the engine's permission file; the engine's next call follows them.
 #[tauri::command]
-pub async fn save_permissions(
-    app: tauri::AppHandle,
+pub async fn save_permissions<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     allow: Vec<String>,
     deny: Vec<String>,
     environment: Vec<String>,
@@ -242,9 +242,9 @@ pub fn fleet_start_running(state: State<'_, AppState>) -> Result<bool, String> {
 /// His word, 2026-10-27: "It should search for a new version if you stop or reload." The release check runs off the
 /// UI thread (a download once froze the window).
 #[tauri::command]
-pub fn stop_all_runtimes(
+pub fn stop_all_runtimes<R: tauri::Runtime>(
     state: State<'_, AppState>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
 ) -> Result<ManagerDashboard, String> {
     let dashboard = state.manager_service.stop_all_runtimes_and_ask_canary();
     in_background(app, |manager| manager.check_for_newer_engine_now());
@@ -255,9 +255,9 @@ pub fn stop_all_runtimes(
 /// polls until each has stopped, then runs the fleet start, which waits for each import. On the
 /// command thread all of that froze the window.
 #[tauri::command]
-pub async fn reload_all_runtimes(
+pub async fn reload_all_runtimes<R: tauri::Runtime>(
     state: State<'_, AppState>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
 ) -> Result<ManagerDashboard, String> {
     let dashboard = state.manager_service.reload_all_runtimes_and_ask_canary();
     in_background(app, |manager| manager.check_for_newer_engine_now());
@@ -323,8 +323,8 @@ pub async fn import_workspace_projects(
 }
 
 #[tauri::command]
-pub fn update_settings(
-    app: tauri::AppHandle,
+pub fn update_settings<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     input: UpdateSettingsInput,
 ) -> Result<ManagerDashboard, String> {
@@ -355,9 +355,9 @@ pub fn start_runtime(
 }
 
 #[tauri::command]
-pub fn stop_runtime(
+pub fn stop_runtime<R: tauri::Runtime>(
     state: State<'_, AppState>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
     project_id: String,
 ) -> Result<RuntimeStatusRecord, String> {
     let stopped = state.manager_service.stop_runtime(&project_id);
@@ -406,8 +406,8 @@ pub fn probe_services(state: State<'_, AppState>) -> Result<ServiceProbeResult, 
 /// 4.4.17. Here the work runs on a blocking worker; a panic there is a `JoinError`, returned as the `Err` the
 /// page already knows how to show.
 #[tauri::command]
-pub async fn deploy_to_agents(
-    app: tauri::AppHandle,
+pub async fn deploy_to_agents<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     input: DeployToAgentsInput,
 ) -> Result<DeployToAgentsResult, String> {
     let result = on_blocking_thread(app.clone(), "the deploy stopped unexpectedly", move |manager| manager.deploy_to_agents(input)).await;
@@ -421,7 +421,7 @@ pub async fn deploy_to_agents(
 /// The seat part of a deploy only (C11-4) — what the Seats view runs after a change, so a toggle
 /// does not rewrite every client's MCP configuration or start a store load.
 #[tauri::command]
-pub async fn deploy_seats(app: tauri::AppHandle) -> Result<DeployToAgentsResult, String> {
+pub async fn deploy_seats<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<DeployToAgentsResult, String> {
     on_blocking_thread(app, "the seat deploy stopped unexpectedly", |manager| manager.deploy_seats()).await
 }
 

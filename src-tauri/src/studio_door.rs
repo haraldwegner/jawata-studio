@@ -27,18 +27,6 @@ pub trait CallTable: Send + Sync {
     fn call(&self, name: &str, args: serde_json::Value) -> Option<Result<serde_json::Value, String>>;
 }
 
-/// A table that serves no name, until the real one is given.
-pub struct EmptyTable;
-
-impl CallTable for EmptyTable {
-    fn names(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn call(&self, _name: &str, _args: serde_json::Value) -> Option<Result<serde_json::Value, String>> {
-        None
-    }
-}
-
 /// One event as a subscriber receives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamEvent {
@@ -188,63 +176,40 @@ fn write_key_file(dir: &Path, address: SocketAddr, key: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// `text` followed by a comment line of padding. tiny_http holds a chunked body in a buffer of its own until it is full,
-/// so a short event would reach the client late (the answer's head with it); the padding, which a client of the stream
-/// ignores as an SSE comment, fills the buffer so the event is on the wire when it is written.
-fn flushed(text: &str) -> Vec<u8> {
-    let mut bytes = text.as_bytes().to_vec();
-    bytes.extend_from_slice(b": ");
-    bytes.extend(std::iter::repeat(b' ').take(FLUSH_PADDING));
-    bytes.extend_from_slice(b"\n\n");
-    bytes
-}
-
-/// The size of the padding that makes tiny_http put a short chunk on the wire.
-const FLUSH_PADDING: usize = 16 * 1024;
-
-/// The body of the event stream: `: open`, then each event as `event:` and `data:` lines, and a comment every 15 seconds.
-struct StreamBody {
+/// Writes the event stream on a raw connection: the answer's head, `: open`, then each event as `event:` and `data:`
+/// lines, and a comment every 15 seconds. Every piece is flushed as it is written, so no padding is needed. The body
+/// ends when the connection closes; it ends too when the stop flag is set, when a write fails (the client went away)
+/// or when the sender is disconnected.
+fn write_stream(
+    mut connection: Box<dyn std::io::Write + Send>,
     receiver: Receiver<StreamEvent>,
     stop: Arc<AtomicBool>,
-    pending: Vec<u8>,
-    position: usize,
-    opened: bool,
-    quiet_seconds: u32,
-}
-
-impl std::io::Read for StreamBody {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        loop {
-            if self.position < self.pending.len() {
-                let count = buffer.len().min(self.pending.len() - self.position);
-                buffer[..count].copy_from_slice(&self.pending[self.position..self.position + count]);
-                self.position += count;
-                return Ok(count);
+) -> std::io::Result<()> {
+    connection.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+    )?;
+    connection.write_all(b": open\n\n")?;
+    connection.flush()?;
+    let mut quiet_seconds = 0u32;
+    loop {
+        match receiver.recv_timeout(Duration::from_secs(1)) {
+            Ok(event) => {
+                quiet_seconds = 0;
+                connection.write_all(format!("event: {}\ndata: {}\n\n", event.event, event.payload).as_bytes())?;
+                connection.flush()?;
             }
-            self.pending.clear();
-            self.position = 0;
-            if !self.opened {
-                self.opened = true;
-                self.pending.extend_from_slice(&flushed(": open\n\n"));
-                continue;
-            }
-            match self.receiver.recv_timeout(Duration::from_secs(1)) {
-                Ok(event) => {
-                    self.quiet_seconds = 0;
-                    self.pending.extend_from_slice(&flushed(&format!("event: {}\ndata: {}\n\n", event.event, event.payload)));
+            Err(RecvTimeoutError::Timeout) => {
+                if stop.load(Ordering::SeqCst) {
+                    return Ok(());
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    if self.stop.load(Ordering::SeqCst) {
-                        return Ok(0);
-                    }
-                    self.quiet_seconds += 1;
-                    if self.quiet_seconds >= 15 {
-                        self.quiet_seconds = 0;
-                        self.pending.extend_from_slice(&flushed(": keep-alive\n\n"));
-                    }
+                quiet_seconds += 1;
+                if quiet_seconds >= 15 {
+                    quiet_seconds = 0;
+                    connection.write_all(b": keep-alive\n\n")?;
+                    connection.flush()?;
                 }
-                Err(RecvTimeoutError::Disconnected) => return Ok(0),
             }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
 }
@@ -277,14 +242,8 @@ fn serve(mut request: tiny_http::Request, key: &str, table: &dyn CallTable, even
         Outcome::Events => {
             // subscribed before the response is sent, so an event published once the client has its answer is not lost
             let receiver = events.subscribe();
-            let body = StreamBody { receiver, stop, pending: Vec::new(), position: 0, opened: false, quiet_seconds: 0 };
-            request.respond(tiny_http::Response::new(
-                tiny_http::StatusCode(200),
-                vec![header("Content-Type", "text/event-stream"), header("Cache-Control", "no-cache")],
-                body,
-                None,
-                None,
-            ))
+            let connection = request.into_writer();
+            write_stream(connection, receiver, stop)
         }
     };
 }
@@ -352,7 +311,7 @@ pub fn start_in_setup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
     let folder = crate::editor_launch::handoff_dir(&app.state::<crate::AppState>().manager_service.studio_config_dir());
     let bind = SocketAddr::from(([127, 0, 0, 1], 0));
-    match Door::start(bind, &folder, Arc::new(EmptyTable), events().clone()) {
+    match Door::start(bind, &folder, Arc::new(crate::door_calls::AppTable::new(app.clone())), events().clone()) {
         Ok(door) => {
             crate::studio_log::say(&format!("the studio's door listens on {}", door.address()));
             app.manage(door);
@@ -594,6 +553,65 @@ mod tests {
             }
         }
         assert_eq!(seen, vec!["event: jawata://settings-changed".to_string(), "data: {\"n\":1}".to_string()]);
+        drop(door);
+    }
+
+    #[test]
+    fn door_stream_delivers_one_event_without_padding() {
+        let stream = Arc::new(EventStream::new());
+        let folder = TempFolder::new("stream-unpadded");
+        let door = start(&folder, FakeTable::new(), stream.clone());
+        let (url, key) = written(&folder);
+        let address = url.trim_start_matches("http://").to_string();
+        let mut socket = std::net::TcpStream::connect(&address).expect("the door accepts a connection");
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .expect("a read timeout is set");
+        let request = format!(
+            "GET /events HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n"
+        );
+        std::io::Write::write_all(&mut socket, request.as_bytes()).expect("the request is sent");
+
+        let mut received: Vec<u8> = Vec::new();
+        let mut one = [0u8; 1];
+        while !received.ends_with(b"\r\n\r\n") {
+            match std::io::Read::read(&mut socket, &mut one) {
+                Ok(1) => received.push(one[0]),
+                Ok(_) => panic!("the door closed after {} bytes before its head ended", received.len()),
+                Err(error) => panic!("the head did not arrive: {error}; {} bytes had been read", received.len()),
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&received).starts_with("HTTP/1.1 200"),
+            "the answer is a 200 stream: {}",
+            String::from_utf8_lossy(&received)
+        );
+
+        stream.publish("jawata://settings-changed", serde_json::json!({ "n": 1 }));
+        let started = std::time::Instant::now();
+        let data_line_end = loop {
+            match std::io::Read::read(&mut socket, &mut one) {
+                Ok(1) => {
+                    received.push(one[0]);
+                    if one[0] == b'\n' && String::from_utf8_lossy(&received).contains("data: {\"n\":1}") {
+                        break received.len();
+                    }
+                }
+                Ok(_) => panic!("the door closed after {} bytes before the event arrived", received.len()),
+                Err(error) => panic!(
+                    "no event within 3 seconds of its publish: {error}; {} bytes had been read",
+                    received.len()
+                ),
+            }
+        };
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "the event arrives within 3 seconds of its publish"
+        );
+        assert!(
+            data_line_end < 2048,
+            "the stream carried {data_line_end} bytes from the start of the response up to the end of the event's data line; the limit is 2048"
+        );
         drop(door);
     }
 
