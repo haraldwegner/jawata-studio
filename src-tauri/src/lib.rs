@@ -3137,6 +3137,8 @@ mod early_start_tests {
 
     /// 7d-arch-9 measurement, kept as the guard of the premise: a plugin's own set-up (where the single-instance plugin takes its name)
     /// runs before the app's `.setup` closure (where the studio constructs) on tauri's mock runtime.
+    // Not built on Windows: see the note on `canary_duty_tests` above.
+    #[cfg(not(windows))]
     #[test]
     fn a_plugin_is_set_up_before_the_apps_own_setup() {
         let order: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>> = Default::default();

@@ -50,7 +50,9 @@ use std::path::PathBuf;
 /// `os::unix` catches the imports, which is how every extension trait
 /// (`PermissionsExt`, `OpenOptionsExt`, `CommandExt`) and `fs::symlink` arrive;
 /// the two constructors catch a call that reached the trait some other way.
-const UNIX_ONLY: &[&str] = &["os::unix", "set_mode(", "from_mode("];
+/// `tauri::test` is the one item here that exists only through a feature left
+/// out of the Windows build on purpose (see the note on `canary_duty_tests`).
+const UNIX_ONLY: &[&str] = &["os::unix", "set_mode(", "from_mode(", "tauri::test"];
 
 /// A gate that makes the line below it absent from a Windows build.
 /// `cfg!(unix)` is deliberately NOT one: it is a runtime boolean, the code
@@ -66,6 +68,8 @@ fn opens_a_gate(line: &str) -> bool {
         // wrong.
         || (l.starts_with("#[cfg(all(") && l.contains("unix"))
         || (l.starts_with("#[cfg(any(") && l.contains("unix"))
+        // `all(test, not(windows))` excludes Windows the same way `unix` does.
+        || (l.starts_with("#[cfg(all(") && l.contains("not(windows)"))
 }
 
 /// A line between a gate and the thing it gates, which does NOT consume it.
@@ -387,6 +391,35 @@ fn the_check_can_actually_fail() {
     // not a gate and must not be credited as one.
     let runtime = "fn f() {\n    if cfg!(unix) {\n        use std::os::unix::fs::symlink;\n    }\n}\n";
     assert_eq!(1, scan(runtime).ungated.len(), "cfg! is not a gate");
+}
+
+#[test]
+fn the_check_knows_that_tauri_test_needs_a_gate_that_excludes_windows() {
+    // `tauri::test` exists only when the `test` feature is on, and that feature
+    // is left out of the Windows build on purpose (Cargo.toml), so a call to it
+    // needs a gate that excludes Windows. `#[cfg(test)]` alone does not do that.
+    let bare = "fn t() {\n    let _ = tauri::test::mock_app();\n}\n";
+    assert_eq!(
+        vec![(2, "let _ = tauri::test::mock_app();".to_string())],
+        scan(bare).ungated,
+        "an ungated tauri::test call must be reported"
+    );
+
+    let test_only = "#[cfg(test)]\n#[test]\nfn t() {\n    let _ = tauri::test::mock_app();\n}\n";
+    assert_eq!(
+        1,
+        scan(test_only).ungated.len(),
+        "#[cfg(test)] does not exclude Windows, so the call is still reported"
+    );
+
+    let not_windows = "#[cfg(not(windows))]\n#[test]\nfn t() {\n    let _ = tauri::test::mock_app();\n}\n";
+    assert!(scan(not_windows).ungated.is_empty(), "a not(windows) gate above #[test] is quiet");
+
+    let module = "#[cfg(all(test, not(windows)))]\nmod m {\n    fn t() {\n        let _ = tauri::test::mock_app();\n    }\n}\n";
+    assert!(
+        scan(module).ungated.is_empty(),
+        "a not(windows) gate on a module that holds the call is quiet"
+    );
 }
 
 #[test]

@@ -36,6 +36,8 @@ pub fn show_in<R: Runtime>(app: &AppHandle<R>, problem: String) {
 
 #[cfg(test)]
 mod tests {
+    // Not built on Windows: see the note on `canary_duty_tests` in lib.rs.
+    #[cfg(not(windows))]
     #[test]
     fn tell_makes_the_running_app_say_the_problem() {
         let app = tauri::test::mock_app();
