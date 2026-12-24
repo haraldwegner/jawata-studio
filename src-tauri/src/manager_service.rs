@@ -32,6 +32,7 @@ use std::{
 use walkdir::{DirEntry, WalkDir};
 mod own_engine;
 mod fleet_start;
+mod host_port;
 
 /// Represents the overall state of the manager, including settings, projects, and runtime statuses.
 #[derive(Debug, Clone, Serialize)]
@@ -491,6 +492,9 @@ pub struct ManagerService {
     /// The latest reading of every engine's `health_check`, keyed by workspace name, asked on a thread of its own
     /// (`refresh_engine_readings`). The sweep and the version row read it and never ask an engine.
     engine_readings: Arc<Mutex<std::collections::BTreeMap<String, EngineReading>>>,
+    /// 28l S4: the host the manager asks to emit an event, switch autostart, hide the window and exit. Set once by
+    /// whoever hosts the manager; empty until then and in every test that gives none.
+    host: std::sync::OnceLock<std::sync::Arc<dyn crate::manager_host::ManagerHost>>,
 }
 
 impl ManagerService {
@@ -546,6 +550,7 @@ impl ManagerService {
             seats_redeploy_retry_after: Arc::new(Mutex::new(None)),
             fleet_start: fleet_start::FleetStart::new(),
             engine_readings: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+            host: std::sync::OnceLock::new(),
         };
         // the engine is told the door's program and the routes file at its start; none is told when the program cannot be laid down
         let state_dir = service.config_store.paths().state_dir.clone();

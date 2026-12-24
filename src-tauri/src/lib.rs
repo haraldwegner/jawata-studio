@@ -30,6 +30,8 @@ mod tool_drivers;
 #[doc(hidden)]
 pub mod eclipse_probe;
 mod manager_service;
+mod manager_host;
+mod tauri_host;
 mod release_manager;
 mod resident;
 // MEASURED, Sprint 28 Stage 4 (D-UNWIRED) — the previous note here claimed
@@ -725,6 +727,7 @@ pub fn run() {
                 Begin::Ready(started) => started,
             };
             app.manage(AppState { manager_service: started.service });
+            tauri::Manager::state::<AppState>(app).manager_service.set_host(std::sync::Arc::new(tauri_host::TauriHost::new(app.handle().clone())));
             // The claim lasts as long as the process does.
             app.manage(InstanceHolder(started.lock));
 
