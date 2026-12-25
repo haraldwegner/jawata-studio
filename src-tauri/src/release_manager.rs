@@ -92,11 +92,19 @@ pub(crate) fn describe_error_chain(error: &(dyn std::error::Error + 'static)) ->
     parts.join(": ")
 }
 
+/// The base address of the GitHub releases API in every real build.
+const RELEASES_API_BASE: &str = "https://api.github.com";
+
 /// Compose the GitHub releases-API URL for the configured release repo.
 /// Source of truth: JAWATA_RELEASE_REPO env var, then settings.release_repo.
 fn latest_release_url(settings: &ManagerSettings) -> String {
+    latest_release_url_at(RELEASES_API_BASE, settings)
+}
+
+/// The releases-API URL for the configured release repo, under the given base address.
+fn latest_release_url_at(base: &str, settings: &ManagerSettings) -> String {
     format!(
-        "https://api.github.com/repos/{}/releases/latest",
+        "{base}/repos/{}/releases/latest",
         effective_release_repo(settings)
     )
 }
@@ -215,7 +223,7 @@ struct GitHubAsset {
 
 /// Sprint 21a dogfood fix: the platform token in jawata release asset names
 /// (`jawata-v2.1.0-linux-x64.tar.gz` → `linux-x64`).
-fn platform_asset_token() -> String {
+pub(crate) fn platform_asset_token() -> String {
     let os = if cfg!(target_os = "windows") {
         "win32"
     } else if cfg!(target_os = "macos") {
@@ -264,6 +272,8 @@ pub struct ReleaseManager {
     /// Long-budget client for the release ARCHIVE. Kept separate on purpose —
     /// see `new()`.
     download_client: Client,
+    /// The base address of the releases API: the real one in every build but a test, which points it at a stand-in.
+    releases_api_base: String,
 }
 
 /// D4: what one version check DECIDED, and why.
@@ -428,7 +438,17 @@ impl ReleaseManager {
         Ok(Self {
             client,
             download_client,
+            releases_api_base: RELEASES_API_BASE.to_string(),
         })
+    }
+
+    /// A release manager whose releases API is at `base`, for a test only: the real build always uses
+    /// `https://api.github.com` (see `new`), so a test points this at its own stand-in host.
+    #[cfg(test)]
+    pub fn with_releases_api_base(base: &str) -> Result<Self, String> {
+        let mut manager = Self::new()?;
+        manager.releases_api_base = base.to_string();
+        Ok(manager)
     }
 
     /// Checks for updates and installs the latest release if permitted by settings.
@@ -653,7 +673,7 @@ impl ReleaseManager {
     }
 
     fn fetch_latest_release(&self, settings: &ManagerSettings) -> Result<RemoteRelease, String> {
-        let url = latest_release_url(settings);
+        let url = latest_release_url_at(&self.releases_api_base, settings);
         let response = self
             .client
             .get(&url)

@@ -13136,6 +13136,42 @@ mod tests {
         );
     }
 
+    /// The Ok side of the warm-up: a deploy that lays the Claude programs answers Ok, and `deploy_to_agents_and_warm`
+    /// then hands the warm-up of the conversation models to the held host exactly once.
+    #[test]
+    fn host_follow_up_deploy_records_the_warm_up_after_an_ok_deploy() {
+        let dir = unique_tempdir("host-follow-up-deploy-ok");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let config = dir.join("client-claude.json");
+        fs::write(&config, "{}").unwrap();
+        let host = Arc::new(crate::manager_host::RecordingHost::new());
+        service.set_host(host.clone());
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents_and_warm(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        let warm_ups = host.calls().iter().filter(|call| call.as_str() == "background warm_conversation_models").count();
+        assert_eq!(warm_ups, 1, "an Ok deploy starts the warm-up exactly once: {:?}", host.calls());
+    }
+
     #[test]
     fn the_claude_settings_file_is_named_only_when_the_agent_folder_exists() {
         let agent = test_home().join(".claude");

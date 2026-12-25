@@ -242,26 +242,16 @@ pub fn fleet_start_running(state: State<'_, AppState>) -> Result<bool, String> {
 /// His word, 2026-10-27: "It should search for a new version if you stop or reload." The release check runs off the
 /// UI thread (a download once froze the window).
 #[tauri::command]
-pub fn stop_all_runtimes<R: tauri::Runtime>(
-    state: State<'_, AppState>,
-    app: tauri::AppHandle<R>,
-) -> Result<ManagerDashboard, String> {
-    let dashboard = state.manager_service.stop_all_runtimes_and_ask_canary();
-    in_background(app, |manager| manager.check_for_newer_engine_now());
-    dashboard
+pub fn stop_all_runtimes(state: State<'_, AppState>) -> Result<ManagerDashboard, String> {
+    state.manager_service.stop_all_runtimes_and_ask_canary()
 }
 
 /// REL44-12: async for the same reason as `start_all_runtimes` — a reload stops every workspace,
 /// polls until each has stopped, then runs the fleet start, which waits for each import. On the
 /// command thread all of that froze the window.
 #[tauri::command]
-pub async fn reload_all_runtimes<R: tauri::Runtime>(
-    state: State<'_, AppState>,
-    app: tauri::AppHandle<R>,
-) -> Result<ManagerDashboard, String> {
-    let dashboard = state.manager_service.reload_all_runtimes_and_ask_canary();
-    in_background(app, |manager| manager.check_for_newer_engine_now());
-    dashboard
+pub async fn reload_all_runtimes(state: State<'_, AppState>) -> Result<ManagerDashboard, String> {
+    state.manager_service.reload_all_runtimes_and_ask_canary()
 }
 
 #[tauri::command]
@@ -323,17 +313,9 @@ pub async fn import_workspace_projects(
 }
 
 #[tauri::command]
-pub fn update_settings<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: State<'_, AppState>,
-    input: UpdateSettingsInput,
-) -> Result<ManagerDashboard, String> {
-    let (dashboard, release_repo_changed) = state.manager_service.update_settings(input)?;
-    // Sprint 28 (v3.6.2): a changed release repo is checked again off the main thread; inline, Save blocked on a 112 MB download.
-    if release_repo_changed {
-        in_background(app, |manager| manager.resync_releases_now());
-    }
-    Ok(dashboard)
+pub fn update_settings(state: State<'_, AppState>, input: UpdateSettingsInput) -> Result<ManagerDashboard, String> {
+    // Sprint 28 (v3.6.2): a changed release repo is checked again off the main thread; the manager starts that re-poll.
+    state.manager_service.update_settings_and_resync(input)
 }
 
 #[tauri::command]
@@ -355,14 +337,8 @@ pub fn start_runtime(
 }
 
 #[tauri::command]
-pub fn stop_runtime<R: tauri::Runtime>(
-    state: State<'_, AppState>,
-    app: tauri::AppHandle<R>,
-    project_id: String,
-) -> Result<RuntimeStatusRecord, String> {
-    let stopped = state.manager_service.stop_runtime(&project_id);
-    in_background(app, |manager| manager.check_for_newer_engine_now());
-    stopped
+pub fn stop_runtime(state: State<'_, AppState>, project_id: String) -> Result<RuntimeStatusRecord, String> {
+    state.manager_service.stop_runtime_and_check_for_newer_engine(&project_id)
 }
 
 #[tauri::command]
@@ -410,12 +386,8 @@ pub async fn deploy_to_agents<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     input: DeployToAgentsInput,
 ) -> Result<DeployToAgentsResult, String> {
-    let result = on_blocking_thread(app.clone(), "the deploy stopped unexpectedly", move |manager| manager.deploy_to_agents(input)).await;
-    if result.is_ok() {
-        // 28h D57 (c): a deploy is where a brain's adapter arrives, so the engine is asked once for every chat brain's models; the answer is not shown.
-        in_background(app, |manager| manager.warm_conversation_models());
-    }
-    result
+    // 28h D57 (c): a deploy is where a brain's adapter arrives; the manager starts the model warm-up after an Ok deploy.
+    on_blocking_thread(app, "the deploy stopped unexpectedly", move |manager| manager.deploy_to_agents_and_warm(input)).await
 }
 
 /// The seat part of a deploy only (C11-4) — what the Seats view runs after a change, so a toggle

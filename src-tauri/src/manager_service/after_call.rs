@@ -2,7 +2,7 @@
 //! window that the releases changed. Each is the order the command had, so a command is one line and a test needs no
 //! window.
 
-use super::{ManagerDashboard, ManagerService, RuntimeStatusRecord};
+use super::{DeployToAgentsInput, DeployToAgentsResult, ManagerDashboard, ManagerService, RuntimeStatusRecord, UpdateSettingsInput};
 
 impl ManagerService {
     /// The fleet start, then a canary round asked for whatever the start answered.
@@ -13,18 +13,22 @@ impl ManagerService {
         started
     }
 
-    /// The fleet stop, then a canary round asked for whatever the stop answered.
+    /// The fleet stop, then a canary round asked for whatever the stop answered, then the release check started in
+    /// the background of the host.
     pub fn stop_all_runtimes_and_ask_canary(&self) -> Result<ManagerDashboard, String> {
         let stopped = self.stop_all_runtimes();
         crate::request_canary_round();
+        self.hand_to_host_in_background("check_for_newer_engine_now", |manager| manager.check_for_newer_engine_now());
         stopped
     }
 
-    /// The fleet reload, then a canary round asked for whatever the reload answered.
+    /// The fleet reload, then a canary round asked for whatever the reload answered, then the release check started
+    /// in the background of the host.
     /// Blocks; must never be called from the main thread.
     pub fn reload_all_runtimes_and_ask_canary(&self) -> Result<ManagerDashboard, String> {
         let reloaded = self.reload_all_runtimes();
         crate::request_canary_round();
+        self.hand_to_host_in_background("check_for_newer_engine_now", |manager| manager.check_for_newer_engine_now());
         reloaded
     }
 
@@ -71,6 +75,52 @@ impl ManagerService {
         let servers = self.knowledge_servers();
         let _ = super::engine_models(&servers, None, 180);
     }
+
+    /// One project's stop, then the release check started in the background of the host; the stop's own answer is
+    /// passed on unchanged.
+    pub fn stop_runtime_and_check_for_newer_engine(&self, project_id: &str) -> Result<RuntimeStatusRecord, String> {
+        let stopped = self.stop_runtime(project_id);
+        self.hand_to_host_in_background("check_for_newer_engine_now", |manager| manager.check_for_newer_engine_now());
+        stopped
+    }
+
+    /// The settings update, answering the dashboard; when the release repository changed, the re-poll is started in
+    /// the background of the host.
+    pub fn update_settings_and_resync(&self, input: UpdateSettingsInput) -> Result<ManagerDashboard, String> {
+        let (dashboard, release_repo_changed) = self.update_settings(input)?;
+        if release_repo_changed {
+            self.hand_to_host_in_background("resync_releases_now", |manager| manager.resync_releases_now());
+        }
+        Ok(dashboard)
+    }
+
+    /// The deploy to the agents, answering its result; after an Ok deploy the warm-up of the conversation models is
+    /// started in the background of the host.
+    pub fn deploy_to_agents_and_warm(&self, input: DeployToAgentsInput) -> Result<DeployToAgentsResult, String> {
+        let result = self.deploy_to_agents(input);
+        if result.is_ok() {
+            self.hand_to_host_in_background("warm_conversation_models", |manager| manager.warm_conversation_models());
+        }
+        result
+    }
+
+    /// The manager with `release_manager` in place of its own, for a test that needs a release host. Only the tests of the
+    /// window's door call it; the release manager is the one the manager gets at its start.
+    #[cfg(test)]
+    pub(crate) fn with_release_manager_for_tests(mut self, release_manager: crate::release_manager::ReleaseManager) -> Self {
+        self.release_manager = release_manager;
+        self
+    }
+
+    /// Hands `job` to the held host to run in the background under `name`; with no host held, nothing runs.
+    fn hand_to_host_in_background<F>(&self, name: &str, job: F)
+    where
+        F: FnOnce(&ManagerService) + Send + 'static,
+    {
+        if let Some(host) = self.host() {
+            host.start_in_background(name, Box::new(job));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -90,6 +140,106 @@ mod tests {
             crate::runtime_manager::RuntimeManager::new(paths),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn a_background_job_is_handed_to_the_held_host() {
+        let (service, _dir) = sandboxed_service("background-handed");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        service.hand_to_host_in_background("check_for_newer_engine_now", |_manager| {});
+
+        assert_eq!(host.calls(), vec!["background check_for_newer_engine_now".to_string()]);
+    }
+
+    #[test]
+    fn a_background_job_with_no_host_held_does_nothing_and_does_not_fail() {
+        let (service, _dir) = sandboxed_service("background-no-host");
+
+        service.hand_to_host_in_background("check_for_newer_engine_now", |_manager| {});
+
+        assert!(service.host().is_none(), "no host was given, so none is held");
+    }
+
+    #[test]
+    fn host_follow_up_stop_all_records_the_release_check() {
+        let (service, _dir) = sandboxed_service("host-follow-up-stop-all");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let _ = service.stop_all_runtimes_and_ask_canary();
+
+        assert!(host.calls().contains(&"background check_for_newer_engine_now".to_string()), "the stop starts the release check: {:?}", host.calls());
+    }
+
+    #[test]
+    fn host_follow_up_reload_all_records_the_release_check() {
+        let (service, _dir) = sandboxed_service("host-follow-up-reload-all");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let _ = service.reload_all_runtimes_and_ask_canary();
+
+        assert!(host.calls().contains(&"background check_for_newer_engine_now".to_string()), "the reload starts the release check: {:?}", host.calls());
+    }
+
+    #[test]
+    fn host_follow_up_stop_runtime_records_the_release_check_and_keeps_its_answer() {
+        let (service, _dir) = sandboxed_service("host-follow-up-stop-runtime");
+        let (plain, _plain_dir) = sandboxed_service("host-follow-up-stop-runtime-plain");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let answered = service.stop_runtime_and_check_for_newer_engine("no-such-project");
+
+        assert_eq!(answered.is_ok(), plain.stop_runtime("no-such-project").is_ok());
+        assert!(host.calls().contains(&"background check_for_newer_engine_now".to_string()), "the stop starts the release check: {:?}", host.calls());
+    }
+
+    /// The settings input of the current settings, with the release repository set to `release_repo`.
+    fn settings_input_with_release_repo(service: &ManagerService, release_repo: &str) -> UpdateSettingsInput {
+        let mut value = serde_json::to_value(service.config_store.get_settings()).expect("the settings as json");
+        value["releaseRepo"] = serde_json::Value::String(release_repo.to_string());
+        serde_json::from_value(value).expect("the settings as an update input")
+    }
+
+    #[test]
+    fn host_follow_up_update_settings_records_the_resync_when_the_release_repo_changed() {
+        let (service, _dir) = sandboxed_service("host-follow-up-settings-changed");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+        let input = settings_input_with_release_repo(&service, "example-owner/other-repo");
+
+        let answered = service.update_settings_and_resync(input);
+
+        assert!(answered.is_ok(), "the settings are saved and the dashboard is answered: {:?}", answered.err());
+        assert!(host.calls().contains(&"background resync_releases_now".to_string()), "a changed release repository starts the re-poll: {:?}", host.calls());
+    }
+
+    #[test]
+    fn host_follow_up_update_settings_records_nothing_when_the_release_repo_stays() {
+        let (service, _dir) = sandboxed_service("host-follow-up-settings-same");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+        let current = service.config_store.get_settings().release_repo;
+        let input = settings_input_with_release_repo(&service, &current);
+
+        let _ = service.update_settings_and_resync(input);
+
+        assert!(!host.calls().iter().any(|call| call.starts_with("background")), "the same repository starts nothing: {:?}", host.calls());
+    }
+
+    #[test]
+    fn host_follow_up_deploy_records_nothing_after_a_refused_deploy() {
+        let (service, _dir) = sandboxed_service("host-follow-up-deploy-refused");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+        let input = DeployToAgentsInput { mode: crate::manager_service::DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) };
+
+        let _ = service.deploy_to_agents_and_warm(input);
+
+        assert!(!host.calls().iter().any(|call| call.starts_with("background")), "a deploy that is not Ok starts no warm-up: {:?}", host.calls());
     }
 
     #[test]

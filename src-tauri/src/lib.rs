@@ -25,6 +25,8 @@ mod studio_door;
 mod door_calls;
 #[cfg(all(test, not(windows), feature = "offline-door"))]
 mod door_calls_offline;
+#[cfg(all(test, not(windows)))]
+mod door_calls_success;
 mod editor_launch;
 mod workspaces_file;
 mod engine_activity;

@@ -133,6 +133,7 @@ mod tests {
             Err("Main window not found".to_string())
         }
         fn exit(&self, _code: i32) {}
+        fn start_in_background(&self, _name: &str, _job: Box<dyn FnOnce(&crate::manager_service::ManagerService) + Send + 'static>) {}
     }
 
     #[test]

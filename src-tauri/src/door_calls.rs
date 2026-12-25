@@ -86,19 +86,11 @@ fn wire<T: serde::Serialize>(answer: Result<T, String>) -> Result<Value, String>
 impl<R: Runtime> AppTable<R> {
     /// Runs the manager method the command of this name runs, on this thread, with the command's follow-up.
     fn run(&self, call: &str, args: &Value) -> Result<Value, String> {
-        use crate::commands::in_background;
         use tauri::Manager;
         let state = self.app.state::<crate::AppState>();
         let manager = &state.manager_service;
-        let app = self.app.clone();
         match call {
-            "updateSettings" => {
-                let (dashboard, release_repo_changed) = manager.update_settings(arg(args, "input", call)?)?;
-                if release_repo_changed {
-                    in_background(app, |manager| manager.resync_releases_now());
-                }
-                wire(Ok(dashboard))
-            }
+            "updateSettings" => wire(manager.update_settings_and_resync(arg(args, "input", call)?)),
             "workflowView" => wire(Ok(manager.workflow_view())),
             "getDashboard" => wire(manager.load_dashboard()),
             "addProject" => wire(manager.add_project(arg(args, "input", call)?)),
@@ -129,16 +121,8 @@ impl<R: Runtime> AppTable<R> {
                 wire(manager.delete_project(&project_id))
             }
             "startAllRuntimes" => wire(manager.start_all_runtimes_and_ask_canary()),
-            "stopAllRuntimes" => {
-                let dashboard = manager.stop_all_runtimes_and_ask_canary();
-                in_background(app, |manager| manager.check_for_newer_engine_now());
-                wire(dashboard)
-            }
-            "reloadAllRuntimes" => {
-                let dashboard = manager.reload_all_runtimes_and_ask_canary();
-                in_background(app, |manager| manager.check_for_newer_engine_now());
-                wire(dashboard)
-            }
+            "stopAllRuntimes" => wire(manager.stop_all_runtimes_and_ask_canary()),
+            "reloadAllRuntimes" => wire(manager.reload_all_runtimes_and_ask_canary()),
             "deleteAllProjects" => wire(manager.delete_all_projects()),
             "discoverWorkspaceProjects" => {
                 let workspace_file: String = arg(args, "workspaceFile", call)?;
@@ -165,9 +149,7 @@ impl<R: Runtime> AppTable<R> {
             }
             "stopRuntime" => {
                 let project_id: String = arg(args, "projectId", call)?;
-                let stopped = manager.stop_runtime(&project_id);
-                in_background(app, |manager| manager.check_for_newer_engine_now());
-                wire(stopped)
+                wire(manager.stop_runtime_and_check_for_newer_engine(&project_id))
             }
             "getRuntimeStatus" => {
                 let project_id: String = arg(args, "projectId", call)?;
@@ -178,13 +160,7 @@ impl<R: Runtime> AppTable<R> {
             "cleanWorkspaces" => wire(manager.clean_workspaces()),
             "cleanGeneratedData" => wire(manager.clean_generated_data()),
             "probeServices" => wire(manager.probe_services()),
-            "deployToAgents" => {
-                let result = manager.deploy_to_agents(arg(args, "input", call)?);
-                if result.is_ok() {
-                    in_background(app, |manager| manager.warm_conversation_models());
-                }
-                wire(result)
-            }
+            "deployToAgents" => wire(manager.deploy_to_agents_and_warm(arg(args, "input", call)?)),
             "deploySeats" => wire(manager.deploy_seats()),
             "workspaceReadability" => wire(Ok(manager.workspace_readability())),
             "eclipseWorkspaces" => wire(Ok(manager.eclipse_workspace_rows())),
@@ -243,7 +219,13 @@ pub(crate) mod contract_tests {
         }
     }
 
+    /// The fixture of the contract tests: a sandboxed manager, as `world_with_releases` with its own release manager.
     pub(crate) fn world(label: &str, emptied: bool) -> World {
+        world_with_releases(label, emptied, None)
+    }
+
+    /// The fixture of the contract tests: a sandboxed manager, with `release_manager` in place of its own when one is given.
+    pub(crate) fn world_with_releases(label: &str, emptied: bool, release_manager: Option<crate::release_manager::ReleaseManager>) -> World {
         let mut fixture = EngineSwitch::new(label);
         let dir = fixture.dir().display().to_string();
         // The Eclipse workspaces the manager lists come from notes in a folder: an empty folder of the sandbox, so the
@@ -251,6 +233,10 @@ pub(crate) mod contract_tests {
         let notes = fixture.dir().join("eclipse-notes");
         std::fs::create_dir_all(&notes).expect("an empty notes folder");
         let service = fixture.take_service().with_eclipse_notes_dir(notes);
+        let service = match release_manager {
+            Some(manager) => service.with_release_manager_for_tests(manager),
+            None => service,
+        };
         let dashboard = service.load_dashboard().expect("a dashboard");
         let project_id = dashboard.projects[0].id.clone();
         let mut settings = serde_json::to_value(&dashboard.settings).expect("settings as JSON");

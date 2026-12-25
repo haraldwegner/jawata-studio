@@ -14,6 +14,8 @@ pub trait ManagerHost: Send + Sync {
     fn hide_main_window(&self) -> Result<(), String>;
     /// Leave the application with `code`.
     fn exit(&self, code: i32);
+    /// Run `job` on a background thread with the manager, and name it `name` in the record of the host.
+    fn start_in_background(&self, name: &str, job: Box<dyn FnOnce(&crate::manager_service::ManagerService) + Send + 'static>);
 }
 
 /// A host that writes every call down, one line per call, for the tests of the manager.
@@ -57,6 +59,10 @@ impl ManagerHost for RecordingHost {
 
     fn exit(&self, code: i32) {
         self.record(format!("exit {code}"));
+    }
+
+    fn start_in_background(&self, name: &str, _job: Box<dyn FnOnce(&crate::manager_service::ManagerService) + Send + 'static>) {
+        self.record(format!("background {name}"));
     }
 }
 
