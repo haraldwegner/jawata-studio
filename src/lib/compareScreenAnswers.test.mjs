@@ -196,6 +196,21 @@ test('values: a differing value under durationMs is not a difference', () => {
   assert.equal(result.ok, true);
 });
 
+test('values: two answers that differ only in slowAboveMillis give exactly one VALUEDIFF row with both numbers, and ok is false', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer.slowAboveMillis = 100;
+  other.knowledgeStatus.answer.slowAboveMillis = 250;
+  const result = comparer.compareValues(studio, other, {});
+  const rows = result.results.filter((r) => r.call === 'knowledgeStatus' && r.status === 'VALUEDIFF');
+  assert.equal(rows.length, 1, JSON.stringify(result.results));
+  assert.match(rows[0].path, /slowAboveMillis$/);
+  assert.equal(rows[0].studio, 100);
+  assert.equal(rows[0].other, 250);
+  assert.equal(result.counts.valueDiff, 1);
+  assert.equal(result.ok, false);
+});
+
 test('values: a differing value under a host-only key named in the options is not a difference', () => {
   const studio = synthesizeAnswers(FIXTURES);
   const other = synthesizeAnswers(FIXTURES);

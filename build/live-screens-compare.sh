@@ -52,10 +52,10 @@ STORE="$SCRATCH/store"
 HOME_DIR="$SCRATCH/home"
 OUT="$SCRATCH/out"
 STREAM="$SCRATCH/stream.txt"
-# The engine's seat store, under the scratch HOME. The engine takes the file from the system property jawata.seats.brains.file
-# (SeatBrains.FILE_PROPERTY); without it the store is <user.home>/.local/share/jawata/seats-brains, and inside the namespace
-# user.home is /root, where seatConfigApply could not write it (C4 live comparison, second arrival).
-SEATS_FILE="$HOME_DIR/seats/seats-brains"
+# The engine's stores, under the scratch HOME. The engine is started with its user.home property set to the scratch home (inside
+# the namespace user.home is /root, where seatConfigApply could not write), so the seat store is the engine's own default,
+# <user.home>/.local/share/jawata/seats-brains, and no store path is passed to it (C4 fix round, arch-12).
+SEATS_FILE="$HOME_DIR/.local/share/jawata/seats-brains"
 mkdir -p "$WS" "$STORE" "$HOME_DIR/.config" "$HOME_DIR/.local/share" "$HOME_DIR/.cache" "$HOME_DIR/seats" "$OUT"
 ENGINE_PID=""
 STUDIO_PID=""
@@ -69,6 +69,9 @@ cleanup() {
     [ -n "$STUDIO_PID" ] && wait "$STUDIO_PID" 2>/dev/null
     [ -n "$ENGINE_PID" ] && kill "$ENGINE_PID" 2>/dev/null
     [ -n "$ENGINE_PID" ] && wait "$ENGINE_PID" 2>/dev/null
+    # What the run left in its scratch folder, and how often the engine said it could not save, kept for the check after the run.
+    find "$SCRATCH" -type f > /tmp/c4-live-scratch-files.txt 2>/dev/null
+    grep -c 'could not be saved' "${ENGINE_LOG:-/dev/null}" > /tmp/c4-live-engine-unsaved.txt 2>/dev/null
     rm -rf "$SCRATCH"
 }
 trap cleanup EXIT INT TERM HUP
@@ -107,7 +110,7 @@ TOKEN="$("$ROOT/build/with-node.sh" node -e "process.stdout.write(require('crypt
 # The engine, as build/end-to-end-test.sh starts it.
 unset JAWATA_DOOR_PROGRAM JAWATA_DOOR_ROUTES
 ENGINE_LOG="$SCRATCH/engine.log"
-java -Djawata.experience.shared.dir="$STORE" -Djawata.seats.brains.file="$SEATS_FILE" -jar "$DIST/jawata.jar" -data "$WS" -port "$PORT" -token "$TOKEN" > "$ENGINE_LOG" 2>&1 &
+java -Duser.home="$HOME_DIR" -jar "$DIST/jawata.jar" -data "$WS" -port "$PORT" -token "$TOKEN" > "$ENGINE_LOG" 2>&1 &
 ENGINE_PID=$!
 ready=""
 for _ in $(seq 1 120); do

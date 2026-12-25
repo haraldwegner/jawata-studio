@@ -313,7 +313,6 @@ export const VALUE_EXCLUDED_KEYS = new Map([
   // durations
   ['durationMs', 'the duration of one call'],
   ['millis', 'the duration of one store call'],
-  ['slowAboveMillis', 'the duration threshold above which a store call counts as slow'],
   ['elapsed', 'the elapsed time of one run'],
   // process ids, ports and tokens
   ['pid', 'a process id'],
