@@ -239,13 +239,15 @@ function parseArgs(argv) {
     else if (flag === '--answers') args.answers = argv[++i];
     else if (flag === '--synthesize') args.synthesize = argv[++i];
     else if (flag === '--host-only') args.hostOnly = (argv[++i] ?? '').split(',').filter(Boolean);
+    else if (flag === '--values') args.values = true;
+    else if (flag === '--other') args.other = argv[++i];
     else args.unknown = flag;
   }
   return args;
 }
 
 function usage() {
-  return 'usage: node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b]';
+  return 'usage: node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b] [--values --other <file>]';
 }
 
 function main(argv) {
@@ -259,6 +261,10 @@ function main(argv) {
     return 0;
   }
   if (!args.fixtures || args.unknown) {
+    console.error(usage());
+    return 2;
+  }
+  if (Boolean(args.values) !== (args.other !== undefined)) {
     console.error(usage());
     return 2;
   }
@@ -280,9 +286,99 @@ function main(argv) {
     else if (row.status === 'ERROR') console.log(`ERROR ${row.call}: ${row.message}`);
     else console.log(`${row.status} ${row.call}`);
   }
+  let values = null;
+  if (args.values) {
+    values = compareValues(answers, JSON.parse(readFileSync(args.other, 'utf8')), { hostOnly: args.hostOnly ?? [] });
+    for (const row of values.results) {
+      if (row.status === 'VALUEDIFF') console.log(`VALUEDIFF ${row.call} ${row.path} studio=${JSON.stringify(row.studio)} other=${JSON.stringify(row.other)}`);
+      else if (row.status === 'VALUESKIP') console.log(`VALUESKIP ${row.call}: ${row.reason}`);
+    }
+  }
   const c = result.counts;
-  console.log(`COUNTS equal=${c.equal} diff=${c.diff} no_fixture=${c.noFixture} missing=${c.missing} skipped=${c.skipped} error=${c.error}`);
-  return result.ok ? 0 : 1;
+  const valueTail = values
+    ? ` valuediff=${values.counts.valueDiff} valueskip=${values.counts.valueSkip} valueequal=${values.counts.valueEqual}`
+    : '';
+  console.log(`COUNTS equal=${c.equal} diff=${c.diff} no_fixture=${c.noFixture} missing=${c.missing} skipped=${c.skipped} error=${c.error}${valueTail}`);
+  return result.ok && (values === null || values.ok) ? 0 : 1;
+}
+
+// The keys whose values differ from run to run by nature, so they are left out of the value comparison, at any depth.
+export const VALUE_EXCLUDED_KEYS = new Map([
+  // timestamps: when something happened, different on every run
+  ['engineActivity', 'a live activity line of the engine, different on every run'],
+  ['timestamp', 'a timestamp'],
+  ['startedAt', 'a timestamp: when the workspace or the runtime started'],
+  ['updatedAt', 'a timestamp'],
+  ['createdAt', 'a timestamp'],
+  // durations
+  ['durationMs', 'the duration of one call'],
+  ['millis', 'the duration of one store call'],
+  ['slowAboveMillis', 'the duration threshold above which a store call counts as slow'],
+  ['elapsed', 'the elapsed time of one run'],
+  // process ids, ports and tokens
+  ['pid', 'a process id'],
+  ['port', 'a network port'],
+  ['token', 'a session token'],
+]);
+
+// Two entries may be compared only when both answered ok and the call is not in the skipped table.
+function answeredOk(entry) {
+  return entry !== undefined && entry.ok === true && entry.error === undefined && entry.skipped === undefined;
+}
+
+// Lists the leaves where two values differ, one row per leaf. A string beginning with /tmp/ on both sides is not a difference.
+function diffLeaves(studio, other, path, out) {
+  if (typeof studio === 'string' && typeof other === 'string' && studio.startsWith('/tmp/') && other.startsWith('/tmp/')) return;
+  if (isContainer(studio) && isContainer(other) && Array.isArray(studio) === Array.isArray(other)) {
+    if (Array.isArray(studio)) {
+      const length = Math.max(studio.length, other.length);
+      for (let i = 0; i < length; i++) diffLeaves(studio[i], other[i], [...path, String(i)], out);
+    } else {
+      const keys = [...new Set([...Object.keys(studio), ...Object.keys(other)])].sort();
+      for (const key of keys) diffLeaves(studio[key], other[key], [...path, key], out);
+    }
+    return;
+  }
+  if (studio !== other) out.push({ path: path.join('.'), studio, other });
+}
+
+export function compareValues(answers, other, options = {}) {
+  const hostEntries = options.hostOnly ?? [];
+  const hostOnly = new Set([...hostEntries.filter((entry) => !entry.includes(':')), ...VALUE_EXCLUDED_KEYS.keys()]);
+  const hostPathsOf = (name) => hostEntries
+    .filter((entry) => entry.startsWith(`${name}:`))
+    .map((entry) => entry.slice(name.length + 1).split('.'));
+  const names = [...new Set([...Object.keys(answers), ...Object.keys(other)])];
+  const results = [];
+  const counts = { valueEqual: 0, valueDiff: 0, valueSkip: 0 };
+  for (const name of names) {
+    const studioEntry = answers[name];
+    const otherEntry = other[name];
+    if (SKIPPED_CALLS.has(name)) {
+      results.push({ call: name, status: 'VALUESKIP', reason: SKIPPED_CALLS.get(name) });
+      counts.valueSkip++;
+    } else if (studioEntry === undefined || otherEntry === undefined) {
+      results.push({ call: name, status: 'VALUESKIP', reason: 'the call is answered on one side only' });
+      counts.valueSkip++;
+    } else if (!answeredOk(studioEntry) || !answeredOk(otherEntry)) {
+      results.push({ call: name, status: 'VALUESKIP', reason: 'the call did not answer ok on both sides' });
+      counts.valueSkip++;
+    } else {
+      const paths = hostPathsOf(name);
+      const leaves = [];
+      diffLeaves(strip(studioEntry.answer, hostOnly, paths), strip(otherEntry.answer, hostOnly, paths), [], leaves);
+      if (leaves.length === 0) {
+        results.push({ call: name, status: 'VALUEEQUAL' });
+        counts.valueEqual++;
+      } else {
+        for (const leaf of leaves) {
+          results.push({ call: name, status: 'VALUEDIFF', path: leaf.path, studio: leaf.studio, other: leaf.other });
+          counts.valueDiff++;
+        }
+      }
+    }
+  }
+  return { results, counts, ok: counts.valueDiff === 0 };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

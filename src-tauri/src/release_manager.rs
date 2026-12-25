@@ -97,6 +97,7 @@ const RELEASES_API_BASE: &str = "https://api.github.com";
 
 /// Compose the GitHub releases-API URL for the configured release repo.
 /// Source of truth: JAWATA_RELEASE_REPO env var, then settings.release_repo.
+#[cfg(test)]
 fn latest_release_url(settings: &ManagerSettings) -> String {
     latest_release_url_at(RELEASES_API_BASE, settings)
 }

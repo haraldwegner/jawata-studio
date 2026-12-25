@@ -2,6 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compareAnswers, synthesizeAnswers } from '../../build/compare-screen-answers.mjs';
 import * as comparer from '../../build/compare-screen-answers.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 // The manager calls that destroy data or end processes: never run live, skipped with this reason.
 const DESTRUCTIVE_REASON = 'destroys data or ends processes; no recorded fixture; run only by its own test';
@@ -141,4 +146,128 @@ test('a host-only key named in the options is ignored on both sides', () => {
   const result = compareAnswers(fixtures, answers, { hostOnly: ['hostThing'] });
   assert.equal(result.results[0].status, 'EQUAL', JSON.stringify(result.results[0]));
   assert.equal(result.ok, true);
+});
+
+// --- values: the comparison of the VALUES of two answers files (the studio's and the Eclipse side's) ---
+const SCRIPT = fileURLToPath(new URL('../../build/compare-screen-answers.mjs', import.meta.url));
+
+function runCli(args) {
+  return spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', SCRIPT, ...args], { encoding: 'utf8' });
+}
+
+function tempFolder() {
+  return mkdtempSync(join(tmpdir(), 'values-test-'));
+}
+
+test('values: two answers files with identical ok answers give one VALUEEQUAL per call, no difference and ok', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  const result = comparer.compareValues(studio, other, {});
+  for (const name of Object.keys(FIXTURES)) {
+    const row = result.results.find((r) => r.call === name);
+    assert.equal(row?.status, 'VALUEEQUAL', `call ${name} is ${row?.status}: ${JSON.stringify(row)}`);
+  }
+  assert.equal(result.counts.valueEqual, Object.keys(FIXTURES).length);
+  assert.equal(result.counts.valueDiff, 0);
+  assert.equal(result.ok, true);
+});
+
+test('values: one differing leaf value is one VALUEDIFF row naming the call, the dot path and both values, and ok is false', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  other.knowledgeStatus.answer.stats.entries = 13;
+  const result = comparer.compareValues(studio, other, {});
+  const row = result.results.find((r) => r.call === 'knowledgeStatus');
+  assert.equal(row.status, 'VALUEDIFF', JSON.stringify(row));
+  assert.equal(row.path, 'stats.entries');
+  assert.equal(row.studio, 12);
+  assert.equal(row.other, 13);
+  assert.equal(result.counts.valueDiff, 1);
+  assert.equal(result.ok, false);
+});
+
+test('values: a differing value under durationMs is not a difference', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer.durationMs = 5;
+  other.knowledgeStatus.answer.durationMs = 9;
+  const result = comparer.compareValues(studio, other, {});
+  assert.equal(result.counts.valueDiff, 0, JSON.stringify(result.results));
+  assert.equal(result.ok, true);
+});
+
+test('values: a differing value under a host-only key named in the options is not a difference', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer.hostThing = 'x';
+  other.knowledgeStatus.answer.hostThing = 'y';
+  const result = comparer.compareValues(studio, other, { hostOnly: ['hostThing'] });
+  assert.equal(result.counts.valueDiff, 0, JSON.stringify(result.results));
+  assert.equal(result.ok, true);
+});
+
+test('values: a differing string beginning with /tmp/ on both sides is not a difference', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer.path = '/tmp/a-scratch-one';
+  other.knowledgeStatus.answer.path = '/tmp/b-scratch-two';
+  const result = comparer.compareValues(studio, other, {});
+  assert.equal(result.counts.valueDiff, 0, JSON.stringify(result.results));
+  assert.equal(result.ok, true);
+});
+
+test('values: a call not ok on either side is VALUESKIP with a reason and is never counted as equal', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.conversationBrains = { source: 'engine', ok: false, error: 'the call timed out' };
+  const result = comparer.compareValues(studio, other, {});
+  const row = result.results.find((r) => r.call === 'conversationBrains');
+  assert.equal(row.status, 'VALUESKIP', JSON.stringify(row));
+  assert.ok(typeof row.reason === 'string' && row.reason.length > 0, `no reason: ${JSON.stringify(row)}`);
+  assert.equal(result.counts.valueEqual, Object.keys(FIXTURES).length - 1);
+});
+
+test('values: a call in the skipped table is VALUESKIP and never counted as equal', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.deleteWorkspace = { source: 'studio', ok: true, answer: { done: true } };
+  other.deleteWorkspace = { source: 'studio', ok: true, answer: { done: true } };
+  const result = comparer.compareValues(studio, other, {});
+  const row = result.results.find((r) => r.call === 'deleteWorkspace');
+  assert.equal(row.status, 'VALUESKIP', JSON.stringify(row));
+  assert.equal(result.counts.valueEqual, Object.keys(FIXTURES).length);
+});
+
+test('values: a call present on only one side is VALUESKIP and never counted as equal', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.onlyHere = { source: 'engine', ok: true, answer: { anything: true } };
+  const result = comparer.compareValues(studio, other, {});
+  const row = result.results.find((r) => r.call === 'onlyHere');
+  assert.equal(row.status, 'VALUESKIP', JSON.stringify(row));
+  assert.equal(result.counts.valueEqual, Object.keys(FIXTURES).length);
+});
+
+test('values: the command line prints VALUEDIFF and exits 1 for differing files, 0 for identical files, 2 for a wrong pair', () => {
+  const folder = tempFolder();
+  const fixtures = join(folder, 'fixtures');
+  mkdirSync(fixtures);
+  const a = join(folder, 'studio.json');
+  const b = join(folder, 'other.json');
+  const same = join(folder, 'same.json');
+  const one = (entries) => ({ knowledgeStatus: { source: 'studio', ok: true, answer: { mode: 'file', stats: { entries } } } });
+  writeFileSync(a, JSON.stringify(one(12)));
+  writeFileSync(b, JSON.stringify(one(13)));
+  writeFileSync(same, JSON.stringify(one(12)));
+
+  const diff = runCli(['--fixtures', fixtures, '--answers', a, '--other', b, '--values']);
+  assert.equal(diff.status, 1, `stderr: ${diff.stderr}`);
+  assert.ok(diff.stdout.split('\n').some((line) => line.startsWith('VALUEDIFF knowledgeStatus stats.entries')), diff.stdout);
+  assert.ok(diff.stdout.trimEnd().split('\n').pop().endsWith(' valuediff=1 valueskip=0 valueequal=0'), diff.stdout);
+
+  const equal = runCli(['--fixtures', fixtures, '--answers', a, '--other', same, '--values']);
+  assert.equal(equal.status, 0, `stdout: ${equal.stdout} stderr: ${equal.stderr}`);
+
+  assert.equal(runCli(['--fixtures', fixtures, '--answers', a, '--values']).status, 2);
+  assert.equal(runCli(['--fixtures', fixtures, '--answers', a, '--other', b]).status, 2);
 });

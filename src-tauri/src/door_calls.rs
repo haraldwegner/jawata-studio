@@ -10,6 +10,7 @@ use crate::studio_door::CallTable;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
+#[cfg(test)]
 pub use crate::manager_service::call_table::DOOR_CALL_NAMES;
 
 /// The application's manager and its one background call, for the table over the manager.
