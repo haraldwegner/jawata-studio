@@ -139,6 +139,29 @@ function sampleOf(name, entry) {
   throw new Error(`fixture ${name} records no shape this module reads`);
 }
 
+// The calls the live run does not call, with the reason each is reported with. The live script reads this table through
+// --print-skipped, so the names and reasons live only here.
+const NOT_RUN_REASON = 'not run here: fetches a release over the network, or starts, stops or reloads every runtime (door_calls.rs UNSAFE, NO_JAR)';
+const DESTRUCTIVE_REASON = 'destroys data or ends processes; no recorded fixture; run only by its own test';
+export const SKIPPED_CALLS = new Map([
+  ['downloadOrUpdateJawata', NOT_RUN_REASON],
+  ['startAllRuntimes', NOT_RUN_REASON],
+  ['stopAllRuntimes', NOT_RUN_REASON],
+  ['reloadAllRuntimes', NOT_RUN_REASON],
+  ['probeServices', NOT_RUN_REASON],
+  ['deleteWorkspace', DESTRUCTIVE_REASON],
+  ['deleteProject', DESTRUCTIVE_REASON],
+  ['deleteAllProjects', DESTRUCTIVE_REASON],
+  ['cleanLogs', DESTRUCTIVE_REASON],
+  ['cleanWorkspaces', DESTRUCTIVE_REASON],
+  ['cleanGeneratedData', DESTRUCTIVE_REASON],
+  ['forgetEclipseWorkspace', DESTRUCTIVE_REASON],
+  ['stopRuntime', DESTRUCTIVE_REASON],
+  ['deployToAgents', DESTRUCTIVE_REASON],
+  ['deploySeats', DESTRUCTIVE_REASON],
+  ['redetectMcpClientPaths', DESTRUCTIVE_REASON],
+]);
+
 export function compareAnswers(fixtures, answers, options = {}) {
   const hostEntries = options.hostOnly ?? [];
   const hostOnly = new Set(hostEntries.filter((entry) => !entry.includes(':')));
@@ -151,7 +174,10 @@ export function compareAnswers(fixtures, answers, options = {}) {
   for (const name of names) {
     const fixture = fixtures[name];
     const answer = answers[name];
-    if (!answer) {
+    if (SKIPPED_CALLS.has(name)) {
+      results.push({ call: name, status: 'SKIPPED', reason: SKIPPED_CALLS.get(name) });
+      counts.skipped++;
+    } else if (!answer) {
       results.push({ call: name, status: 'MISSING' });
       counts.missing++;
     } else if (answer.skipped !== undefined) {
@@ -223,6 +249,10 @@ function usage() {
 }
 
 function main(argv) {
+  if (argv[0] === '--print-skipped') {
+    for (const [name, reason] of SKIPPED_CALLS) console.log(`${name}\t${reason}`);
+    return 0;
+  }
   const args = parseArgs(argv);
   if (args.help) {
     console.log(usage());

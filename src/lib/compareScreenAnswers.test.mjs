@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compareAnswers, synthesizeAnswers } from '../../build/compare-screen-answers.mjs';
+import * as comparer from '../../build/compare-screen-answers.mjs';
+
+// The manager calls that destroy data or end processes: never run live, skipped with this reason.
+const DESTRUCTIVE_REASON = 'destroys data or ends processes; no recorded fixture; run only by its own test';
+const DESTRUCTIVE = [
+  'deleteWorkspace', 'deleteProject', 'deleteAllProjects', 'cleanLogs', 'cleanWorkspaces', 'cleanGeneratedData',
+  'forgetEclipseWorkspace', 'stopRuntime', 'deployToAgents', 'deploySeats', 'redetectMcpClientPaths',
+];
 
 // A small in-test fixture map: call name -> recorded entry, as loadFixtures makes it.
 const FIXTURES = {
@@ -100,6 +108,27 @@ test('an error answer is ERROR and the exit is non-zero', () => {
   assert.equal(row.message, 'the call timed out');
   assert.equal(result.counts.error, 1);
   assert.equal(result.ok, false);
+});
+
+test('the destructive manager calls are SKIPPED with their reason even when answered, and not counted as equal', () => {
+  const answers = synthesizeAnswers(FIXTURES);
+  for (const name of DESTRUCTIVE) answers[name] = { source: 'studio', ok: true, answer: { done: true } };
+  const result = compareAnswers(FIXTURES, answers, {});
+  for (const name of DESTRUCTIVE) {
+    const row = result.results.find((r) => r.call === name);
+    assert.equal(row?.status, 'SKIPPED', `call ${name} is ${row?.status}: ${JSON.stringify(row)}`);
+    assert.equal(row.reason, DESTRUCTIVE_REASON, `call ${name} has reason ${row.reason}`);
+  }
+  assert.equal(result.counts.skipped, DESTRUCTIVE.length);
+  assert.equal(result.counts.equal, Object.keys(FIXTURES).length);
+});
+
+test('the skipped table holds exactly 16 calls: the 5 not run and the 11 destructive ones', () => {
+  const table = comparer.SKIPPED_CALLS ?? new Map();
+  assert.equal(table.size, 16);
+  for (const name of DESTRUCTIVE) {
+    assert.equal(table.has(name), true, `${name} is not in the skipped table`);
+  }
 });
 
 test('a host-only key named in the options is ignored on both sides', () => {

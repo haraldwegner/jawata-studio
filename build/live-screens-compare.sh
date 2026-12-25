@@ -5,7 +5,7 @@
 # are checked against recorded fixtures only by the engine's own tests; this runs both live. It starts the engine jar on a
 # free port with a token (the pattern of build/end-to-end-test.sh), starts the studio binary with --background under a
 # scratch HOME, calls each screen call (the 15 engine calls through the engine's /screens route, the 38 manager calls through
-# the studio's /call/<name>; the five SKIPPED calls are not called), writes every answer into one answers file, and compares
+# the studio's /call/<name>; the SKIPPED calls of build/compare-screen-answers.mjs are not called), writes every answer into one answers file, and compares
 # that file by SHAPE with the recorded fixtures (build/compare-screen-answers.mjs). Fixed values are not compared.
 #
 # Usage:  bash build/live-screens-compare.sh <engine dist folder> <studio binary> <fixtures folder>
@@ -21,9 +21,6 @@ ANSWERS=/tmp/live-screens-answers.json
 HOST_ONLY="resolutionStatus:workspace,resolutionStatus:url,engineVersions:workspace,knowledgeStatus:mode,fieldStatus:store.millis,fieldSetSilence:store.millis"
 ENGINE_CALLS="knowledgeStatus experienceVerb resolutionStatus fieldStatus fieldSetSilence seatsView seatChange brainsStatus brainProbe conversationBrains conversationModels engineVersions brainConnect seatConfigSave seatConfigApply"
 MANAGER_CALLS="updateSettings workflowView getDashboard addProject setProjectWorkspace renameWorkspace setWorkspaceMaxHeap setWorkspacePlansFolder setWorkspaceDebuggable deleteWorkspace renameProject deleteProject startAllRuntimes stopAllRuntimes reloadAllRuntimes deleteAllProjects discoverWorkspaceProjects scanFolderForProjects importWorkspaceProjects permissionsView savePermissions redetectMcpClientPaths downloadOrUpdateJawata startRuntime stopRuntime getRuntimeStatus getServicesInventory cleanLogs cleanWorkspaces cleanGeneratedData probeServices deployToAgents deploySeats workspaceReadability eclipseWorkspaces forgetEclipseWorkspace editorUpdatePrompts answerEditorUpdate"
-# Calls that are not run: they fetch a release over the network or start, stop or reload every runtime (door_calls.rs).
-SKIPPED_CALLS="downloadOrUpdateJawata startAllRuntimes stopAllRuntimes reloadAllRuntimes probeServices"
-SKIP_REASON="not run here: fetches a release over the network, or starts, stops or reloads every runtime (door_calls.rs UNSAFE, NO_JAR)"
 
 usage() {
     echo "usage: bash build/live-screens-compare.sh <engine dist folder> <studio binary> <fixtures folder>"
@@ -35,6 +32,11 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     exit 0
 fi
 [ "$#" -eq 3 ] || { usage >&2; exit 2; }
+# binding 5: the studio runs under a scratch HOME, and this run never touches the real one.
+case "${HOME:-}" in
+    /tmp/*) ;;
+    *) echo "HOME must point under /tmp (binding 5: the real HOME is never touched); it is: ${HOME:-}" >&2; exit 2 ;;
+esac
 DIST="$1"
 STUDIO="$2"
 FIXTURES="$3"
@@ -138,12 +140,19 @@ for name in $ENGINE_CALLS; do
     if [ -n "$arrived" ]; then record engine "$name" answered "$n"; else record engine "$name" timeout ""; fi
 done
 
+# The skipped calls and their reasons, read once from the comparison module's table (its --print-skipped: name, TAB, reason).
+SKIP_TABLE="$("$ROOT/build/with-node.sh" node "$ROOT/build/compare-screen-answers.mjs" --print-skipped)" || { echo "could not read the skipped table" >&2; exit 2; }
+SKIPPED_CALLS="$(printf '%s\n' "$SKIP_TABLE" | cut -f1 | tr '\n' ' ')"
+
 # The 38 manager calls, through the studio's door: POST <url>/call/<name>, the arguments as the JSON body.
 for name in $MANAGER_CALLS; do
-    if [ " $SKIPPED_CALLS " = *" $name "* ]; then
-        record studio "$name" skipped "$SKIP_REASON"
-        continue
-    fi
+    case " $SKIPPED_CALLS " in
+        *" $name "*)
+            reason="$(printf '%s\n' "$SKIP_TABLE" | awk -F'\t' -v n="$name" '$1 == n { print $2; exit }')"
+            record studio "$name" skipped "$reason"
+            continue
+            ;;
+    esac
     args="$(inputs_of "$name")"
     code="$(curl -s -o "$OUT/$name.body" -w '%{http_code}' --max-time "$CALL_TIMEOUT" -X POST \
         -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' --data "$args" "$URL/call/$name")"
