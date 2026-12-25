@@ -234,7 +234,9 @@ JS
 [ -f "$ANSWERS" ] || { echo "the answers file was not written" >&2; exit 2; }
 
 # The comparison by shape with the recorded fixtures.
-"$ROOT/build/with-node.sh" node "$ROOT/build/compare-screen-answers.mjs" --fixtures "$FIXTURES" --answers "$ANSWERS" --host-only "$HOST_ONLY"
+# The calls the manager owns and the engine does not answer (arch-10): their old recordings in the fixtures are not compared.
+MANAGER_ONLY="$(for name in $MANAGER_CALLS; do case " $ENGINE_CALLS " in *" $name "*) ;; *) printf '%s,' "$name" ;; esac; done)"
+"$ROOT/build/with-node.sh" node "$ROOT/build/compare-screen-answers.mjs" --fixtures "$FIXTURES" --answers "$ANSWERS" --host-only "$HOST_ONLY" --manager-only "$MANAGER_ONLY"
 RC=$?
 case "$RC" in
     0) exit 0 ;;

@@ -83,6 +83,19 @@ test('a call answered with no recorded fixture is NO_FIXTURE and is not counted 
   assert.equal(result.counts.noFixture, 1);
 });
 
+test('a manager-owned call the engine does not answer is NO_FIXTURE, never DIFF, even when the fixture holds an old entry', () => {
+  const fixtures = { resolutionStatus: { source: 'studio', inputs: {}, answer: { workspace: 'w', url: 'u' } } };
+  const answers = { resolutionStatus: { source: 'studio', ok: true, answer: { ok: true } } };
+  const managed = compareAnswers(fixtures, answers, { managerOnly: ['resolutionStatus'] });
+  const row = managed.results.find((r) => r.call === 'resolutionStatus');
+  assert.equal(row.status, 'NO_FIXTURE', `with managerOnly the row is ${row.status}`);
+  assert.equal(managed.counts.diff, 0);
+  assert.equal(managed.counts.noFixture, 1);
+  assert.equal(managed.ok, true);
+  const control = compareAnswers(fixtures, answers, {});
+  assert.equal(control.results.find((r) => r.call === 'resolutionStatus').status, 'DIFF', 'without managerOnly the same call is DIFF');
+});
+
 test('a fixture call with no answer is MISSING and the exit is non-zero', () => {
   const answers = synthesizeAnswers(FIXTURES);
   delete answers.knowledgeStatus;

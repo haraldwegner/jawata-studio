@@ -168,6 +168,8 @@ export function compareAnswers(fixtures, answers, options = {}) {
   const hostPathsOf = (name) => hostEntries
     .filter((entry) => entry.startsWith(`${name}:`))
     .map((entry) => entry.slice(name.length + 1).split('.'));
+  // The calls the manager owns and the engine does not answer: their old fixtures are not compared (arch-10).
+  const managerOnly = new Set(options.managerOnly ?? []);
   const names = [...new Set([...Object.keys(fixtures), ...Object.keys(answers)])];
   const results = [];
   const counts = { equal: 0, diff: 0, noFixture: 0, missing: 0, skipped: 0, error: 0 };
@@ -186,7 +188,7 @@ export function compareAnswers(fixtures, answers, options = {}) {
     } else if (answer.ok === false || answer.error !== undefined) {
       results.push({ call: name, status: 'ERROR', message: answer.error ?? 'the call did not answer' });
       counts.error++;
-    } else if (!fixture) {
+    } else if (!fixture || managerOnly.has(name)) {
       results.push({ call: name, status: 'NO_FIXTURE' });
       counts.noFixture++;
     } else {
@@ -239,6 +241,7 @@ function parseArgs(argv) {
     else if (flag === '--answers') args.answers = argv[++i];
     else if (flag === '--synthesize') args.synthesize = argv[++i];
     else if (flag === '--host-only') args.hostOnly = (argv[++i] ?? '').split(',').filter(Boolean);
+    else if (flag === '--manager-only') args.managerOnly = (argv[++i] ?? '').split(',').filter(Boolean);
     else if (flag === '--values') args.values = true;
     else if (flag === '--other') args.other = argv[++i];
     else args.unknown = flag;
@@ -247,7 +250,7 @@ function parseArgs(argv) {
 }
 
 function usage() {
-  return 'usage: node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b] [--values --other <file>]';
+  return 'usage: node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b] [--manager-only a,b] [--values --other <file>]';
 }
 
 function main(argv) {
@@ -279,7 +282,7 @@ function main(argv) {
     return 2;
   }
   const answers = JSON.parse(readFileSync(args.answers, 'utf8'));
-  const result = compareAnswers(fixtures, answers, { hostOnly: args.hostOnly ?? [] });
+  const result = compareAnswers(fixtures, answers, { hostOnly: args.hostOnly ?? [], managerOnly: args.managerOnly ?? [] });
   for (const row of result.results) {
     if (row.status === 'DIFF') console.log(`DIFF ${row.call}: ${row.problems.join('; ')}`);
     else if (row.status === 'SKIPPED') console.log(`SKIPPED ${row.call}: ${row.reason}`);
