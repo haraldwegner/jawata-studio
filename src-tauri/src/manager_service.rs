@@ -36,6 +36,8 @@ mod host_port;
 mod engine_calls;
 mod after_call;
 mod host_actions;
+/// The table of the door's calls over the manager, with no Tauri type.
+pub(crate) mod call_table;
 pub use host_actions::{QuitAction, QuitPromptContext};
 
 /// Represents the overall state of the manager, including settings, projects, and runtime statuses.

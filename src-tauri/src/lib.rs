@@ -1141,6 +1141,7 @@ pub fn run() {
             commands::get_dashboard,
             commands::editor_update_prompts,
             commands::answer_editor_update,
+            door_calls::port_call,
             commands::add_project,
             commands::set_project_workspace,
             commands::rename_workspace,
@@ -2883,17 +2884,17 @@ mod ui_thread_tests {
     /// attributes are counted in the two files that hold commands (not in this file, so the test does not read itself),
     /// the handler list in the real builder, whose text is the first of the file.
     #[test]
-    fn the_studio_registers_57_commands() {
+    fn the_studio_registers_58_commands() {
         let attributes = |source: &str| source.lines().filter(|line| line.trim() == "#[tauri::command]").count();
-        let declared = attributes(include_str!("commands.rs")) + attributes(include_str!("startup_problem.rs"));
-        assert_eq!(declared, 57, "the commands that carry the attribute");
+        let declared = attributes(include_str!("commands.rs")) + attributes(include_str!("startup_problem.rs")) + attributes(include_str!("door_calls.rs"));
+        assert_eq!(declared, 58, "the commands that carry the attribute");
 
         let source = include_str!("lib.rs");
         let builder = &source[source.find("tauri::Builder::default()").expect("the real builder")..];
         let list_start = builder.find("tauri::generate_handler![").expect("the handler list") + "tauri::generate_handler![".len();
         let list = &builder[list_start..list_start + builder[list_start..].find(']').expect("the list is closed")];
         let registered = list.split(',').filter(|name| !name.trim().is_empty()).count();
-        assert_eq!(registered, 57, "the names in the handler list");
+        assert_eq!(registered, 58, "the names in the handler list");
     }
 }
 

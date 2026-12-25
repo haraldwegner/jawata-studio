@@ -4,179 +4,49 @@
 //!
 //! Host side: this file may use Tauri and `studio_door`; the manager object knows neither.
 
+use crate::manager_service::call_table::{ManagerAccess, ManagerTable};
+use crate::manager_service::ManagerService;
 use crate::studio_door::CallTable;
 use serde_json::Value;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
-/// The port name of each call the door serves and the name of the command that serves the same call through `invoke`.
-pub const DOOR_CALL_NAMES: [(&str, &str); 38] = [
-    ("updateSettings", "update_settings"),
-    ("workflowView", "workflow_view"),
-    ("getDashboard", "get_dashboard"),
-    ("addProject", "add_project"),
-    ("setProjectWorkspace", "set_project_workspace"),
-    ("renameWorkspace", "rename_workspace"),
-    ("setWorkspaceMaxHeap", "set_workspace_max_heap"),
-    ("setWorkspacePlansFolder", "set_workspace_plans_folder_command"),
-    ("setWorkspaceDebuggable", "set_workspace_debuggable"),
-    ("deleteWorkspace", "delete_workspace"),
-    ("renameProject", "rename_project"),
-    ("deleteProject", "delete_project"),
-    ("startAllRuntimes", "start_all_runtimes"),
-    ("stopAllRuntimes", "stop_all_runtimes"),
-    ("reloadAllRuntimes", "reload_all_runtimes"),
-    ("deleteAllProjects", "delete_all_projects"),
-    ("discoverWorkspaceProjects", "discover_workspace_projects"),
-    ("scanFolderForProjects", "scan_folder_for_projects"),
-    ("importWorkspaceProjects", "import_workspace_projects"),
-    ("permissionsView", "permissions_view"),
-    ("savePermissions", "save_permissions"),
-    ("redetectMcpClientPaths", "redetect_mcp_client_paths"),
-    ("downloadOrUpdateJawata", "download_or_update_jawata"),
-    ("startRuntime", "start_runtime"),
-    ("stopRuntime", "stop_runtime"),
-    ("getRuntimeStatus", "get_runtime_status"),
-    ("getServicesInventory", "get_services_inventory"),
-    ("cleanLogs", "clean_logs"),
-    ("cleanWorkspaces", "clean_workspaces"),
-    ("cleanGeneratedData", "clean_generated_data"),
-    ("probeServices", "probe_services"),
-    ("deployToAgents", "deploy_to_agents"),
-    ("deploySeats", "deploy_seats"),
-    ("workspaceReadability", "workspace_readability"),
-    ("eclipseWorkspaces", "eclipse_workspaces"),
-    ("forgetEclipseWorkspace", "forget_eclipse_workspace"),
-    ("editorUpdatePrompts", "editor_update_prompts"),
-    ("answerEditorUpdate", "answer_editor_update"),
-];
+pub use crate::manager_service::call_table::DOOR_CALL_NAMES;
 
-/// The table over the application: serves [`DOOR_CALL_NAMES`].
-pub struct AppTable<R: Runtime> {
+/// The application's manager and its one background call, for the table over the manager.
+pub(crate) struct AppAccess<R: Runtime> {
     app: AppHandle<R>,
 }
 
-impl<R: Runtime> AppTable<R> {
-    pub fn new(app: AppHandle<R>) -> Self {
-        Self { app }
+impl<R: Runtime> ManagerAccess for AppAccess<R> {
+    fn manager(&self) -> &ManagerService {
+        &self.app.state::<crate::AppState>().inner().manager_service
+    }
+
+    fn answer_editor_update(&self, id: &str, update: bool) -> Result<(), String> {
+        crate::editor_launch::answer_in_background(&self.app, id, update)
     }
 }
 
-impl<R: Runtime> CallTable for AppTable<R> {
-    fn names(&self) -> Vec<String> {
-        DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect()
-    }
+/// The door's table of calls over the application: the manager of the application serves them.
+pub(crate) fn app_table<R: Runtime>(app: AppHandle<R>) -> ManagerTable<AppAccess<R>> {
+    ManagerTable::new(AppAccess { app })
+}
 
-    fn call(&self, name: &str, args: Value) -> Option<Result<Value, String>> {
-        DOOR_CALL_NAMES.iter().any(|(port, _)| *port == name).then(|| self.run(name, &args))
+/// Runs one call of the table off the caller's thread, so a slow manager call does not hold the thread that asked for it.
+/// A call the table does not serve answers an error naming it; a failed background task answers its own error.
+pub(crate) async fn call_off_the_caller(table: std::sync::Arc<dyn CallTable>, name: String, args: Value) -> Result<Value, String> {
+    let named = name.clone();
+    match tauri::async_runtime::spawn_blocking(move || table.call(&name, args)).await {
+        Err(e) => Err(format!("port call task failed: {e}")),
+        Ok(None) => Err(format!("no manager call named `{named}`")),
+        Ok(Some(answer)) => answer,
     }
 }
 
-/// One argument of a call, decoded from its camelCase key as Tauri decodes a command's argument; a key that is absent
-/// reads as `null`, which is `None` for an optional argument and a refusal for any other.
-fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str, call: &str) -> Result<T, String> {
-    serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null))
-        .map_err(|e| format!("invalid args `{key}` for call `{call}`: {e}"))
-}
-
-/// What a command's `Ok` becomes on the wire.
-fn wire<T: serde::Serialize>(answer: Result<T, String>) -> Result<Value, String> {
-    serde_json::to_value(answer?).map_err(|e| e.to_string())
-}
-
-impl<R: Runtime> AppTable<R> {
-    /// Runs the manager method the command of this name runs, on this thread, with the command's follow-up.
-    fn run(&self, call: &str, args: &Value) -> Result<Value, String> {
-        use tauri::Manager;
-        let state = self.app.state::<crate::AppState>();
-        let manager = &state.manager_service;
-        match call {
-            "updateSettings" => wire(manager.update_settings_and_resync(arg(args, "input", call)?)),
-            "workflowView" => wire(Ok(manager.workflow_view())),
-            "getDashboard" => wire(manager.load_dashboard()),
-            "addProject" => wire(manager.add_project(arg(args, "input", call)?)),
-            "setProjectWorkspace" => wire(manager.set_project_workspace(arg(args, "input", call)?)),
-            "renameWorkspace" => wire(manager.rename_workspace(arg(args, "input", call)?)),
-            "setWorkspaceMaxHeap" => {
-                let workspace_name: String = arg(args, "workspaceName", call)?;
-                let max_heap_mb: Option<u32> = arg(args, "maxHeapMb", call)?;
-                wire(manager.set_workspace_max_heap(&workspace_name, max_heap_mb))
-            }
-            "setWorkspacePlansFolder" => {
-                let workspace_name: String = arg(args, "workspaceName", call)?;
-                let folder: Option<String> = arg(args, "folder", call)?;
-                wire(manager.set_workspace_plans_folder(&workspace_name, folder))
-            }
-            "setWorkspaceDebuggable" => {
-                let workspace_name: String = arg(args, "workspaceName", call)?;
-                let debuggable: bool = arg(args, "debuggable", call)?;
-                wire(manager.set_workspace_debuggable(&workspace_name, debuggable))
-            }
-            "deleteWorkspace" => {
-                let workspace_name: String = arg(args, "workspaceName", call)?;
-                wire(manager.delete_workspace(&workspace_name))
-            }
-            "renameProject" => wire(manager.rename_project(arg(args, "input", call)?)),
-            "deleteProject" => {
-                let project_id: String = arg(args, "projectId", call)?;
-                wire(manager.delete_project(&project_id))
-            }
-            "startAllRuntimes" => wire(manager.start_all_runtimes_and_ask_canary()),
-            "stopAllRuntimes" => wire(manager.stop_all_runtimes_and_ask_canary()),
-            "reloadAllRuntimes" => wire(manager.reload_all_runtimes_and_ask_canary()),
-            "deleteAllProjects" => wire(manager.delete_all_projects()),
-            "discoverWorkspaceProjects" => {
-                let workspace_file: String = arg(args, "workspaceFile", call)?;
-                wire(manager.discover_workspace_projects(&workspace_file))
-            }
-            "scanFolderForProjects" => {
-                let folder: String = arg(args, "folder", call)?;
-                wire(manager.scan_folder_for_projects(&folder))
-            }
-            "importWorkspaceProjects" => wire(manager.import_workspace_projects(arg(args, "input", call)?)),
-            "permissionsView" => wire(manager.permissions_view()),
-            "savePermissions" => {
-                let allow: Vec<String> = arg(args, "allow", call)?;
-                let deny: Vec<String> = arg(args, "deny", call)?;
-                let environment: Vec<String> = arg(args, "environment", call)?;
-                let shell_without_hooks: String = arg(args, "shellWithoutHooks", call)?;
-                wire(manager.permissions_save(&allow, &deny, &environment, &shell_without_hooks))
-            }
-            "redetectMcpClientPaths" => wire(manager.redetect_mcp_client_paths()),
-            "downloadOrUpdateJawata" => wire(manager.download_or_update_jawata()),
-            "startRuntime" => {
-                let project_id: String = arg(args, "projectId", call)?;
-                wire(manager.start_runtime_and_ask_canary(&project_id))
-            }
-            "stopRuntime" => {
-                let project_id: String = arg(args, "projectId", call)?;
-                wire(manager.stop_runtime_and_check_for_newer_engine(&project_id))
-            }
-            "getRuntimeStatus" => {
-                let project_id: String = arg(args, "projectId", call)?;
-                wire(manager.get_runtime_status(&project_id))
-            }
-            "getServicesInventory" => wire(Ok(manager.get_services_inventory())),
-            "cleanLogs" => wire(manager.clean_logs()),
-            "cleanWorkspaces" => wire(manager.clean_workspaces()),
-            "cleanGeneratedData" => wire(manager.clean_generated_data()),
-            "probeServices" => wire(manager.probe_services()),
-            "deployToAgents" => wire(manager.deploy_to_agents_and_warm(arg(args, "input", call)?)),
-            "deploySeats" => wire(manager.deploy_seats()),
-            "workspaceReadability" => wire(Ok(manager.workspace_readability())),
-            "eclipseWorkspaces" => wire(Ok(manager.eclipse_workspace_rows())),
-            "forgetEclipseWorkspace" => {
-                let path: String = arg(args, "path", call)?;
-                wire(manager.forget_eclipse_workspace(&path))
-            }
-            "editorUpdatePrompts" => wire(Ok(manager.editor_update_prompts())),
-            "answerEditorUpdate" => {
-                let id: String = arg(args, "id", call)?;
-                let update: bool = arg(args, "update", call)?;
-                wire(crate::editor_launch::answer_in_background(&self.app, &id, update))
-            }
-            other => Err(format!("the door has no call `{other}`")),
-        }
-    }
+/// The port's call of the manager's table over the application: the same table the studio's door serves, run off the caller's thread.
+#[tauri::command]
+pub async fn port_call<R: tauri::Runtime>(app: AppHandle<R>, name: String, args: Value) -> Result<Value, String> {
+    call_off_the_caller(std::sync::Arc::new(app_table(app)), name, args).await
 }
 
 #[cfg(all(test, not(windows)))]
@@ -389,7 +259,7 @@ pub(crate) mod contract_tests {
         let door = Door::start(
             "127.0.0.1:0".parse().expect("an address"),
             &folder,
-            Arc::new(AppTable::new(world.app.handle().clone())),
+            Arc::new(app_table(world.app.handle().clone())),
             Arc::new(EventStream::new()),
         )
         .expect("the door starts on the loopback");
@@ -421,7 +291,7 @@ pub(crate) mod contract_tests {
     #[test]
     fn door_contract_each_manager_call_answers_equal_through_invoke_and_the_door() {
         let names_world = world("contract-names", false);
-        let served_names = AppTable::new(names_world.app.handle().clone()).names();
+        let served_names = app_table(names_world.app.handle().clone()).names();
         let served = DOOR_CALL_NAMES.iter().filter(|(port, _)| served_names.iter().any(|name| name == port)).count();
         drop(names_world);
 
@@ -455,7 +325,7 @@ pub(crate) mod contract_tests {
     #[test]
     fn door_contract_refuses_every_served_call_without_the_key() {
         let world = world("contract-nokey", false);
-        let names = AppTable::new(world.app.handle().clone()).names();
+        let names = app_table(world.app.handle().clone()).names();
         assert_eq!(names.len(), 38, "the table serves 38 names");
         let door = door_over(&world);
         let mut posted = 0;
@@ -472,7 +342,7 @@ pub(crate) mod contract_tests {
     #[test]
     fn door_contract_serves_exactly_the_manager_owned_names() {
         let world = world("contract-names-exact", false);
-        let mut served = AppTable::new(world.app.handle().clone()).names();
+        let mut served = app_table(world.app.handle().clone()).names();
         served.sort();
         let mut expected: Vec<String> = DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect();
         expected.sort();
@@ -493,5 +363,60 @@ pub(crate) mod contract_tests {
         let body: Value = answer.json().expect("JSON");
         let error = body["err"].as_str().unwrap_or_else(|| panic!("an err answer: {body}"));
         assert!(error.contains("input"), "the err names the missing key: {error}");
+    }
+}
+
+#[cfg(test)]
+mod port_call_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    /// A table of the tests' own: it records the thread each call runs on, and answers two names and no others.
+    struct RecordingTable {
+        seen_on: Mutex<Option<ThreadId>>,
+    }
+
+    impl CallTable for RecordingTable {
+        fn names(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn call(&self, name: &str, _args: Value) -> Option<Result<Value, String>> {
+            *self.seen_on.lock().expect("the lock") = Some(std::thread::current().id());
+            match name {
+                "probe" => Some(Ok(json!({"seen": true}))),
+                "bad" => Some(Err("boom".to_string())),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn port_call_runs_the_table_off_the_callers_thread() {
+        let table = std::sync::Arc::new(RecordingTable { seen_on: Mutex::new(None) });
+        let caller = std::thread::current().id();
+        let answer = tauri::async_runtime::block_on(call_off_the_caller(table.clone(), "probe".to_string(), json!({})));
+        assert_eq!(answer, Ok(json!({"seen": true})));
+        let ran_on = table.seen_on.lock().expect("the lock").expect("the table ran");
+        assert_ne!(ran_on, caller, "the table ran on the caller's thread");
+    }
+
+    #[test]
+    fn port_call_answers_the_tables_value_and_error_unchanged() {
+        let table = std::sync::Arc::new(RecordingTable { seen_on: Mutex::new(None) });
+        let value = tauri::async_runtime::block_on(call_off_the_caller(table.clone(), "probe".to_string(), json!({})));
+        assert_eq!(value, Ok(json!({"seen": true})));
+        let error = tauri::async_runtime::block_on(call_off_the_caller(table.clone(), "bad".to_string(), json!({})));
+        assert_eq!(error, Err("boom".to_string()));
+    }
+
+    #[test]
+    fn port_call_names_a_call_the_table_does_not_serve() {
+        let table = std::sync::Arc::new(RecordingTable { seen_on: Mutex::new(None) });
+        let answer = tauri::async_runtime::block_on(call_off_the_caller(table.clone(), "nothing".to_string(), json!({})));
+        let text = answer.expect_err("an unknown name is an error");
+        assert!(text.contains("nothing"), "the error names the call: {text}");
     }
 }

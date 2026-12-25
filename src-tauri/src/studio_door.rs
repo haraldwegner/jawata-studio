@@ -311,7 +311,7 @@ pub fn start_in_setup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
     let folder = crate::editor_launch::handoff_dir(&app.state::<crate::AppState>().manager_service.studio_config_dir());
     let bind = SocketAddr::from(([127, 0, 0, 1], 0));
-    match Door::start(bind, &folder, Arc::new(crate::door_calls::AppTable::new(app.clone())), events().clone()) {
+    match Door::start(bind, &folder, Arc::new(crate::door_calls::app_table(app.clone())), events().clone()) {
         Ok(door) => {
             crate::studio_log::say(&format!("the studio's door listens on {}", door.address()));
             app.manage(door);
