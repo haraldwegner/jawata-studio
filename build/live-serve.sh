@@ -7,7 +7,7 @@
 #
 # Usage:  bash build/live-serve.sh <engine dist folder> <studio binary>
 # Exit:   0 when it is stopped; 2 when it could not start (usage, HOME not under /tmp, no engine jar, no executable studio
-#         binary, no java or curl, or /tmp/c4-live/serve.json already names a live scriptPid: "already serving").
+#         binary, no java or curl, or /tmp/c4-live/serve.json names an engine that answers: "already serving").
 # Output: /tmp/c4-live/serve.json, one JSON object with engineUrl, engineToken, doorUrl, doorKey, enginePid, studioPid, scriptPid
 #         and workspace; written only after the engine is ready and the studio's door file is read.
 # Stop:   kill <scriptPid>. The trap kills the studio and the engine by their recorded pids only (kill, then wait; never by
@@ -16,9 +16,10 @@
 #         other contents are never removed or touched.
 set -uo pipefail
 
-SERVE_ROOT=/tmp/c4-live
-SERVE=/tmp/c4-live/serve
-SERVE_JSON=/tmp/c4-live/serve.json
+# LIVE_SERVE_ROOT is for this script's own test: it moves every path of the run to another folder, so the test never touches /tmp/c4-live.
+SERVE_ROOT="${LIVE_SERVE_ROOT:-/tmp/c4-live}"
+SERVE="$SERVE_ROOT/serve"
+SERVE_JSON="$SERVE_ROOT/serve.json"
 
 usage() {
     echo "usage: bash build/live-serve.sh <engine dist folder> <studio binary>"
@@ -43,14 +44,16 @@ STUDIO="$2"
 command -v java >/dev/null 2>&1 || { echo "no java on the PATH" >&2; exit 2; }
 command -v curl >/dev/null 2>&1 || { echo "no curl on the PATH" >&2; exit 2; }
 
-# A serve.json that names a live script is another run's: this run does not take it over.
+# A serve.json whose engine answers is another run's: this run does not take it over. A serve.json whose engine does not
+# answer is stale: it is removed and this run goes on to start. The engine's address is tested, never a pid of the old file.
 if [ -f "$SERVE_JSON" ]; then
-    OLD_PID="$(sed -n 's/.*"scriptPid": *\([0-9][0-9]*\).*/\1/p' "$SERVE_JSON" | head -1)"
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-        echo "already serving: $SERVE_JSON names scriptPid $OLD_PID, which is alive" >&2
+    OLD_URL="$(sed -n 's/.*"engineUrl": *"\([^"]*\)".*/\1/p' "$SERVE_JSON" | head -1)"
+    if [ -n "$OLD_URL" ] && curl --noproxy '*' --max-time 10 -s -o /dev/null "${OLD_URL%/screens}/mcp"; then
+        echo "already serving: $SERVE_JSON names engineUrl $OLD_URL, which answered" >&2
         exit 2
     fi
     rm -f "$SERVE_JSON"
+    echo "stale serve.json removed: ${OLD_URL:-(no engineUrl)} did not answer"
 fi
 
 WS="$SERVE/ws"

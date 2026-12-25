@@ -55,3 +55,35 @@ test('the script never removes the whole /tmp/c4-live folder', () => {
   assert.equal(text.includes('rm -rf /tmp/c4-live"'), false);
   assert.equal(text.includes('rm -rf /tmp/c4-live '), false);
 });
+
+test('a serve.json whose engine does not answer is stale: the script removes it and goes on to start', async () => {
+  // A port that nothing listens on: listen on port 0, read the port, close the listener.
+  const net = await import('node:net');
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const engineUrl = `http://127.0.0.1:${port}/screens`;
+  // scriptPid is this test's own pid: a live pid, which the old code would have stopped on.
+  const dir = fs.mkdtempSync(path.join('/tmp', 'liveserve-stale-'));
+  try {
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const dist = path.join(dir, 'dist');
+    fs.mkdirSync(dist, { recursive: true });
+    fs.writeFileSync(path.join(dist, 'jawata.jar'), 'not a jar\n');
+    const serveJson = path.join(dir, 'serve.json');
+    fs.writeFileSync(serveJson, JSON.stringify({ engineUrl, scriptPid: process.pid }, null, 2));
+    const r = spawnSync('bash', [script, dist, '/bin/true'], {
+      encoding: 'utf8',
+      timeout: 60000,
+      env: { ...process.env, HOME: home, LIVE_SERVE_ROOT: dir },
+    });
+    assert.equal(r.stderr.includes('already serving'), false, `stderr: ${r.stderr}`);
+    assert.ok(r.stdout.includes(`stale serve.json removed: ${engineUrl} did not answer`), `stdout: ${r.stdout}`);
+    assert.equal(r.status, 2, `stderr: ${r.stderr}`);
+    assert.equal(fs.existsSync(serveJson), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
