@@ -16,6 +16,7 @@ fn archive_bytes() -> Vec<u8> {
         let body = b"stand-in engine";
         let mut header = tar::Header::new_gnu();
         header.set_size(body.len() as u64);
+        #[cfg(unix)]
         header.set_mode(0o644);
         header.set_cksum();
         builder.append_data(&mut header, "jawata-9.9.9/jawata.jar", &body[..]).expect("the jar entry");
