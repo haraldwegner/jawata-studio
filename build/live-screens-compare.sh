@@ -52,7 +52,11 @@ STORE="$SCRATCH/store"
 HOME_DIR="$SCRATCH/home"
 OUT="$SCRATCH/out"
 STREAM="$SCRATCH/stream.txt"
-mkdir -p "$WS" "$STORE" "$HOME_DIR/.config" "$HOME_DIR/.local/share" "$HOME_DIR/.cache" "$OUT"
+# The engine's seat store, under the scratch HOME. The engine takes the file from the system property jawata.seats.brains.file
+# (SeatBrains.FILE_PROPERTY); without it the store is <user.home>/.local/share/jawata/seats-brains, and inside the namespace
+# user.home is /root, where seatConfigApply could not write it (C4 live comparison, second arrival).
+SEATS_FILE="$HOME_DIR/seats/seats-brains"
+mkdir -p "$WS" "$STORE" "$HOME_DIR/.config" "$HOME_DIR/.local/share" "$HOME_DIR/.cache" "$HOME_DIR/seats" "$OUT"
 ENGINE_PID=""
 STUDIO_PID=""
 STREAM_PID=""
@@ -74,6 +78,21 @@ record() {   # record <source> <call> <state> <text>
     printf '\n' >> "$OUT/$2.status"
 }
 
+seat_sha() {   # seat_sha -> the sha256 of the seat store file, or the word absent when there is none
+    if [ -f "$SEATS_FILE" ]; then sha256sum "$SEATS_FILE" | cut -d' ' -f1; else echo absent; fi
+}
+
+seat_report() {   # seat_report <call> <seat store sha256 before the call>: prints one SEATSTORE line for seatChange and seatConfigApply only
+    local after changed
+    case "$1" in
+        seatChange|seatConfigApply)
+            after="$(seat_sha)"
+            if [ "$2" = "$after" ]; then changed=no; else changed=yes; fi
+            echo "SEATSTORE after $1: changed=$changed before=$2 after=$after"
+            ;;
+    esac
+}
+
 inputs_of() {   # inputs_of <call> -> the recorded inputs of the call, or {}
     "$ROOT/build/with-node.sh" node --input-type=module -e \
         "import { loadFixtures } from '$ROOT/build/compare-screen-answers.mjs'; const f = loadFixtures(process.argv[1]); process.stdout.write(JSON.stringify(f[process.argv[2]]?.inputs ?? {}));" \
@@ -88,7 +107,7 @@ TOKEN="$("$ROOT/build/with-node.sh" node -e "process.stdout.write(require('crypt
 # The engine, as build/end-to-end-test.sh starts it.
 unset JAWATA_DOOR_PROGRAM JAWATA_DOOR_ROUTES
 ENGINE_LOG="$SCRATCH/engine.log"
-java -Djawata.experience.shared.dir="$STORE" -jar "$DIST/jawata.jar" -data "$WS" -port "$PORT" -token "$TOKEN" > "$ENGINE_LOG" 2>&1 &
+java -Djawata.experience.shared.dir="$STORE" -Djawata.seats.brains.file="$SEATS_FILE" -jar "$DIST/jawata.jar" -data "$WS" -port "$PORT" -token "$TOKEN" > "$ENGINE_LOG" 2>&1 &
 ENGINE_PID=$!
 ready=""
 for _ in $(seq 1 120); do
@@ -124,12 +143,14 @@ n=0
 for name in $ENGINE_CALLS; do
     n=$((n + 1))
     args="$(inputs_of "$name")"
+    seat_before="$(seat_sha)"
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         --data "{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$name\",\"params\":$args}" \
         "http://127.0.0.1:$PORT/screens?conn=$CONN")"
     if [ "$code" != "202" ]; then
         record engine "$name" error "POST /screens answered HTTP $code"
+        seat_report "$name" "$seat_before"
         continue
     fi
     arrived=""
@@ -138,6 +159,7 @@ for name in $ENGINE_CALLS; do
         sleep 1
     done
     if [ -n "$arrived" ]; then record engine "$name" answered "$n"; else record engine "$name" timeout ""; fi
+    seat_report "$name" "$seat_before"
 done
 
 # The skipped calls and their reasons, read once from the comparison module's table (its --print-skipped: name, TAB, reason).
