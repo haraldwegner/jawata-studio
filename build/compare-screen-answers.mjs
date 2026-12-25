@@ -1,0 +1,260 @@
+// Compares the answers of the screen calls with the recorded fixtures, by SHAPE.
+//
+// WHY IT EXISTS (sprint 28l C4 studio, piece 3, instruments 2a and 2c). The live comparison
+// (build/live-screens-compare.sh) asks the real engine and the studio's door each screen call and writes one answers
+// file. This module compares that file with the recorded fixtures of the engine's comparison tests. A live workspace
+// answers other values than the fixtures' canned inputs, so only the SHAPE is compared: the keys of the answer, the keys
+// of every row of a list, nested objects recursively, and for a plain list only that the answer is a list. Fixed values
+// are not compared.
+//
+// Usage:  node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b]
+//         node build/compare-screen-answers.mjs --fixtures <folder> --synthesize <file>      (writes an answers file from the fixtures)
+// Exit:   0 when no call is DIFF, MISSING or ERROR; 1 otherwise; 2 when the command line is wrong.
+// Runs under node --experimental-strip-types: plain JavaScript only, no enums, no parameter properties.
+
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// The top-level keys of a fixture's topKeys that hold a list of rows (the seats of the seats view).
+const ROW_LIST_KEYS = new Set(['seats']);
+
+const ANY = { t: 'any' };
+const LEAF = { t: 'leaf' };
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isContainer(value) {
+  return value !== null && typeof value === 'object';
+}
+
+// Drops the host-only keys (by name, at any depth) and the host-only paths of one call ("call:a.b" drops key b under a).
+function strip(value, hostOnly, paths) {
+  if (Array.isArray(value)) return value.map((item) => strip(item, hostOnly, []));
+  if (isObject(value)) {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (!hostOnly.has(key)) out[key] = strip(item, hostOnly, []);
+    }
+    for (const path of paths) removePath(out, path);
+    return out;
+  }
+  return value;
+}
+
+function removePath(object, path) {
+  const [first, ...rest] = path;
+  if (!isObject(object) || !(first in object)) return;
+  if (rest.length === 0) delete object[first];
+  else removePath(object[first], rest);
+}
+
+// The shape a set of recorded samples at one position allows. null samples say nothing (ANY); a key present in only
+// some of the objects is optional; a key present in every object is required.
+function specOf(samples) {
+  const present = samples.filter((sample) => sample !== null && sample !== undefined);
+  if (present.length === 0) return ANY;
+  if (present.every((sample) => !isContainer(sample))) return LEAF;
+  if (present.every((sample) => Array.isArray(sample))) {
+    const elements = present.flatMap((sample) => sample);
+    return { t: 'array', items: elements.length > 0 ? specOf(elements) : ANY };
+  }
+  if (present.every(isObject)) {
+    const names = [...new Set(present.flatMap((object) => Object.keys(object)))];
+    const keys = {};
+    for (const name of names) {
+      const subs = present.filter((object) => name in object).map((object) => object[name]);
+      keys[name] = { spec: specOf(subs), optional: subs.length < present.length };
+    }
+    return { t: 'object', keys };
+  }
+  return ANY;
+}
+
+function label(path) {
+  return path === '' ? '(root)' : path;
+}
+
+function joinPath(path, key) {
+  return path === '' ? key : `${path}.${key}`;
+}
+
+function check(spec, value, path, problems) {
+  if (spec.t === 'any') return;
+  if (spec.t === 'leaf') {
+    if (isContainer(value)) {
+      problems.push(`type ${label(path)}: expected a value, answer is ${Array.isArray(value) ? 'a list' : 'an object'}`);
+    }
+    return;
+  }
+  if (spec.t === 'array') {
+    if (!Array.isArray(value)) {
+      problems.push(`type ${label(path)}: expected a list`);
+      return;
+    }
+    for (const element of value) check(spec.items, element, `${path}[]`, problems);
+    return;
+  }
+  if (!isObject(value)) {
+    problems.push(`type ${label(path)}: expected an object`);
+    return;
+  }
+  for (const [name, entry] of Object.entries(spec.keys)) {
+    if (name in value) check(entry.spec, value[name], joinPath(path, name), problems);
+    else if (!entry.optional) problems.push(`missing ${joinPath(path, name)}`);
+  }
+  for (const name of Object.keys(value)) {
+    if (!(name in spec.keys)) problems.push(`extra ${joinPath(path, name)}`);
+  }
+}
+
+function rowSample(rowKeys, fixedRows) {
+  const row = {};
+  for (const key of rowKeys) row[key] = null;
+  for (const fixedRow of Object.values(fixedRows ?? {})) {
+    for (const key of Object.keys(fixedRow)) {
+      if (!(key in row)) row[key] = null;
+    }
+  }
+  return row;
+}
+
+// The recorded sample of one fixture call: its answer, or the shape its rows and top keys record.
+function sampleOf(name, entry) {
+  if ('answer' in entry) return entry.answer;
+  if (Array.isArray(entry.topKeys)) {
+    const sample = {};
+    for (const key of entry.topKeys) {
+      sample[key] = ROW_LIST_KEYS.has(key) && Array.isArray(entry.rowKeys)
+        ? [rowSample(entry.rowKeys, entry.fixedRows)]
+        : null;
+    }
+    return sample;
+  }
+  if (Array.isArray(entry.rowKeys) && String(entry.shape).startsWith('array')) {
+    return [rowSample(entry.rowKeys, entry.fixedRows)];
+  }
+  throw new Error(`fixture ${name} records no shape this module reads`);
+}
+
+export function compareAnswers(fixtures, answers, options = {}) {
+  const hostEntries = options.hostOnly ?? [];
+  const hostOnly = new Set(hostEntries.filter((entry) => !entry.includes(':')));
+  const hostPathsOf = (name) => hostEntries
+    .filter((entry) => entry.startsWith(`${name}:`))
+    .map((entry) => entry.slice(name.length + 1).split('.'));
+  const names = [...new Set([...Object.keys(fixtures), ...Object.keys(answers)])];
+  const results = [];
+  const counts = { equal: 0, diff: 0, noFixture: 0, missing: 0, skipped: 0, error: 0 };
+  for (const name of names) {
+    const fixture = fixtures[name];
+    const answer = answers[name];
+    if (!answer) {
+      results.push({ call: name, status: 'MISSING' });
+      counts.missing++;
+    } else if (answer.skipped !== undefined) {
+      results.push({ call: name, status: 'SKIPPED', reason: answer.skipped });
+      counts.skipped++;
+    } else if (answer.ok === false || answer.error !== undefined) {
+      results.push({ call: name, status: 'ERROR', message: answer.error ?? 'the call did not answer' });
+      counts.error++;
+    } else if (!fixture) {
+      results.push({ call: name, status: 'NO_FIXTURE' });
+      counts.noFixture++;
+    } else {
+      const problems = [];
+      const paths = hostPathsOf(name);
+      const spec = specOf([strip(sampleOf(name, fixture), hostOnly, paths)]);
+      check(spec, strip(answer.answer, hostOnly, paths), '', problems);
+      if (problems.length === 0) {
+        results.push({ call: name, status: 'EQUAL' });
+        counts.equal++;
+      } else {
+        results.push({ call: name, status: 'DIFF', problems: [...new Set(problems)] });
+        counts.diff++;
+      }
+    }
+  }
+  const ok = counts.diff === 0 && counts.missing === 0 && counts.error === 0;
+  return { results, counts, ok };
+}
+
+export function synthesizeAnswers(fixtures) {
+  const answers = {};
+  for (const [name, entry] of Object.entries(fixtures)) {
+    const answer = JSON.parse(JSON.stringify(sampleOf(name, entry)));
+    answers[name] = { source: entry.source, ok: true, answer };
+  }
+  return answers;
+}
+
+export function loadFixtures(folder) {
+  const fixtures = {};
+  const files = readdirSync(folder).filter((file) => file.endsWith('.json')).sort();
+  for (const file of files) {
+    const document = JSON.parse(readFileSync(join(folder, file), 'utf8'));
+    const source = file.startsWith('group2') ? 'studio' : 'engine';
+    for (const [name, entry] of Object.entries(document.calls ?? {})) {
+      if (fixtures[name]) throw new Error(`call ${name} is recorded twice (${file})`);
+      fixtures[name] = { ...entry, source };
+    }
+  }
+  return fixtures;
+}
+
+function parseArgs(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (flag === '--help') args.help = true;
+    else if (flag === '--fixtures') args.fixtures = argv[++i];
+    else if (flag === '--answers') args.answers = argv[++i];
+    else if (flag === '--synthesize') args.synthesize = argv[++i];
+    else if (flag === '--host-only') args.hostOnly = (argv[++i] ?? '').split(',').filter(Boolean);
+    else args.unknown = flag;
+  }
+  return args;
+}
+
+function usage() {
+  return 'usage: node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b]';
+}
+
+function main(argv) {
+  const args = parseArgs(argv);
+  if (args.help) {
+    console.log(usage());
+    return 0;
+  }
+  if (!args.fixtures || args.unknown) {
+    console.error(usage());
+    return 2;
+  }
+  const fixtures = loadFixtures(args.fixtures);
+  if (args.synthesize) {
+    writeFileSync(args.synthesize, `${JSON.stringify(synthesizeAnswers(fixtures), null, 2)}\n`);
+    console.log(`WROTE ${args.synthesize} ${Object.keys(fixtures).length} calls`);
+    if (!args.answers) return 0;
+  }
+  if (!args.answers) {
+    console.error(usage());
+    return 2;
+  }
+  const answers = JSON.parse(readFileSync(args.answers, 'utf8'));
+  const result = compareAnswers(fixtures, answers, { hostOnly: args.hostOnly ?? [] });
+  for (const row of result.results) {
+    if (row.status === 'DIFF') console.log(`DIFF ${row.call}: ${row.problems.join('; ')}`);
+    else if (row.status === 'SKIPPED') console.log(`SKIPPED ${row.call}: ${row.reason}`);
+    else if (row.status === 'ERROR') console.log(`ERROR ${row.call}: ${row.message}`);
+    else console.log(`${row.status} ${row.call}`);
+  }
+  const c = result.counts;
+  console.log(`COUNTS equal=${c.equal} diff=${c.diff} no_fixture=${c.noFixture} missing=${c.missing} skipped=${c.skipped} error=${c.error}`);
+  return result.ok ? 0 : 1;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}

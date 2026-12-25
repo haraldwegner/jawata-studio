@@ -514,6 +514,25 @@ pub fn book() -> &'static PromptBook {
     BOOK.get_or_init(PromptBook::default)
 }
 
+/// A question for a test: the given id and workspace name, no candidates, window or folders, launch 0 and no plans folder.
+#[cfg(test)]
+pub(crate) fn pending_for_test(id: &str, workspace: &str) -> Pending {
+    Pending {
+        prompt: UpdatePrompt {
+            id: id.to_string(),
+            workspace: workspace.to_string(),
+            existing: Vec::new(),
+            missing: Vec::new(),
+            elsewhere: Vec::new(),
+            folders: Vec::new(),
+        },
+        candidates: Vec::new(),
+        window: String::new(),
+        launch: 0,
+        plans_folder: None,
+    }
+}
+
 // ===== the rule, run =====
 
 fn write_state(dir: &Path, folders: &[String], workspace: &str, state: HandoffState, message: &str) {

@@ -207,4 +207,51 @@ mod tests {
         assert_eq!(answered, Ok(()));
         assert_eq!(host.calls(), vec!["exit 0".to_string()]);
     }
+
+    /// The question put in the book comes back in the list the manager answers, found by its id.
+    #[test]
+    fn host_action_editor_update_prompts_lists_what_the_book_holds() {
+        let (service, _dir) = sandboxed_service("host-action-editor-prompts");
+        let id = "c4-studio-prompt-1";
+        crate::editor_launch::book().put(crate::editor_launch::pending_for_test(id, "c4-workspace"));
+
+        let listed = service.editor_update_prompts();
+        let found = listed.iter().find(|p| p.id == id).cloned();
+        crate::editor_launch::book().take(id);
+
+        let found = found.expect("the question put in the book is listed");
+        assert_eq!(found.workspace, "c4-workspace");
+    }
+
+    /// With no engine running, connecting a brain is refused by name, and the call returns at once.
+    #[test]
+    fn host_action_connect_brain_with_no_engine_says_so() {
+        let (service, _dir) = sandboxed_service("host-action-connect-no-engine");
+
+        let answered = service.connect_brain("claude-code");
+
+        let text = answered.expect_err("with no engine the connect is refused");
+        assert!(text.contains("no jawata engine"), "the refusal names the missing engine: {text}");
+    }
+
+    /// The two Tauri commands ask the manager, and the connect runs on a blocking thread: read from commands.rs.
+    #[test]
+    fn host_action_commands_ask_the_manager_and_connect_runs_off_the_main_thread() {
+        let commands = include_str!("../commands.rs");
+
+        let editor = commands
+            .split("pub fn editor_update_prompts(")
+            .nth(1)
+            .expect("the editor_update_prompts command is in commands.rs");
+        let editor_body = editor.split("\n}\n").next().expect("its body ends");
+        assert!(editor_body.contains("manager_service.editor_update_prompts()"), "editor_update_prompts asks the manager: {editor_body}");
+
+        let connect = commands
+            .split("pub async fn brain_connect(")
+            .nth(1)
+            .expect("the brain_connect command is in commands.rs");
+        let connect_body = connect.split("\n}\n").next().expect("its body ends");
+        assert!(connect_body.contains("on_blocking_thread("), "brain_connect runs on a blocking thread: {connect_body}");
+        assert!(connect_body.contains("connect_brain("), "brain_connect asks the manager to connect: {connect_body}");
+    }
 }
