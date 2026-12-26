@@ -122,7 +122,8 @@ done
 
 # The preconditions of the screen calls that carry inputs (sprint 28l C4 fix F1l): one shared script makes /tmp/c4-live-inputs new and
 # seeds the studio's project store in the scratch HOME, before the studio starts and reads it.
-bash "$ROOT/build/live-seed-inputs.sh" /tmp/c4-live-inputs "$HOME_DIR/.config/jawata-studio" || { echo "could not seed the live inputs" >&2; exit 2; }
+# LIVE_INPUTS_ROOT moves the inputs folder (default /tmp/c4-live-inputs; it must start with /tmp/c4-), so a test never touches the folder of a live run.
+bash "$ROOT/build/live-seed-inputs.sh" "${LIVE_INPUTS_ROOT:-/tmp/c4-live-inputs}" "$HOME_DIR/.config/jawata-studio" || { echo "could not seed the live inputs" >&2; exit 2; }
 
 # The studio's real door: the studio binary in background mode, under the scratch HOME and XDG folders.
 STUDIO_LOG="$SCRATCH/studio.log"
@@ -198,7 +199,7 @@ for name in $MANAGER_CALLS; do
 done
 
 # One answers file: every call with its source, and either its answer, its error, its skip reason, or a timeout.
-OUT_DIR="$OUT" ANSWERS_FILE="$ANSWERS" STREAM_FILE="$STREAM" CALL_SECONDS="$CALL_TIMEOUT" "$ROOT/build/with-node.sh" node --input-type=module - <<'JS'
+CALL_ORDER="$ENGINE_CALLS $MANAGER_CALLS" OUT_DIR="$OUT" ANSWERS_FILE="$ANSWERS" STREAM_FILE="$STREAM" CALL_SECONDS="$CALL_TIMEOUT" "$ROOT/build/with-node.sh" node --input-type=module - <<'JS'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -210,8 +211,13 @@ const messages = readFileSync(process.env.STREAM_FILE, 'utf8')
   .map((line) => { try { return JSON.parse(line.slice(6)); } catch { return null; } })
   .filter(Boolean);
 const answers = {};
-for (const file of readdirSync(out).filter((f) => f.endsWith('.status')).sort()) {
-  const name = file.slice(0, -'.status'.length);
+// The calls in the order the script ran them (engine calls, then manager calls), so a reader that sends them on sends them in that order;
+// a status file of a call outside that order follows, by name.
+const order = [...new Set((process.env.CALL_ORDER ?? '').split(' ').filter(Boolean))];
+const present = readdirSync(out).filter((f) => f.endsWith('.status')).map((f) => f.slice(0, -'.status'.length));
+const names = [...order.filter((n) => present.includes(n)), ...present.filter((n) => !order.includes(n)).sort()];
+for (const name of names) {
+  const file = `${name}.status`;
   const [source, state, ...rest] = readFileSync(join(out, file), 'utf8').trim().split(' ');
   const text = rest.join(' ');
   const entry = { source, ok: false };

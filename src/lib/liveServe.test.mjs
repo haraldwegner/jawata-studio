@@ -1,6 +1,6 @@
 // build/live-serve.sh on its own: its help, its argument and HOME checks, its file checks, and the text of the script.
 // None of these tests starts the engine or the studio; the live start is the tester's.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
 const script = path.join(repo, 'build', 'live-serve.sh');
+// The inputs folder the script seeds is this test run's own, never the folder of a live run (the seed script refuses a folder outside /tmp/c4-).
+const inputsRoot = `/tmp/c4-liveserve-inputs-${process.pid}`;
+after(() => fs.rmSync(inputsRoot, { recursive: true, force: true }));
 
 function run(args, env = {}) {
   return spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
@@ -77,7 +80,7 @@ test('a serve.json whose engine does not answer is stale: the script removes it 
     const r = spawnSync('bash', [script, dist, '/bin/true'], {
       encoding: 'utf8',
       timeout: 60000,
-      env: { ...process.env, HOME: home, LIVE_SERVE_ROOT: dir },
+      env: { ...process.env, HOME: home, LIVE_SERVE_ROOT: dir, LIVE_INPUTS_ROOT: inputsRoot },
     });
     assert.equal(r.stderr.includes('already serving'), false, `stderr: ${r.stderr}`);
     assert.ok(r.stdout.includes(`stale serve.json removed: ${engineUrl} did not answer`), `stdout: ${r.stdout}`);
@@ -119,7 +122,7 @@ test('a start removes the folder a killed run left: when the engine is launched,
     spawnSync('bash', [script, dist, '/bin/true'], {
       encoding: 'utf8',
       timeout: 60000,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home, LIVE_SERVE_ROOT: dir },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home, LIVE_SERVE_ROOT: dir, LIVE_INPUTS_ROOT: inputsRoot },
     });
     assert.ok(fs.existsSync(seen), 'the fake java was started');
     const lines = fs.readFileSync(seen, 'utf8').split('\n');
