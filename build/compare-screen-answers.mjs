@@ -175,7 +175,7 @@ export function compareAnswers(fixtures, answers, options = {}) {
     .map((entry) => entry.slice(name.length + 1).split('.'));
   // The calls the manager owns and the engine does not answer: their old fixtures are not compared (arch-10).
   const managerOnly = new Set(options.managerOnly ?? []);
-  const names = [...new Set([...Object.keys(fixtures), ...Object.keys(answers)])];
+  const names = [...new Set([...Object.keys(fixtures).filter((name) => recordsShape(fixtures[name])), ...Object.keys(answers)])];
   const results = [];
   const counts = { equal: 0, diff: 0, noFixture: 0, missing: 0, skipped: 0, error: 0 };
   for (const name of names) {
@@ -193,7 +193,7 @@ export function compareAnswers(fixtures, answers, options = {}) {
     } else if (answer.ok === false || answer.error !== undefined) {
       results.push({ call: name, status: 'ERROR', message: answer.error ?? 'the call did not answer' });
       counts.error++;
-    } else if (!fixture || managerOnly.has(name)) {
+    } else if (!fixture || !recordsShape(fixture) || managerOnly.has(name)) {
       results.push({ call: name, status: 'NO_FIXTURE' });
       counts.noFixture++;
     } else {
@@ -217,6 +217,7 @@ export function compareAnswers(fixtures, answers, options = {}) {
 export function synthesizeAnswers(fixtures) {
   const answers = {};
   for (const [name, entry] of Object.entries(fixtures)) {
+    if (!recordsShape(entry)) continue; // an entry with inputs only has no answer to synthesize
     const answer = JSON.parse(JSON.stringify(sampleOf(name, entry)));
     answers[name] = { source: entry.source, ok: true, answer };
   }
@@ -225,15 +226,12 @@ export function synthesizeAnswers(fixtures) {
 
 export function loadFixtures(folder) {
   const fixtures = {};
-  const seen = new Set();
   const files = readdirSync(folder).filter((file) => file.endsWith('.json')).sort();
   for (const file of files) {
     const document = JSON.parse(readFileSync(join(folder, file), 'utf8'));
     const source = file.startsWith('group2') ? 'studio' : 'engine';
     for (const [name, entry] of Object.entries(document.calls ?? {})) {
-      if (seen.has(name)) throw new Error(`call ${name} is recorded twice (${file})`);
-      seen.add(name);
-      if (!recordsShape(entry)) continue; // an entry with inputs only is read as a call with no fixture
+      if (fixtures[name]) throw new Error(`call ${name} is recorded twice (${file})`);
       fixtures[name] = { ...entry, source };
     }
   }

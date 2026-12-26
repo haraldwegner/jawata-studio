@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareAnswers, synthesizeAnswers } from '../../build/compare-screen-answers.mjs';
+import { compareAnswers, synthesizeAnswers, loadFixtures } from '../../build/compare-screen-answers.mjs';
 import * as comparer from '../../build/compare-screen-answers.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -449,4 +449,39 @@ test('values: a fixture entry that holds only inputs is read as no fixture, and 
   assert.ok(lines.includes('VALUEEQUAL addProject'), run.stdout);
   assert.ok(lines.includes('VALUEEQUAL knowledgeStatus'), run.stdout);
   assert.equal(lines.filter((line) => line.startsWith('COUNTS ')).pop(), 'COUNTS equal=1 diff=0 no_fixture=1 missing=0 skipped=0 error=0 valuediff=0 valueskip=0 valueequal=2 valuestate=0', run.stdout);
+});
+
+test('loadFixtures keeps an entry that holds only inputs', () => {
+  const folder = tempFolder();
+  writeFileSync(join(folder, 'group2-keep.json'), JSON.stringify({ calls: {
+    addProject: { inputs: { path: '/x', name: 'p' } },
+  } }));
+  const fixtures = loadFixtures(folder);
+  assert.deepEqual(fixtures.addProject.inputs, { path: '/x', name: 'p' });
+  assert.equal(fixtures.addProject.source, 'studio');
+});
+
+test('synthesizeAnswers skips an entry that holds only inputs', () => {
+  const fixtures = { ...FIXTURES, addProject: { source: 'studio', inputs: { path: '/x' } } };
+  const answers = synthesizeAnswers(fixtures);
+  assert.equal('addProject' in answers, false, JSON.stringify(Object.keys(answers)));
+  for (const name of Object.keys(FIXTURES)) {
+    assert.ok(name in answers, `call ${name} is missing from the synthesized answers`);
+  }
+});
+
+test('compareAnswers reads an entry that holds only inputs as no fixture', () => {
+  const fixtures = { ...FIXTURES, addProject: { source: 'studio', inputs: { path: '/x' } } };
+  const answers = synthesizeAnswers(FIXTURES);
+  const quiet = compareAnswers(fixtures, answers, {});
+  assert.equal(quiet.results.find((r) => r.call === 'addProject'), undefined, JSON.stringify(quiet.results));
+  assert.equal(quiet.counts.missing, 0);
+  assert.equal(quiet.ok, true);
+
+  answers.addProject = { source: 'studio', ok: true, answer: { id: 'p1' } };
+  const result = compareAnswers(fixtures, answers, {});
+  const row = result.results.find((r) => r.call === 'addProject');
+  assert.equal(row?.status, 'NO_FIXTURE', JSON.stringify(row));
+  assert.equal(result.counts.noFixture, 1);
+  assert.equal(result.ok, true);
 });
