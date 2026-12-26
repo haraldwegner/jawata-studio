@@ -291,11 +291,118 @@ test('values: the command line prints VALUEDIFF and exits 1 for differing files,
   const diff = runCli(['--fixtures', fixtures, '--answers', a, '--other', b, '--values']);
   assert.equal(diff.status, 1, `stderr: ${diff.stderr}`);
   assert.ok(diff.stdout.split('\n').some((line) => line.startsWith('VALUEDIFF knowledgeStatus stats.entries')), diff.stdout);
-  assert.ok(diff.stdout.trimEnd().split('\n').pop().endsWith(' valuediff=1 valueskip=0 valueequal=0'), diff.stdout);
+  assert.ok(diff.stdout.trimEnd().split('\n').pop().endsWith(' valuediff=1 valueskip=0 valueequal=0 valuestate=0'), diff.stdout);
 
   const equal = runCli(['--fixtures', fixtures, '--answers', a, '--other', same, '--values']);
   assert.equal(equal.status, 0, `stdout: ${equal.stdout} stderr: ${equal.stderr}`);
 
   assert.equal(runCli(['--fixtures', fixtures, '--answers', a, '--values']).status, 2);
   assert.equal(runCli(['--fixtures', fixtures, '--answers', a, '--other', b]).status, 2);
+});
+
+test('values: a studio answer whose only key is ok is compared by the value of that key, so it is VALUEEQUAL and ok', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer = { ok: { a: 1 } };
+  other.knowledgeStatus.answer = { a: 1 };
+  const result = comparer.compareValues(studio, other, {});
+  const row = result.results.find((r) => r.call === 'knowledgeStatus');
+  assert.equal(row.status, 'VALUEEQUAL', JSON.stringify(row));
+  assert.equal(result.counts.valueDiff, 0, JSON.stringify(result.results));
+  assert.equal(result.ok, true);
+});
+
+test('values: a studio answer with ok and another key is left as it is, so it gives a VALUEDIFF and ok is false', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer = { ok: { a: 1 }, x: 2 };
+  other.knowledgeStatus.answer = { a: 1 };
+  const result = comparer.compareValues(studio, other, {});
+  const rows = result.results.filter((r) => r.call === 'knowledgeStatus' && r.status === 'VALUEDIFF');
+  assert.ok(rows.length >= 1, JSON.stringify(result.results));
+  assert.equal(result.ok, false);
+});
+
+test('values: the ok unwrap is for the studio side only, so a bare studio answer against a wrapped other side is a VALUEDIFF', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer = { a: 1 };
+  other.knowledgeStatus.answer = { ok: { a: 1 } };
+  const result = comparer.compareValues(studio, other, {});
+  const rows = result.results.filter((r) => r.call === 'knowledgeStatus' && r.status === 'VALUEDIFF');
+  assert.ok(rows.length >= 1, JSON.stringify(result.results));
+});
+
+test('values: a leaf named by --state-fields is one VALUESTATE row with both numbers, not a VALUEDIFF, and ok stays true', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  other.knowledgeStatus.answer.stats.entries = 13;
+  const result = comparer.compareValues(studio, other, { stateFields: ['knowledgeStatus:stats.entries'] });
+  const rows = result.results.filter((r) => r.call === 'knowledgeStatus');
+  assert.equal(rows.length, 1, JSON.stringify(rows));
+  assert.equal(rows[0].status, 'VALUESTATE', JSON.stringify(rows[0]));
+  assert.equal(rows[0].path, 'stats.entries');
+  assert.equal(rows[0].studio, 12);
+  assert.equal(rows[0].other, 13);
+  assert.equal(result.counts.valueState, 1);
+  assert.equal(result.counts.valueDiff, 0);
+  assert.equal(result.ok, true);
+  assert.ok(!result.results.some((r) => r.call === 'knowledgeStatus' && r.status === 'VALUEEQUAL'), 'the call is counted as VALUEEQUAL');
+});
+
+test('values: a differing leaf at a path not listed in --state-fields stays a VALUEDIFF beside the VALUESTATE row', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  other.knowledgeStatus.answer.stats.entries = 13;
+  other.knowledgeStatus.answer.stats.quality.open = 1;
+  const result = comparer.compareValues(studio, other, { stateFields: ['knowledgeStatus:stats.entries'] });
+  const state = result.results.filter((r) => r.status === 'VALUESTATE');
+  const diff = result.results.filter((r) => r.status === 'VALUEDIFF');
+  assert.equal(state.length, 1, JSON.stringify(result.results));
+  assert.equal(state[0].path, 'stats.entries');
+  assert.equal(diff.length, 1, JSON.stringify(result.results));
+  assert.equal(diff[0].path, 'stats.quality.open');
+  assert.equal(result.counts.valueState, 1);
+  assert.equal(result.counts.valueDiff, 1);
+  assert.equal(result.ok, false);
+});
+
+test('values: a path listed in --state-fields also covers the leaves below it', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  other.knowledgeStatus.answer.stats.quality.open = 1;
+  const result = comparer.compareValues(studio, other, { stateFields: ['knowledgeStatus:stats.quality'] });
+  const state = result.results.find((r) => r.status === 'VALUESTATE');
+  assert.ok(state, JSON.stringify(result.results));
+  assert.equal(state.call, 'knowledgeStatus');
+  assert.equal(state.path, 'stats.quality.open');
+  assert.equal(result.counts.valueDiff, 0, JSON.stringify(result.results));
+});
+
+test('values: a --state-fields entry of another call does not apply, so the differing leaf stays a VALUEDIFF', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  other.knowledgeStatus.answer.stats.entries = 13;
+  const result = comparer.compareValues(studio, other, { stateFields: ['fieldStatus:stats.entries'] });
+  const row = result.results.find((r) => r.call === 'knowledgeStatus' && r.status === 'VALUEDIFF');
+  assert.ok(row, JSON.stringify(result.results));
+  assert.equal(row.path, 'stats.entries');
+  assert.equal(result.counts.valueDiff, 1);
+  assert.equal(result.counts.valueState, 0);
+});
+
+test('values: the command line with --state-fields knowledgeStatus:stats.entries prints one VALUESTATE line and exits 0', () => {
+  const folder = tempFolder();
+  const fixtures = join(folder, 'fixtures');
+  mkdirSync(fixtures);
+  const a = join(folder, 'studio.json');
+  const b = join(folder, 'other.json');
+  const one = (entries) => ({ knowledgeStatus: { source: 'studio', ok: true, answer: { mode: 'file', stats: { entries } } } });
+  writeFileSync(a, JSON.stringify(one(12)));
+  writeFileSync(b, JSON.stringify(one(13)));
+
+  const run = runCli(['--fixtures', fixtures, '--answers', a, '--other', b, '--values', '--state-fields', 'knowledgeStatus:stats.entries']);
+  assert.equal(run.status, 0, `stdout: ${run.stdout} stderr: ${run.stderr}`);
+  assert.ok(run.stdout.split('\n').some((line) => line.startsWith('VALUESTATE knowledgeStatus stats.entries studio=12 other=13')), run.stdout);
+  assert.ok(run.stdout.trimEnd().split('\n').pop().endsWith(' valuediff=0 valueskip=0 valueequal=0 valuestate=1'), run.stdout);
 });

@@ -7,7 +7,7 @@
 // of every row of a list, nested objects recursively, and for a plain list only that the answer is a list. Fixed values
 // are not compared.
 //
-// Usage:  node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b]
+// Usage:  node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b] [--state-fields call:path,...]
 //         node build/compare-screen-answers.mjs --fixtures <folder> --synthesize <file>      (writes an answers file from the fixtures)
 // Exit:   0 when no call is DIFF, MISSING or ERROR; 1 otherwise; 2 when the command line is wrong.
 // Runs under node --experimental-strip-types: plain JavaScript only, no enums, no parameter properties.
@@ -241,6 +241,7 @@ function parseArgs(argv) {
     else if (flag === '--answers') args.answers = argv[++i];
     else if (flag === '--synthesize') args.synthesize = argv[++i];
     else if (flag === '--host-only') args.hostOnly = (argv[++i] ?? '').split(',').filter(Boolean);
+    else if (flag === '--state-fields') args.stateFields = (argv[++i] ?? '').split(',').filter(Boolean);
     else if (flag === '--manager-only') args.managerOnly = (argv[++i] ?? '').split(',').filter(Boolean);
     else if (flag === '--values') args.values = true;
     else if (flag === '--other') args.other = argv[++i];
@@ -250,7 +251,7 @@ function parseArgs(argv) {
 }
 
 function usage() {
-  return 'usage: node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b] [--manager-only a,b] [--values --other <file>]';
+  return 'usage: node build/compare-screen-answers.mjs --fixtures <folder> --answers <file> [--synthesize <file>] [--host-only a,b] [--manager-only a,b] [--state-fields call:path,...] [--values --other <file>]';
 }
 
 function main(argv) {
@@ -291,15 +292,16 @@ function main(argv) {
   }
   let values = null;
   if (args.values) {
-    values = compareValues(answers, JSON.parse(readFileSync(args.other, 'utf8')), { hostOnly: args.hostOnly ?? [] });
+    values = compareValues(answers, JSON.parse(readFileSync(args.other, 'utf8')), { hostOnly: args.hostOnly ?? [], stateFields: args.stateFields ?? [] });
     for (const row of values.results) {
       if (row.status === 'VALUEDIFF') console.log(`VALUEDIFF ${row.call} ${row.path} studio=${JSON.stringify(row.studio)} other=${JSON.stringify(row.other)}`);
       else if (row.status === 'VALUESKIP') console.log(`VALUESKIP ${row.call}: ${row.reason}`);
+      else if (row.status === 'VALUESTATE') console.log(`VALUESTATE ${row.call} ${row.path} studio=${JSON.stringify(row.studio)} other=${JSON.stringify(row.other)}`);
     }
   }
   const c = result.counts;
   const valueTail = values
-    ? ` valuediff=${values.counts.valueDiff} valueskip=${values.counts.valueSkip} valueequal=${values.counts.valueEqual}`
+    ? ` valuediff=${values.counts.valueDiff} valueskip=${values.counts.valueSkip} valueequal=${values.counts.valueEqual} valuestate=${values.counts.valueState}`
     : '';
   console.log(`COUNTS equal=${c.equal} diff=${c.diff} no_fixture=${c.noFixture} missing=${c.missing} skipped=${c.skipped} error=${c.error}${valueTail}`);
   return result.ok && (values === null || values.ok) ? 0 : 1;
@@ -344,6 +346,29 @@ function diffLeaves(studio, other, path, out) {
   if (studio !== other) out.push({ path: path.join('.'), studio, other });
 }
 
+// The studio's door answers its raw body {"ok": <answer>} where the other recorder holds the bare <answer>, so an object whose only key is ok gives its value, once.
+function unwrapOk(answer) {
+  if (answer !== null && typeof answer === 'object' && !Array.isArray(answer) && Object.keys(answer).length === 1 && Object.keys(answer)[0] === 'ok') {
+    return answer.ok;
+  }
+  return answer;
+}
+
+// The --state-fields entries as { call, path }, split at the first colon; an entry without a colon is left out.
+function stateFieldsOf(entries) {
+  return entries
+    .filter((entry) => entry.indexOf(':') > 0)
+    .map((entry) => {
+      const at = entry.indexOf(':');
+      return { call: entry.slice(0, at), path: entry.slice(at + 1) };
+    });
+}
+
+// A leaf is a state field when an entry names its call and its path, or a path above it.
+function isStateLeaf(stateFields, call, path) {
+  return stateFields.some((field) => field.call === call && (path === field.path || path.startsWith(`${field.path}.`)));
+}
+
 export function compareValues(answers, other, options = {}) {
   const hostEntries = options.hostOnly ?? [];
   const hostOnly = new Set([...hostEntries.filter((entry) => !entry.includes(':')), ...VALUE_EXCLUDED_KEYS.keys()]);
@@ -352,7 +377,8 @@ export function compareValues(answers, other, options = {}) {
     .map((entry) => entry.slice(name.length + 1).split('.'));
   const names = [...new Set([...Object.keys(answers), ...Object.keys(other)])];
   const results = [];
-  const counts = { valueEqual: 0, valueDiff: 0, valueSkip: 0 };
+  const counts = { valueEqual: 0, valueDiff: 0, valueSkip: 0, valueState: 0 };
+  const stateFields = stateFieldsOf(options.stateFields ?? []);
   for (const name of names) {
     const studioEntry = answers[name];
     const otherEntry = other[name];
@@ -368,14 +394,19 @@ export function compareValues(answers, other, options = {}) {
     } else {
       const paths = hostPathsOf(name);
       const leaves = [];
-      diffLeaves(strip(studioEntry.answer, hostOnly, paths), strip(otherEntry.answer, hostOnly, paths), [], leaves);
+      diffLeaves(strip(unwrapOk(studioEntry.answer), hostOnly, paths), strip(otherEntry.answer, hostOnly, paths), [], leaves);
       if (leaves.length === 0) {
         results.push({ call: name, status: 'VALUEEQUAL' });
         counts.valueEqual++;
       } else {
         for (const leaf of leaves) {
-          results.push({ call: name, status: 'VALUEDIFF', path: leaf.path, studio: leaf.studio, other: leaf.other });
-          counts.valueDiff++;
+          if (isStateLeaf(stateFields, name, leaf.path)) {
+            results.push({ call: name, status: 'VALUESTATE', path: leaf.path, studio: leaf.studio, other: leaf.other });
+            counts.valueState++;
+          } else {
+            results.push({ call: name, status: 'VALUEDIFF', path: leaf.path, studio: leaf.studio, other: leaf.other });
+            counts.valueDiff++;
+          }
         }
       }
     }
