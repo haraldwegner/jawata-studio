@@ -406,3 +406,19 @@ test('values: the command line with --state-fields knowledgeStatus:stats.entries
   assert.ok(run.stdout.split('\n').some((line) => line.startsWith('VALUESTATE knowledgeStatus stats.entries studio=12 other=13')), run.stdout);
   assert.ok(run.stdout.trimEnd().split('\n').pop().endsWith(' valuediff=0 valueskip=0 valueequal=0 valuestate=1'), run.stdout);
 });
+
+test('values: the command line prints a VALUEEQUAL line for a call whose values are equal on both sides and exits 0', () => {
+  const folder = tempFolder();
+  const fixtures = join(folder, 'fixtures');
+  mkdirSync(fixtures);
+  const a = join(folder, 'studio.json');
+  const b = join(folder, 'other.json');
+  const one = (entries) => ({ knowledgeStatus: { source: 'studio', ok: true, answer: { mode: 'file', stats: { entries } } } });
+  writeFileSync(a, JSON.stringify(one(12)));
+  writeFileSync(b, JSON.stringify(one(12)));
+
+  const run = runCli(['--fixtures', fixtures, '--answers', a, '--other', b, '--values']);
+  assert.equal(run.status, 0, `stdout: ${run.stdout} stderr: ${run.stderr}`);
+  assert.ok(run.stdout.split('\n').some((line) => line.startsWith('VALUEEQUAL knowledgeStatus')), run.stdout);
+  assert.ok(run.stdout.trimEnd().split('\n').pop().endsWith(' valuediff=0 valueskip=0 valueequal=1 valuestate=0'), run.stdout);
+});

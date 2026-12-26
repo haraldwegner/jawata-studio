@@ -297,6 +297,7 @@ function main(argv) {
       if (row.status === 'VALUEDIFF') console.log(`VALUEDIFF ${row.call} ${row.path} studio=${JSON.stringify(row.studio)} other=${JSON.stringify(row.other)}`);
       else if (row.status === 'VALUESKIP') console.log(`VALUESKIP ${row.call}: ${row.reason}`);
       else if (row.status === 'VALUESTATE') console.log(`VALUESTATE ${row.call} ${row.path} studio=${JSON.stringify(row.studio)} other=${JSON.stringify(row.other)}`);
+      else if (row.status === 'VALUEEQUAL') console.log(`VALUEEQUAL ${row.call}`);
     }
   }
   const c = result.counts;
