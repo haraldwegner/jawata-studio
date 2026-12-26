@@ -337,16 +337,36 @@ function answeredOk(entry) {
   return entry !== undefined && entry.ok === true && entry.error === undefined && entry.skipped === undefined;
 }
 
-// Lists the leaves where two values differ, one row per leaf. A string beginning with /tmp/ on both sides is not a difference.
+// The 13 digits a name ends with when each side made it at its own time: replaced by <ms> before a string or a key is compared.
+const MS_SUFFIX = /-\d{13}$/;
+function msNormal(text) {
+  return text.replace(MS_SUFFIX, '-<ms>');
+}
+
+// Lists the leaves where two values differ, one row per leaf. A string beginning with /tmp/ on both sides is not a difference,
+// nor is a string or an object key that differs only by its millisecond suffix.
 function diffLeaves(studio, other, path, out) {
   if (typeof studio === 'string' && typeof other === 'string' && studio.startsWith('/tmp/') && other.startsWith('/tmp/')) return;
+  if (typeof studio === 'string' && typeof other === 'string' && msNormal(studio) === msNormal(other)) return;
   if (isContainer(studio) && isContainer(other) && Array.isArray(studio) === Array.isArray(other)) {
     if (Array.isArray(studio)) {
       const length = Math.max(studio.length, other.length);
       for (let i = 0; i < length; i++) diffLeaves(studio[i], other[i], [...path, String(i)], out);
     } else {
-      const keys = [...new Set([...Object.keys(studio), ...Object.keys(other)])].sort();
-      for (const key of keys) diffLeaves(studio[key], other[key], [...path, key], out);
+      const keysOf = (object) => new Map(Object.keys(object).map((key) => [msNormal(key), key]));
+      const studioKeys = keysOf(studio);
+      const otherKeys = keysOf(other);
+      const names = [...new Set([...studioKeys.keys(), ...otherKeys.keys()])].sort();
+      for (const name of names) {
+        const studioKey = studioKeys.get(name);
+        const otherKey = otherKeys.get(name);
+        diffLeaves(
+          studioKey === undefined ? undefined : studio[studioKey],
+          otherKey === undefined ? undefined : other[otherKey],
+          [...path, studioKey ?? otherKey],
+          out,
+        );
+      }
     }
     return;
   }

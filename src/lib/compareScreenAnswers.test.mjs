@@ -485,3 +485,29 @@ test('compareAnswers reads an entry that holds only inputs as no fixture', () =>
   assert.equal(result.counts.noFixture, 1);
   assert.equal(result.ok, true);
 });
+
+test('values: a string or an object key differing only in its 13 millisecond digits is VALUEEQUAL and ok', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer.id = 'c4-demo-1766725000001';
+  other.knowledgeStatus.answer.id = 'c4-demo-1766725000002';
+  studio.knowledgeStatus.answer.runtimeStatuses = { 'c4-demo-1766725000001': { state: 'up' } };
+  other.knowledgeStatus.answer.runtimeStatuses = { 'c4-demo-1766725000002': { state: 'up' } };
+  const result = comparer.compareValues(studio, other, {});
+  const row = result.results.find((r) => r.call === 'knowledgeStatus');
+  assert.equal(row.status, 'VALUEEQUAL', JSON.stringify(result.results));
+  assert.equal(result.counts.valueDiff, 0, JSON.stringify(result.results));
+  assert.equal(result.ok, true);
+});
+
+test('values: a string differing by one letter besides its 13 millisecond digits is a VALUEDIFF at that path, and ok is false', () => {
+  const studio = synthesizeAnswers(FIXTURES);
+  const other = synthesizeAnswers(FIXTURES);
+  studio.knowledgeStatus.answer.id = 'c4-demo-1766725000001';
+  other.knowledgeStatus.answer.id = 'c4-demn-1766725000001';
+  const result = comparer.compareValues(studio, other, {});
+  const row = result.results.find((r) => r.status === 'VALUEDIFF' && r.call === 'knowledgeStatus');
+  assert.ok(row, JSON.stringify(result.results));
+  assert.equal(row.path, 'id');
+  assert.equal(result.ok, false);
+});
