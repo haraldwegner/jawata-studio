@@ -60,6 +60,8 @@ WS="$SERVE/ws"
 STORE="$SERVE/store"
 HOME_DIR="$SERVE/home"
 OUT="$SERVE/out"
+# A run that was killed (SIGKILL, exit 137) never ran its trap and left its folder: its old stores and its old studio-door.json must not be taken over.
+rm -rf "$SERVE"
 mkdir -p "$WS" "$STORE" "$HOME_DIR/.config" "$HOME_DIR/.local/share" "$HOME_DIR/.cache" "$OUT"
 ENGINE_PID=""
 STUDIO_PID=""

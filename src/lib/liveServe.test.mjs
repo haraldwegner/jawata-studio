@@ -87,3 +87,55 @@ test('a serve.json whose engine does not answer is stale: the script removes it 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A killed run (SIGKILL, exit 137) never ran its trap, so its folder stays; the next start must not take over its stores or its door file.
+test('a start removes the folder a killed run left: when the engine is launched, its old store file and its old studio-door.json are gone', () => {
+  const dir = fs.mkdtempSync(path.join('/tmp', 'liveserve-stale-folder-'));
+  try {
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const dist = path.join(dir, 'dist');
+    fs.mkdirSync(dist, { recursive: true });
+    fs.writeFileSync(path.join(dist, 'jawata.jar'), 'not a jar\n');
+    const staleDoor = path.join(dir, 'serve', 'home', '.local', 'share', 'stale', 'studio-door.json');
+    const staleStore = path.join(dir, 'serve', 'store', 'old.txt');
+    fs.mkdirSync(path.dirname(staleDoor), { recursive: true });
+    fs.mkdirSync(path.dirname(staleStore), { recursive: true });
+    fs.writeFileSync(staleDoor, '{"url":"http://127.0.0.1:1/"}\n');
+    fs.writeFileSync(staleStore, 'old\n');
+    // A fake java first on the PATH: it records, at the moment the engine is launched, whether the stale files are still there.
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    const seen = path.join(dir, 'seen.txt');
+    const fakeJava = path.join(bin, 'java');
+    fs.writeFileSync(
+      fakeJava,
+      `#!/bin/bash\n` +
+        `if [ -e '${staleDoor}' ]; then echo door=present; else echo door=absent; fi >> '${seen}'\n` +
+        `if [ -e '${staleStore}' ]; then echo store=present; else echo store=absent; fi >> '${seen}'\n` +
+        `exit 1\n`,
+    );
+    fs.chmodSync(fakeJava, 0o755);
+    spawnSync('bash', [script, dist, '/bin/true'], {
+      encoding: 'utf8',
+      timeout: 60000,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home, LIVE_SERVE_ROOT: dir },
+    });
+    assert.ok(fs.existsSync(seen), 'the fake java was started');
+    const lines = fs.readFileSync(seen, 'utf8').split('\n');
+    assert.ok(lines.includes('door=absent'), `at launch: ${lines.join(' | ')}`);
+    assert.ok(lines.includes('store=absent'), `at launch: ${lines.join(' | ')}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The removal of the folder is written before the line that makes the new folders.
+test('the script text has rm -rf "$SERVE" on a line before the line that starts with mkdir -p "$WS"', () => {
+  const lines = fs.readFileSync(script, 'utf8').split('\n');
+  const rmAt = lines.findIndex((l) => l.trim() === 'rm -rf "$SERVE"');
+  const mkdirAt = lines.findIndex((l) => l.startsWith('mkdir -p "$WS"'));
+  assert.ok(rmAt >= 0, 'the line rm -rf "$SERVE" occurs');
+  assert.ok(mkdirAt >= 0, 'the line starting with mkdir -p "$WS" occurs');
+  assert.ok(rmAt < mkdirAt, `rm at line ${rmAt + 1}, mkdir at line ${mkdirAt + 1}`);
+});
