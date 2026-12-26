@@ -105,6 +105,10 @@ for _ in $(seq 1 120); do
 done
 [ -n "$ready" ] || { echo "the engine did not report ready within 120 seconds" >&2; tail -20 "$ENGINE_LOG" >&2; exit 2; }
 
+# The preconditions of the screen calls that carry inputs (sprint 28l C4 fix F1l): one shared script makes /tmp/c4-live-inputs new and
+# seeds the studio's project store in the scratch HOME, before the studio starts and reads it.
+bash "$(dirname "$0")/live-seed-inputs.sh" /tmp/c4-live-inputs "$HOME_DIR/.config/jawata-studio" || { echo "could not seed the live inputs" >&2; exit 2; }
+
 # The studio's real door: the studio binary in background mode, under the scratch HOME and XDG folders.
 env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_DATA_HOME="$HOME_DIR/.local/share" XDG_CACHE_HOME="$HOME_DIR/.cache" \
     "$STUDIO" --background > "$STUDIO_LOG" 2>&1 &
