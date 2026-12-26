@@ -139,6 +139,11 @@ function sampleOf(name, entry) {
   throw new Error(`fixture ${name} records no shape this module reads`);
 }
 
+// Answers whether a fixture entry records a shape sampleOf reads: an answer, the top keys, or a row list with a shape that starts with array.
+function recordsShape(entry) {
+  return 'answer' in entry || Array.isArray(entry.topKeys) || (Array.isArray(entry.rowKeys) && String(entry.shape).startsWith('array'));
+}
+
 // The calls the live run does not call, with the reason each is reported with. The live script reads this table through
 // --print-skipped, so the names and reasons live only here.
 const NOT_RUN_REASON = 'not run here: fetches a release over the network, or starts, stops or reloads every runtime (door_calls.rs UNSAFE, NO_JAR)';
@@ -220,12 +225,15 @@ export function synthesizeAnswers(fixtures) {
 
 export function loadFixtures(folder) {
   const fixtures = {};
+  const seen = new Set();
   const files = readdirSync(folder).filter((file) => file.endsWith('.json')).sort();
   for (const file of files) {
     const document = JSON.parse(readFileSync(join(folder, file), 'utf8'));
     const source = file.startsWith('group2') ? 'studio' : 'engine';
     for (const [name, entry] of Object.entries(document.calls ?? {})) {
-      if (fixtures[name]) throw new Error(`call ${name} is recorded twice (${file})`);
+      if (seen.has(name)) throw new Error(`call ${name} is recorded twice (${file})`);
+      seen.add(name);
+      if (!recordsShape(entry)) continue; // an entry with inputs only is read as a call with no fixture
       fixtures[name] = { ...entry, source };
     }
   }

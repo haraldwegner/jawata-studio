@@ -422,3 +422,31 @@ test('values: the command line prints a VALUEEQUAL line for a call whose values 
   assert.ok(run.stdout.split('\n').some((line) => line.startsWith('VALUEEQUAL knowledgeStatus')), run.stdout);
   assert.ok(run.stdout.trimEnd().split('\n').pop().endsWith(' valuediff=0 valueskip=0 valueequal=1 valuestate=0'), run.stdout);
 });
+
+test('values: a fixture entry that holds only inputs is read as no fixture, and its values are still compared', () => {
+  const folder = tempFolder();
+  const fixtures = join(folder, 'fixtures');
+  mkdirSync(fixtures);
+  writeFileSync(join(fixtures, 'group2-test.json'), JSON.stringify({ calls: {
+    knowledgeStatus: { inputs: {}, answer: { mode: 'file', stats: { entries: 12 } } },
+    addProject: { inputs: { path: '/x' } },
+  } }));
+  const a = join(folder, 'studio.json');
+  const b = join(folder, 'other.json');
+  const answers = {
+    knowledgeStatus: { source: 'studio', ok: true, answer: { mode: 'file', stats: { entries: 12 } } },
+    addProject: { source: 'studio', ok: true, answer: { id: 'p1' } },
+  };
+  writeFileSync(a, JSON.stringify(answers));
+  writeFileSync(b, JSON.stringify(answers));
+
+  const run = runCli(['--fixtures', fixtures, '--answers', a, '--other', b, '--values']);
+  assert.equal(run.status, 0, `stdout: ${run.stdout} stderr: ${run.stderr}`);
+  assert.equal(run.stderr, '', run.stderr);
+  const lines = run.stdout.split('\n');
+  assert.ok(lines.includes('NO_FIXTURE addProject'), run.stdout);
+  assert.ok(lines.includes('EQUAL knowledgeStatus'), run.stdout);
+  assert.ok(lines.includes('VALUEEQUAL addProject'), run.stdout);
+  assert.ok(lines.includes('VALUEEQUAL knowledgeStatus'), run.stdout);
+  assert.equal(lines.filter((line) => line.startsWith('COUNTS ')).pop(), 'COUNTS equal=1 diff=0 no_fixture=1 missing=0 skipped=0 error=0 valuediff=0 valueskip=0 valueequal=2 valuestate=0', run.stdout);
+});
