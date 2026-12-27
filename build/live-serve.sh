@@ -95,7 +95,7 @@ TOKEN="$("$(dirname "$0")/with-node.sh" node -e "process.stdout.write(require('c
 
 # The engine, as build/live-screens-compare.sh starts it: the user.home property is the scratch home, and no store property.
 unset JAWATA_DOOR_PROGRAM JAWATA_DOOR_ROUTES
-java -Duser.home="$HOME_DIR" -jar "$DIST/jawata.jar" -data "$WS" -port "$PORT" -token "$TOKEN" > "$ENGINE_LOG" 2>&1 &
+MAVEN_OPTS="-Duser.home=$HOME_DIR" java -Duser.home="$HOME_DIR" -jar "$DIST/jawata.jar" -data "$WS" -port "$PORT" -token "$TOKEN" > "$ENGINE_LOG" 2>&1 &
 ENGINE_PID=$!
 ready=""
 for _ in $(seq 1 120); do
