@@ -30,6 +30,9 @@
 mod testdir;
 use testdir::TestDir;
 
+#[path = "support/editing_rules.rs"]
+mod editing_rules;
+
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
@@ -56,6 +59,7 @@ fn guard_says(payload: &str, home: &std::path::Path) -> String {
         "state_dir": home.join("state").display().to_string(),
     });
     std::fs::write(dir.join("hook_config.json"), config.to_string()).expect("write the hook config");
+    editing_rules::write_java_rules(&dir);
 
     // ETXTBSY: Linux refuses to exec a binary still open for writing, and these
     // integration binaries run concurrently. Third copy of this dance in the

@@ -97,7 +97,7 @@ pub fn java_files_changed_since(root: &Path, since: u64) -> Vec<PathBuf> {
                 }
                 continue;
             }
-            if path.extension().and_then(|e| e.to_str()) != Some("java") {
+            if !crate::editing_rules::current().map(|r| r.write_watched_suffix(&path.to_string_lossy())).unwrap_or(false) {
                 continue;
             }
             let modified = entry
@@ -180,6 +180,27 @@ mod tests {
 
     fn scratch(label: &str) -> TestDir {
         TestDir::new(&format!("jawata-javawatch-{label}"))
+    }
+
+    /// Rules that bind only kotlin: the walk finds the `.kt` file and not the `.java` one.
+    const KOTLIN_ONLY: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"kotlin","extensions":[".kt"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+
+    #[test]
+    fn only_files_the_rules_watch_are_found() {
+        let root = scratch("rules");
+        std::fs::write(root.join("A.java"), "class A {}").unwrap();
+        std::fs::write(root.join("B.kt"), "class B").unwrap();
+
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            let found: Vec<String> = java_files_changed_since(&root, 0)
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(found, vec!["B.kt".to_string()], "only the file the rules watch");
+        });
+        crate::editing_rules::with_rules("garbage", || {
+            assert!(java_files_changed_since(&root, 0).is_empty(), "an unusable rules file watches nothing");
+        });
     }
 
     /// THE MEASURE, both halves. A `.java` write by a route the text tripwire

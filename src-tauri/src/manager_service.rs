@@ -3891,6 +3891,11 @@ impl ManagerService {
                         Ok(false) => {}
                         Err(error) => errors.push(error),
                     }
+                    match write_editing_rules(hooks_dir, &server.url, &server.token) {
+                        Ok(true) => changed_sections.push("editing_rules".into()),
+                        Ok(false) => {}
+                        Err(error) => errors.push(error),
+                    }
 
                     // The role-named binaries, UNLINKED before writing so a
                     // redeploy landing on top of an executing hook does not
@@ -10103,6 +10108,63 @@ fn client_for_hooks_dir(hooks_dir: &Path) -> &'static str {
     }
 }
 
+/// The rules text from a health_check answer: `data.editingRules` when it is a
+/// non-empty JSON string, byte for byte. Anything else is None.
+fn read_editing_rules(body: &serde_json::Value) -> Option<String> {
+    body.pointer("/data/editingRules")
+        .and_then(|rules| rules.as_str())
+        .filter(|rules| !rules.is_empty())
+        .map(str::to_string)
+}
+
+/// Writes `rules` to editing-rules.json beside hook_config.json. Returns
+/// Ok(false) without writing when the file already holds exactly these bytes.
+/// The file is not restricted to the owner: it carries no credential.
+fn publish_editing_rules(hooks_dir: &Path, rules: &str) -> Result<bool, String> {
+    fs::create_dir_all(hooks_dir)
+        .map_err(|e| format!("failed to create hooks dir {}: {e}", hooks_dir.display()))?;
+    let target = hooks_dir.join("editing-rules.json");
+    if fs::read_to_string(&target).map(|existing| existing == rules).unwrap_or(false) {
+        return Ok(false);
+    }
+    // Per-process temp name, as hook_config.json does, then rename: a reader
+    // sees the old file or the new one, never a half-written one.
+    let tmp = hooks_dir.join(format!("editing-rules.json.{}.tmp", std::process::id()));
+    fs::write(&tmp, rules).map_err(|e| format!("failed staging {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("failed publishing {}: {e}", target.display())
+    })?;
+    Ok(true)
+}
+
+/// Asks the engine for its rules (health_check) and publishes them. When the
+/// engine does not answer or names no rules, writes nothing, leaves any
+/// existing file as it is, logs the reason and returns Ok(false).
+fn write_editing_rules(hooks_dir: &Path, url: &str, token: &str) -> Result<bool, String> {
+    let answer = call_tool_json(url, token, "health_check", serde_json::json!({}), 3);
+    let rules = match answer {
+        Err(error) => {
+            crate::studio_log::say(&format!(
+                "editing-rules.json not written in {}: the engine did not answer health_check ({error})",
+                hooks_dir.display()
+            ));
+            return Ok(false);
+        }
+        Ok(body) => match read_editing_rules(&body) {
+            Some(rules) => rules,
+            None => {
+                crate::studio_log::say(&format!(
+                    "editing-rules.json not written in {}: the engine's health_check names no editingRules",
+                    hooks_dir.display()
+                ));
+                return Ok(false);
+            }
+        },
+    };
+    publish_editing_rules(hooks_dir, &rules)
+}
+
 #[cfg(test)]
 fn write_hook_config(
     hooks_dir: &Path,
@@ -11525,6 +11587,9 @@ fn write_managed_cursor_hooks(
     if let Err(e) = write_hook_config_with_state(hooks_dir, mcp_url, token, field_dir, None, routes_file, claude_scripts_dir().as_deref()) {
         return Err(format!("failed writing the cursor hook config: {e}"));
     }
+    if let Err(e) = write_editing_rules(hooks_dir, mcp_url, token) {
+        return Err(format!("failed writing the cursor editing rules: {e}"));
+    }
 
     // 1. DEPLOY THE GUARD BINARY FIRST, so the single resolver below sees the
     //    truth rather than the state from before this deploy.
@@ -11910,6 +11975,7 @@ fn write_managed_antigravity_hooks(
     let platform = HostPlatform::host();
     let field_dir = Some(server.field_dir.as_str()).filter(|d| !d.is_empty());
     let config_changed = write_hook_config_with_state(hooks_dir, &server.url, &server.token, field_dir, seats_dir, Some(server.routes_file.as_str()), claude_scripts_dir().as_deref())?;
+    write_editing_rules(hooks_dir, &server.url, &server.token)?;
     let binaries_changed = !deploy_hook_binaries(source, hooks_dir, BINARY_LIVE_ROLES, platform, &[])?.is_empty();
 
     let entry = antigravity_hook_entry(platform, hooks_dir);
@@ -20169,6 +20235,140 @@ mod tests {
     }
 
     #[test]
+    fn read_editing_rules_takes_the_string_verbatim() {
+        let text = "{\"version\":1,\n\"editors\":[\"\u{c9}dit\\\"or\"]}";
+        let body = serde_json::json!({"success": true, "data": {"editingRules": text}});
+        assert_eq!(read_editing_rules(&body).as_deref(), Some(text));
+    }
+
+    #[test]
+    fn read_editing_rules_gives_none_for_absent_empty_and_non_string() {
+        assert_eq!(read_editing_rules(&serde_json::json!({"data": {}})), None);
+        assert_eq!(read_editing_rules(&serde_json::json!({"data": {"editingRules": ""}})), None);
+        assert_eq!(read_editing_rules(&serde_json::json!({"data": {"editingRules": {"version": 1}}})), None);
+        assert_eq!(read_editing_rules(&serde_json::json!({"data": {"editingRules": 7}})), None);
+    }
+
+    /// Stand-in engine: answers every connection with an MCP envelope whose
+    /// content text is `answer`. Detached; it ends with the test process.
+    fn editing_rules_stand_in(answer: serde_json::Value) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let envelope = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": {"content": [{"type": "text", "text": answer.to_string()}]}
+        })
+        .to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    envelope.len(),
+                    envelope
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        format!("http://{addr}/mcp")
+    }
+
+    #[test]
+    fn the_deploy_writes_editing_rules_json_beside_hook_config_json() {
+        let rules = "{\"version\":1,\n\"editors\":[\"\u{c9}dit\\\"or\"],\"languages\":[]}";
+        let url = editing_rules_stand_in(serde_json::json!({"success": true, "data": {"editingRules": rules}}));
+        let dir = unique_tempdir("editing-rules-deploy");
+        let cursor = dir.join(".cursor");
+        let hooks_json = cursor.join("hooks.json");
+        let hooks_path = hooks_json.to_string_lossy().to_string();
+        let hooks_dir = cursor.join("hooks");
+        std::fs::create_dir_all(&cursor).unwrap();
+
+        write_managed_cursor_hooks(&hooks_path, &hooks_dir, &url, "tok", None, None, false, false).unwrap();
+
+        let target = hooks_dir.join("editing-rules.json");
+        assert!(target.is_file(), "editing-rules.json written beside hook_config.json");
+        assert!(hooks_dir.join("hook_config.json").is_file(), "hook_config.json present in the same folder");
+        let bytes = std::fs::read(&target).unwrap_or_default();
+        assert_eq!(bytes, rules.as_bytes(), "the file holds the engine's string byte for byte");
+    }
+
+    #[test]
+    fn an_engine_that_answers_without_editing_rules_or_not_at_all_leaves_no_file() {
+        let dir = unique_tempdir("editing-rules-absent");
+        let hooks = dir.join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let target = hooks.join("editing-rules.json");
+
+        let url = editing_rules_stand_in(serde_json::json!({"success": true, "data": {}}));
+        assert_eq!(write_editing_rules(&hooks, &url, "t"), Ok(false));
+        assert!(!target.exists(), "no file when the engine names no rules");
+
+        assert_eq!(write_editing_rules(&hooks, "http://127.0.0.1:1/mcp", "t"), Ok(false));
+        assert!(!target.exists(), "no file when the engine is dead");
+
+        std::fs::write(&target, "{\"old\":true}").unwrap();
+        assert_eq!(write_editing_rules(&hooks, "http://127.0.0.1:1/mcp", "t"), Ok(false));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"old\":true}", "an existing file is left as it was");
+    }
+
+    #[test]
+    fn a_second_identical_publish_changes_nothing() {
+        let dir = unique_tempdir("editing-rules-same");
+        let hooks = dir.join("hooks");
+        assert_eq!(publish_editing_rules(&hooks, "{\"version\":1}"), Ok(true));
+        assert_eq!(publish_editing_rules(&hooks, "{\"version\":1}"), Ok(false));
+    }
+
+    #[test]
+    fn editing_rules_json_is_never_seen_torn_by_a_concurrent_reader() {
+        let dir = unique_tempdir("editing-rules-race");
+        let hooks = dir.join("hooks");
+        publish_editing_rules(&hooks, "{\"version\":1,\"editors\":[\"e-0\"]}").unwrap();
+        let target = hooks.join("editing-rules.json");
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_stop = stop.clone();
+        let reader_path = target.clone();
+        let reader = std::thread::spawn(move || {
+            let mut reads = 0u32;
+            let mut torn = Vec::new();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while (!reader_stop.load(std::sync::atomic::Ordering::Relaxed) || reads < 60)
+                && std::time::Instant::now() < deadline
+            {
+                match std::fs::read_to_string(&reader_path) {
+                    Ok(text) => {
+                        reads += 1;
+                        if serde_json::from_str::<serde_json::Value>(&text).is_err() {
+                            torn.push(text);
+                        }
+                    }
+                    Err(e) => torn.push(format!("<unreadable: {e}>")),
+                }
+            }
+            (reads, torn)
+        });
+
+        for i in 0..300 {
+            publish_editing_rules(&hooks, &format!("{{\"version\":1,\"editors\":[\"e-{i}\"]}}")).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (reads, torn) = reader.join().expect("reader thread");
+
+        assert!(reads > 5, "the reader took {reads} reads: the file was unreadable, not merely contended");
+        assert!(torn.is_empty(), "{} torn read(s), first: {:?}", torn.len(), torn.first());
+        let leftovers: Vec<_> = std::fs::read_dir(&hooks).unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+    }
+
+    #[test]
     fn hook_config_is_never_seen_torn_by_a_concurrent_reader() {
         // C6 exit clause 5, second half. Concurrency here is MEASURED: three
         // sessions with a holding hook produced three overlapping pairs, so a
@@ -22474,6 +22674,26 @@ mod tests {
                     "{file} is missing '{needed}': the developer and the senior developer must rebuild the engine's dist before an in-framework run"
                 );
             }
+        }
+    }
+
+    /// The developer seat points at the editing rules map for which files the guard watches, and does not restate Java's rule.
+    #[test]
+    fn the_developer_seat_points_at_the_editing_rules_map_and_does_not_restate_javas_rule() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let file = "seats/developer.md";
+        let body = std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        for needed in ["editing-rules.json", "editingRules"] {
+            assert!(
+                body.contains(needed),
+                "{file} is missing '{needed}': the developer seat must point at the editing rules map"
+            );
+        }
+        for restated in ["refuses a text search of Java", "a read of a `.java` file"] {
+            assert!(
+                !body.contains(restated),
+                "{file} still restates Java's rule with '{restated}': the rule is read from the editing rules map"
+            );
         }
     }
 

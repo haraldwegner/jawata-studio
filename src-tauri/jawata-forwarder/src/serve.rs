@@ -498,8 +498,13 @@ impl Forwarder {
             }
         }
         let chosen = match &self.agent {
-            // agent mode: a tool the engine does not mark as Java goes to the host at once, asking no engine for its projects
-            Some(config) if !self.known.lock().unwrap().java.contains(&tool) && !is_java_project_action(&tool, &arguments) => {
+            // agent mode: a tool the engine does not mark as Java goes to the host at once, asking no engine for its projects; search_symbols and
+            // find_references are neutral since 35a M2 (unmarked while no Java navigation answers) and keep the Java route they had on v4.6.45
+            Some(config)
+                if !self.known.lock().unwrap().java.contains(&tool)
+                    && !is_java_project_action(&tool, &arguments)
+                    && !matches!(tool.as_str(), "search_symbols" | "find_references") =>
+            {
                 match crate::agent::agent_engine_index(&config.host, engines.iter().map(|e| (e.name.as_str(), e.own))) {
                     Some(index) => Route::One(index),
                     None => Route::Refused(format!(

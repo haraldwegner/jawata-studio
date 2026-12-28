@@ -362,10 +362,10 @@ where
     if mode == Mode::Off {
         return Verdict::Disabled;
     }
-    // The editing-tool and `.java` tests belong to the edit gate and are reused
-    // rather than rewritten. A second copy of "is this a Java edit" is precisely
+    // The editing-tool and gated-file tests belong to the editing rules and are reused
+    // rather than rewritten. A second copy of "is this a gated edit" is precisely
     // the smell the sibling detector reports.
-    if !crate::editgate::is_editing_tool(tool_name) || !crate::editgate::is_java_source(path) {
+    if !crate::editgate::rules_bind(tool_name, path) {
         return Verdict::NotAJavaEdit;
     }
     let Some(draft) = draft_text(payload) else {
@@ -618,6 +618,24 @@ mod tests {
             Verdict::NotAJavaEdit,
             judge(Mode::Observe, "Write", "/p/notes.txt", &p, |_, _| Ok(json!({})))
         );
+    }
+
+    #[test]
+    fn a_file_of_an_unbound_language_is_not_a_duplicate_check() {
+        const KOTLIN_ONLY: &str = r#"{"version":1,"editors":["Edit","MultiEdit","NotebookEdit","Write"],"languages":[{"language":"kotlin","extensions":[".kt"],"ownEditor":"AUTHORING_ONLY","ownReaders":"THROUGH_JAWATA","shellWritesWatched":true}]}"#;
+        let p = write_of("void x() {}");
+        crate::editing_rules::with_rules(KOTLIN_ONLY, || {
+            assert_eq!(
+                Verdict::NotAJavaEdit,
+                judge(Mode::Observe, "Write", "/p/A.java", &p, |_, _| Ok(json!({})))
+            );
+        });
+        crate::editing_rules::with_rules("garbage", || {
+            assert_eq!(
+                Verdict::NotAJavaEdit,
+                judge(Mode::Observe, "Write", "/p/A.java", &p, |_, _| Ok(json!({})))
+            );
+        });
     }
 
     #[test]
