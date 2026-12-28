@@ -195,12 +195,20 @@ pub(crate) mod contract_tests {
         }
     }
 
+    // engineActivity is the studio-wide line of what the manager is doing to the engine (engine_activity.rs, a process-wide static): any test that installs an engine sets it between the two calls, so it is not part of a call's answer.
     fn without_durations(value: Value) -> Value {
         match value {
             Value::Array(items) => Value::Array(items.into_iter().map(without_durations).collect()),
-            Value::Object(fields) => Value::Object(fields.into_iter().filter(|(key, _)| key != "durationMs").map(|(key, item)| (key, without_durations(item))).collect()),
+            Value::Object(fields) => Value::Object(fields.into_iter().filter(|(key, _)| key != "durationMs" && key != "engineActivity").map(|(key, item)| (key, without_durations(item))).collect()),
             other => other,
         }
+    }
+
+    #[test]
+    fn door_contract_drops_the_process_wide_engine_activity_line_and_keeps_the_rest() {
+        let input: Value = serde_json::from_str(r#"{"engineActivity":"x","durationMs":5,"kept":{"engineActivity":"y","durationMs":1,"name":"a"},"rows":[{"engineActivity":"z","id":1}]}"#).unwrap();
+        let expected: Value = serde_json::from_str(r#"{"kept":{"name":"a"},"rows":[{"id":1}]}"#).unwrap();
+        assert_eq!(without_durations(input), expected);
     }
 
     /// What two fixtures differ in by construction: the sandbox folder, the fixture project's id, the probe's own run time
@@ -210,11 +218,6 @@ pub(crate) mod contract_tests {
         let clean = |text: String| text.replace(&world.dir, "<fixture>").replace(&world.project_id, "<project-id>");
         match answer {
             Ok(mut value) => {
-                // main's engine activity line is one process-wide reading (crate::engine_activity) that other tests of the same
-                // run change between the two calls; it is not an answer of this fixture.
-                if value.get("engineActivity").is_some() {
-                    value["engineActivity"] = Value::String("<process-wide>".to_string());
-                }
                 if call == "addProject" {
                     if let Some(id) = value["id"].as_str().and_then(|id| id.rsplit_once('-')).map(|(name, _)| format!("{name}-<ms>")) {
                         value["id"] = Value::String(id);
@@ -337,7 +340,7 @@ pub(crate) mod contract_tests {
         for name in &names {
             let without = client().post(format!("{}/call/{name}", door.url)).body("{}").send().expect("an answer");
             assert_eq!(without.status().as_u16(), 401, "{name} without the key");
-            let wrong = client().post(format!("{}/call/{name}", door.url)).bearer_auth(format!("{}0", &door.key[..63])).body("{}").send().expect("an answer");
+            let wrong = client().post(format!("{}/call/{name}", door.url)).bearer_auth(crate::studio_door::wrong_key_of(&door.key)).body("{}").send().expect("an answer");
             assert_eq!(wrong.status().as_u16(), 401, "{name} with a wrong key");
             posted += 1;
         }

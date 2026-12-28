@@ -327,6 +327,13 @@ pub fn publish_to_pages<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: &st
     events().publish(event, payload);
 }
 
+/// The key with its last character replaced by 0, or by 1 when that character already is 0: never the key, and the key's length.
+#[cfg(test)]
+pub(crate) fn wrong_key_of(key: &str) -> String {
+    let last = if key.ends_with('0') { '1' } else { '0' };
+    format!("{}{}", &key[..key.len() - 1], last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +341,18 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_wrong_key_never_equals_the_key_whatever_its_last_digit() {
+        for key in [
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde0",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            let wrong = wrong_key_of(key);
+            assert_ne!(wrong, key);
+            assert_eq!(wrong.len(), key.len());
+        }
+    }
 
     /// A table of two entries and no other name; it remembers how often it was called.
     struct FakeTable {
@@ -468,7 +487,7 @@ mod tests {
         let table = FakeTable::new();
         let door = start(&folder, table.clone(), Arc::new(EventStream::new()));
         let (url, key) = written(&folder);
-        let wrong = format!("{}0", &key[..63]);
+        let wrong = super::wrong_key_of(&key);
 
         let answer = client().post(format!("{url}/call/fine")).bearer_auth(wrong).body("{}").send().expect("an answer");
 
