@@ -346,10 +346,12 @@ export interface DeployToAgentsResult {
 export interface QuitPromptContext {
   runningServices: number;
   trayEnabled: boolean;
+  /** True when the store is a shared one or a directory: the dialog then offers compact and quit. */
+  storeCompactable: boolean;
 }
 
 /** Action to take when quitting the application. */
-export type QuitAction = "cancel" | "hideToTray" | "stopAndQuit" | "quit";
+export type QuitAction = "cancel" | "hideToTray" | "stopAndQuit" | "quit" | "compactAndQuit" | "cancelCompaction";
 
 /** Sprint 10 v0.10.4: input for moving a project to a different workspace. */
 export interface SetProjectWorkspaceInput {

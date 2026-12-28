@@ -110,13 +110,23 @@ impl ManagerService {
     pub fn run_store_compaction(&self, java: &str) -> Result<i32, String> {
         let settings = self.config_store.get_settings();
         let props = super::knowledge_jvm_properties(&settings);
-        let jar = self.resolve_probe_runtime(&settings)?.jar_path;
         let host = self.host().cloned();
-        let run = std::sync::Arc::new(crate::store_compaction::StoreCompaction::start(java, &jar, &props, move |line: &str| {
-            if let Some(host) = &host {
-                host.emit("jawata://store-compaction", serde_json::Value::String(line.to_string()));
+        // A missing engine jar or a program that cannot start is announced as an ended run with exit 1, so the page
+        // can show the error with Quit and Cancel; the studio does not quit.
+        let started = self.resolve_probe_runtime(&settings).map(|resolved| resolved.jar_path).and_then(move |jar| {
+            crate::store_compaction::StoreCompaction::start(java, &jar, &props, move |line: &str| {
+                if let Some(host) = &host {
+                    host.emit("jawata://store-compaction", serde_json::Value::String(line.to_string()));
+                }
+            })
+        });
+        let run = match started {
+            Ok(run) => std::sync::Arc::new(run),
+            Err(err) => {
+                self.announce("jawata://store-compaction-ended", serde_json::json!({"exitCode": 1, "last": err.clone()}));
+                return Err(err);
             }
-        })?);
+        };
         crate::store_compaction::set_running(Some(run.clone()));
         let code = run.outcome();
         crate::store_compaction::set_running(None);
@@ -347,6 +357,41 @@ mod tests {
 
         assert_eq!(answered, Ok(()));
         assert!(host.calls().is_empty(), "nothing to cancel asks nothing: {:?}", host.calls());
+    }
+
+    /// A program path that does not exist announces the ended event with a non-zero exit and the error text, and the host records no exit.
+    #[cfg(unix)]
+    #[test]
+    fn host_action_compaction_missing_program_announces_ended_with_the_error() {
+        let (service, _dir, _java) = compaction_service("host-action-compaction-missing", "exit 0");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let err = service.run_store_compaction("/no/such/java-for-fix4").expect_err("a missing program is an error");
+
+        let calls = host.calls();
+        assert!(!calls.iter().any(|c| c.starts_with("exit")), "the host records no exit: {calls:?}");
+        let ended = calls.last().cloned().unwrap_or_default();
+        assert!(ended.starts_with("emit jawata://store-compaction-ended"), "the ended event is announced: {calls:?}");
+        assert!(ended.contains("\"exitCode\":1"), "a non-zero exit code: {ended}");
+        assert!(ended.contains(&err), "the error text is the last line: {ended} / {err}");
+    }
+
+    /// A manager with no engine jar installed announces the ended event with a non-zero exit and does not quit.
+    #[test]
+    fn host_action_compaction_without_engine_jar_announces_ended() {
+        let (service, _dir) = sandboxed_service("host-action-compaction-no-jar");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let err = service.run_store_compaction("java").expect_err("no engine jar is an error");
+
+        let calls = host.calls();
+        assert!(!calls.iter().any(|c| c.starts_with("exit")), "the host records no exit: {calls:?}");
+        let ended = calls.last().cloned().unwrap_or_default();
+        assert!(ended.starts_with("emit jawata://store-compaction-ended"), "the ended event is announced: {calls:?}");
+        assert!(ended.contains("\"exitCode\":1"), "a non-zero exit code: {ended}");
+        assert!(ended.contains(&err), "the error text is the last line: {ended} / {err}");
     }
 
     /// The shared store and a directory are compactable; the workspace and memory stores are not.

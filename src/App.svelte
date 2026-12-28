@@ -19,9 +19,12 @@
   import HelpView from "./lib/components/HelpView.svelte";
   import EngineBar from "./lib/components/EngineBar.svelte";
   import ConfirmDialog from "./lib/components/ConfirmDialog.svelte";
+  import QuitDialog from "./lib/components/QuitDialog.svelte";
+  import { endedDecision, firstDialog, progressLine, quitExits, runInOrder } from "./lib/quitDialog";
   import EditorUpdatePrompt from "./lib/components/EditorUpdatePrompt.svelte";
   import { createAppStore } from "./lib/stores/app";
   import {
+    getQuitPromptContext,
     performQuitAction,
     type UpdateSettingsInput
   } from "./lib/api/port";
@@ -304,16 +307,84 @@
     );
   }
 
+  /** Labels of the three-exit quit dialog while it is open; empty when no quit dialog is shown. */
+  let quitLabels: string[] = [];
+  /** The last COMPACT line of the running compaction, shown as its progress. */
+  let quitProgress = "";
+  /** The COMPACT lines of the running compaction so far. */
+  let quitLines: string[] = [];
+  /** The last line of a compaction that failed, shown with Quit and Cancel. */
+  let quitFailure = "";
+  /** True while the studio waits for a compaction, so Cancel stops it. */
+  let quitCompacting = false;
+  /** True when the person pressed Cancel during the compaction, so its exit 3 is not a failure. */
+  let quitCancelledByPerson = false;
+  let unlistenCompaction: (() => void) | undefined;
+  let unlistenCompactionEnded: (() => void) | undefined;
+
+  /** Subscribes to the compaction's progress and end while a compaction runs. */
+  async function subscribeCompaction() {
+    unlistenCompaction = await listen<string>("jawata://store-compaction", (line) => {
+      quitLines = [...quitLines, line];
+      quitProgress = progressLine(quitLines);
+    });
+    unlistenCompactionEnded = await listen<{ exitCode: number; last: string }>(
+      "jawata://store-compaction-ended",
+      (end) => {
+        quitCompacting = false;
+        unlistenCompaction?.();
+        unlistenCompactionEnded?.();
+        const decision = endedDecision(end.exitCode, quitCancelledByPerson, end.last);
+        quitCancelledByPerson = false;
+        quitFailure = decision.failure;
+        quitLabels = decision.labels;
+      }
+    );
+  }
+
+  /** Does the button the person pressed in the three-exit quit dialog. */
+  function chooseQuit(label: string) {
+    if (label === "Cancel") {
+      if (quitCompacting) {
+        quitCompacting = false;
+        quitCancelledByPerson = true;
+        void performQuitAction("cancelCompaction");
+      }
+      quitLabels = [];
+      quitFailure = "";
+      return;
+    }
+    if (label === "Quit" || label === "Stop and quit") {
+      quitLabels = [];
+      void performQuitAction(label === "Quit" ? "quit" : "stopAndQuit");
+      return;
+    }
+    quitCompacting = true;
+    quitLines = [];
+    quitProgress = "";
+    quitFailure = "";
+    quitLabels = ["Cancel"];
+    // The listeners are set up before the engine is asked to compact, so no line or end is missed.
+    void runInOrder(subscribeCompaction, () => performQuitAction("compactAndQuit"));
+  }
+
   async function handleQuitPrompt(payload: QuitPromptPayload) {
     const running = payload.runningServices;
-    if (running <= 0) {
+    const context = await getQuitPromptContext();
+    const first = firstDialog(payload.source === "tray" ? "tray" : "window", running, payload.trayEnabled, context.storeCompactable);
+
+    if (first === "three-exits") {
+      quitLabels = quitExits(running, context.storeCompactable) ?? [];
+      quitFailure = "";
+      return;
+    }
+    if (first === "quit-confirm") {
       if (await confirmDestructive("Do you really want to shut down jawata-studio?")) {
         await performQuitAction("quit");
       }
       return;
     }
-
-    if (payload.source === "tray") {
+    if (first === "tray-stop") {
       const stopAndQuit = await confirmDestructive(
         `Quit will stop ${running} running MCP service(s). Press OK to stop services and quit.`
       );
@@ -327,9 +398,14 @@
       return;
     }
 
-    if (payload.trayEnabled) {
+    if (first === "hide-to-tray") {
       if (await confirmDestructive("MCP services are still running. Hide to tray and keep them running?")) {
         await performQuitAction("hideToTray");
+        return;
+      }
+      if (context.storeCompactable) {
+        quitLabels = quitExits(running, true) ?? [];
+        quitFailure = "";
         return;
       }
     }
@@ -765,6 +841,7 @@
 </main>
 
 <ConfirmDialog />
+<QuitDialog labels={quitLabels} progress={quitProgress} failure={quitFailure} onChoose={chooseQuit} />
 <EditorUpdatePrompt />
 
 {#if globalContextMenu}

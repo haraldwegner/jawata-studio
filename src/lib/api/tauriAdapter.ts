@@ -148,7 +148,7 @@ export class TauriAdapter implements ScreensPort {
     deployToAgents(input: Json): Promise<Json> { return this.managed("deployToAgents", { input }); }
     deploySeats(): Promise<Json> { return this.managed("deploySeats", {}); }
     getQuitPromptContext(): Promise<Json> { return this.typed("get_quit_prompt_context"); }
-    performQuitAction(action: "cancel" | "hideToTray" | "stopAndQuit" | "quit"): Promise<Json> { return this.typed("perform_quit_action", { action }); }
+    performQuitAction(action: "cancel" | "hideToTray" | "stopAndQuit" | "quit" | "compactAndQuit" | "cancelCompaction"): Promise<Json> { return this.typed("perform_quit_action", { action }); }
     workspaceReadability(): Promise<Json> { return this.managed("workspaceReadability", {}); }
     eclipseWorkspaces(): Promise<Json> { return this.managed("eclipseWorkspaces", {}); }
     forgetEclipseWorkspace(path: string): Promise<Json> { return this.managed("forgetEclipseWorkspace", { path }); }

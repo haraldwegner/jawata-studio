@@ -123,7 +123,7 @@ export interface ScreensPort {
     /** What the quit prompt needs: the running services and whether the tray is on. */
     getQuitPromptContext(): Promise<Json>;
     /** Quits, hides to the tray, or stops the services and quits, as the person chose. */
-    performQuitAction(action: 'cancel' | 'hideToTray' | 'stopAndQuit' | 'quit'): Promise<Json>;
+    performQuitAction(action: 'cancel' | 'hideToTray' | 'stopAndQuit' | 'quit' | 'compactAndQuit' | 'cancelCompaction'): Promise<Json>;
     /** Whether each workspace can be read, as its last canary said. */
     workspaceReadability(): Promise<Json>;
     /** The Eclipse workspaces, running or not. */
