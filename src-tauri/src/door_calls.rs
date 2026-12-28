@@ -71,7 +71,7 @@ pub(crate) mod contract_tests {
     /// no process, the same words in both transports (C3 fix 3b).
     const NO_JAR: [&str; 1] = ["probeServices"];
 
-    /// A mock app over a fresh sandboxed manager, with the 40 commands registered and one mock window to invoke them from.
+    /// A mock app over a fresh sandboxed manager, with the 46 commands registered and one mock window to invoke them from.
     pub(crate) struct World {
         window: tauri::WebviewWindow<MockRuntime>,
         app: tauri::App<MockRuntime>,
