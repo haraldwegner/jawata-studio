@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EclipseWorkspaceRow, ProjectRecord, RuntimeStatusRecord } from "../api/tauri";
+  import type { EclipseWorkspaceRow, ProjectRecord, RuntimeStatusRecord } from "../api/port";
   import ContextMenu from "./ContextMenu.svelte";
 
   type ContextMenuItem = {

@@ -1,5 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
-
 /** Represents the current phase of a runtime instance. */
 /** "queued": stopped, and waiting its turn in a fleet start (28h-bugfixes 2b_0 S4); the row shows it as "waiting to start". */
 export type RuntimePhase = "stopped" | "starting" | "running" | "failed" | "queued";
@@ -200,12 +198,6 @@ export interface ReleaseStatus {
 export interface RuntimeStatusRecord {
   projectId: string;
   phase: RuntimePhase;
-  /** R-A7: the workspace this project waits for in a fleet start; null when it does not wait. */
-  waitingFor?: string | null;
-  /** R-A7: the seconds left of the active wait's limit; null for a row that waits behind the active wait, or when it does not wait. */
-  secondsLeft?: number | null;
-  /** R-A7: the limit of the active wait in seconds; null when it does not wait. */
-  waitLimitSecs?: number | null;
   /** Sprint 10 v0.10.4: workspace this project belongs to. */
   workspaceName: string;
   transport: string;
@@ -219,6 +211,12 @@ export interface RuntimeStatusRecord {
   /** Whether the service is live: running or starting. The backend's answer, written beside `phase` from the same value, so a
    * screen reads this and never spells the rule out (S19-10b). */
   live: boolean;
+  /** R-A7: the workspace this project waits for in a fleet start; null when it does not wait. */
+  waitingFor?: string | null;
+  /** R-A7: the seconds left of the active wait's limit; null for a row that waits behind the active wait, or when it does not wait. */
+  secondsLeft?: number | null;
+  /** R-A7: the limit of the active wait in seconds; null when it does not wait. */
+  waitLimitSecs?: number | null;
 }
 
 /** Comprehensive dashboard state for the manager application. */
@@ -397,132 +395,6 @@ export interface WorkspaceImportResult {
   skipped: string[];
 }
 
-/** Why the studio could not start, or null when it did. */
-export function startupProblem(): Promise<string | null> {
-  return invoke("startup_problem");
-}
-
-/** Retrieves the current dashboard state. */
-export function getDashboard(): Promise<ManagerDashboard> {
-  return invoke("get_dashboard");
-}
-
-/** Adds a new project. */
-export function addProject(input: AddProjectInput): Promise<ProjectRecord> {
-  return invoke("add_project", { input });
-}
-
-/** Sprint 10 v0.10.4: move a project to a different workspace. Replaces
- * the legacy `updateProjectPort`. */
-export function setProjectWorkspace(input: SetProjectWorkspaceInput): Promise<ManagerDashboard> {
-  return invoke("set_project_workspace", { input });
-}
-
-/** Sprint 10 v0.10.4: rename a workspace. Updates every member project
- * record + workspace.json. */
-export function renameWorkspace(input: RenameWorkspaceInput): Promise<ManagerDashboard> {
-  return invoke("rename_workspace", { input });
-}
-
-/** Sprint 10 v0.10.4: delete a workspace entirely. Stops the workspace
- * process, deletes every member project record, and removes the JDT
- * data dir on disk. */
-/** studio#28: set a workspace's heap ceiling, or pass null to clear it back to
- * the default. Takes effect at that workspace's NEXT start — a JVM's heap
- * ceiling is fixed when the process launches. */
-export function setWorkspaceMaxHeap(
-  workspaceName: string,
-  maxHeapMb: number | null
-): Promise<ManagerDashboard> {
-  return invoke("set_workspace_max_heap", { workspaceName, maxHeapMb });
-}
-
-/** studio#29: turn the debug agent on or off for a workspace's resident. Takes
- * effect at that workspace's NEXT start, and unlike the heap ceiling that is
- * not a choice: a debug agent cannot be added to a running JVM. The port is
- * allocated by the backend and bound to loopback. */
-/** z35: names (or, with null, forgets) the folder this workspace keeps its plans in. Applies at its next start. */
-export function setWorkspacePlansFolder(workspaceName: string, folder: string | null): Promise<ManagerDashboard> {
-  return invoke("set_workspace_plans_folder_command", { workspaceName, folder });
-}
-
-export function setWorkspaceDebuggable(
-  workspaceName: string,
-  debuggable: boolean
-): Promise<ManagerDashboard> {
-  return invoke("set_workspace_debuggable", { workspaceName, debuggable });
-}
-
-export function deleteWorkspace(workspaceName: string): Promise<ManagerDashboard> {
-  return invoke("delete_workspace", { workspaceName });
-}
-
-/** Sprint 10 v0.10.4: rename a project's human-readable name. */
-export function renameProject(input: RenameProjectInput): Promise<ManagerDashboard> {
-  return invoke("rename_project", { input });
-}
-
-/** Deletes a project by its ID. */
-export function deleteProject(projectId: string): Promise<ManagerDashboard> {
-  return invoke("delete_project", { projectId });
-}
-
-/** Starts runtimes for all projects. */
-export function startAllRuntimes(): Promise<ManagerDashboard> {
-  return invoke("start_all_runtimes");
-}
-
-/** Starts the named workspaces, or joins the one start already running for them. */
-export function startWorkspaces(workspaceNames: string[]): Promise<ManagerDashboard> {
-  return invoke("start_workspaces", { workspaceNames });
-}
-
-/** The backend's fact that a start is running (the status poll reads it). */
-export function fleetStartRunning(): Promise<boolean> {
-  return invoke("fleet_start_running");
-}
-
-/** Stops runtimes for all projects. */
-export function stopAllRuntimes(): Promise<ManagerDashboard> {
-  return invoke("stop_all_runtimes");
-}
-
-/** Sprint 14 (v0.14.0): stops every workspace, waits for each to reach
- * Stopped/Failed (30 s deadline), then restarts them. */
-export function reloadAllRuntimes(): Promise<ManagerDashboard> {
-  return invoke("reload_all_runtimes");
-}
-
-/** Deletes all projects. */
-export function deleteAllProjects(): Promise<ManagerDashboard> {
-  return invoke("delete_all_projects");
-}
-
-/** Discovers project candidates within a workspace file. */
-export function discoverWorkspaceProjects(workspaceFile: string): Promise<WorkspaceProjectCandidate[]> {
-  return invoke("discover_workspace_projects", { workspaceFile });
-}
-
-/** Sprint 16: autoscan — recursively scan a folder (depth ≤ 6) for Java
- * projects, no `.code-workspace` seed needed. */
-export function scanFolderForProjects(folder: string): Promise<WorkspaceProjectCandidate[]> {
-  return invoke("scan_folder_for_projects", { folder });
-}
-
-/** Imports selected projects from a workspace. */
-export function importWorkspaceProjects(input: WorkspaceImportInput): Promise<WorkspaceImportResult> {
-  return invoke("import_workspace_projects", { input });
-}
-
-/** Updates the manager settings. */
-export function updateSettings(input: UpdateSettingsInput): Promise<ManagerDashboard> {
-  return invoke("update_settings", { input });
-}
-
-// ===== Sprint 21a (item F): Knowledge view =====
-
-// ===== 28h-bugfixes 1a (M1a): the Permissions section =====
-
 /** The three lists of the engine's permission file, and the file they are in. */
 export interface Permissions {
   file: string;
@@ -532,116 +404,6 @@ export interface Permissions {
   /** "ask" (the default, also when the file has no key) or "allow". */
   shellWithoutHooks: string;
 }
-
-/** Reads the engine's permission file; the studio keeps no copy. */
-export function permissionsView(): Promise<Permissions> {
-  return invoke("permissions_view");
-}
-
-/** Writes the three lists into the engine's permission file; the next agent call follows them. */
-export function savePermissions(allow: string[], deny: string[], environment: string[], shellWithoutHooks: string): Promise<Permissions> {
-  return invoke("save_permissions", { allow, deny, environment, shellWithoutHooks });
-}
-
-/** Per-workspace knowledge-store overview (resident experience(kind=stats)). */
-export function knowledgeStatus(): Promise<KnowledgeWorkspaceStatus[]> {
-  return invoke("knowledge_status");
-}
-
-/** Run one experience(kind=…) verb on a workspace's resident. The UI action names ARE
- * the prompt vocabulary — load/reseed/wipe/refresh/list/promote/export/import/prune/
- * dedup/compact/stats, and since Sprint 28f backup/restore. Returns the decoded
- * ToolResponse ({success, data, ...}).
- *
- * This list is PROSE and the enforcement is `EXPERIENCE_KINDS` in manager_service.rs —
- * a verb missing from THAT is refused here and never reaches an engine that implements
- * it perfectly, which is the failure this comment cannot catch. */
-export function experienceVerb(
-  workspace: string,
-  kind: string,
-  args: Record<string, unknown> = {}
-): Promise<{ success: boolean; data?: unknown; error?: unknown }> {
-  return invoke("experience_verb", { workspace, kind, args });
-}
-
-/** Sprint 14 (v0.14.0): toggle OS-level autostart-on-boot in one
- * round-trip — persists the setting AND reconciles the OS plugin's
- * autostart entry. */
-export function setAutostartOnBoot(enabled: boolean): Promise<ManagerDashboard> {
-  return invoke("set_autostart_on_boot", { enabled });
-}
-
-/** Redetects paths for MCP clients. */
-export function redetectMcpClientPaths(): Promise<ManagerDashboard> {
-  return invoke("redetect_mcp_client_paths");
-}
-
-/** Downloads or updates the JAWATA runtime. */
-export function downloadOrUpdateJawata(): Promise<ManagerDashboard> {
-  return invoke("download_or_update_jawata");
-}
-
-/** Starts the runtime for a specific project. */
-export function startRuntime(projectId: string): Promise<RuntimeStatusRecord> {
-  return invoke("start_runtime", { projectId });
-}
-
-/** Stops the runtime for a specific project. */
-export function stopRuntime(projectId: string): Promise<RuntimeStatusRecord> {
-  return invoke("stop_runtime", { projectId });
-}
-
-/** Retrieves the runtime status for a specific project. */
-export function getRuntimeStatus(projectId: string): Promise<RuntimeStatusRecord> {
-  return invoke("get_runtime_status", { projectId });
-}
-
-/** Retrieves the inventory of available services. */
-export function getServicesInventory(): Promise<ServicesInventory> {
-  return invoke("get_services_inventory");
-}
-
-/** Cleans up log files. */
-export function cleanLogs(): Promise<CleanupSummary> {
-  return invoke("clean_logs");
-}
-
-/** Cleans up workspace data. */
-export function cleanWorkspaces(): Promise<CleanupSummary> {
-  return invoke("clean_workspaces");
-}
-
-/** Cleans up generated data. */
-export function cleanGeneratedData(): Promise<CleanupSummary> {
-  return invoke("clean_generated_data");
-}
-
-/** Probes available services to check their status. */
-export function probeServices(): Promise<ServiceProbeResult> {
-  return invoke("probe_services");
-}
-
-/** Deploys MCP configuration to target agents. */
-export function deployToAgents(input: DeployToAgentsInput): Promise<DeployToAgentsResult> {
-  return invoke("deploy_to_agents", { input });
-}
-
-/** Deploys the seat commands only — what a change in the Seats view needs (C11-4). */
-export function deploySeats(): Promise<DeployToAgentsResult> {
-  return invoke("deploy_seats");
-}
-
-/** Retrieves context for the quit prompt. */
-export function getQuitPromptContext(): Promise<QuitPromptContext> {
-  return invoke("get_quit_prompt_context");
-}
-
-/** Performs the specified quit action. */
-export function performQuitAction(action: QuitAction): Promise<void> {
-  return invoke("perform_quit_action", { action });
-}
-
-// ===== Sprint 28b (D2 / D6 / D10): the field view, the seat lane, the canary =====
 
 /** One recurring failure shape: `<tool>/<kind>/<code>`. Shapes only — the pile
  * carries no paths, symbol names or message text, so neither does this. */
@@ -867,49 +629,6 @@ export interface WorkspaceReadability {
   readable: boolean;
 }
 
-/** Per-workspace readability from the canary readings ALREADY TAKEN — a cached
- *  read, no probe. Safe to poll on the dashboard's own cadence. */
-export function workspaceReadability(): Promise<WorkspaceReadability[]> {
-  return invoke<WorkspaceReadability[]>("workspace_readability");
-}
-
-/** The Eclipse workspaces, running or not (polled beside the runtime statuses). */
-export function eclipseWorkspaces(): Promise<EclipseWorkspaceRow[]> {
-  return invoke<EclipseWorkspaceRow[]>("eclipse_workspaces");
-}
-
-/** Stop listing one Eclipse workspace that is not running. Nothing is stopped or deleted. */
-export function forgetEclipseWorkspace(path: string): Promise<void> {
-  return invoke<void>("forget_eclipse_workspace", { path });
-}
-
-/** Per-workspace dependency-resolution report. One health_check per resident. */
-export function resolutionStatus(): Promise<ResolutionStatus[]> {
-  return invoke<ResolutionStatus[]>("resolution_status");
-}
-
-/** Read the field recording. File reads only — cheap enough to poll. */
-export function fieldStatus(): Promise<FieldStatus> {
-  return invoke("field_status");
-}
-
-/** Set one or both field switches for a workspace, atomically.
- *
- * THEY ARE TWO SWITCHES. `silenced` is the go-silent checkbox: it stops the
- * periodic reminder the agent speaks. `nudges` is the separate no-nudges
- * switch: it stops the one-line pointer at `/report` inside a running session.
- * Pass `null` for either to leave it exactly as it was — the state file has
- * three writers and setting one switch must never move the other. */
-export function fieldSetSilence(
-  workspace: string,
-  nudges: boolean | null,
-  silenced: boolean | null
-): Promise<FieldStatus> {
-  return invoke("field_set_silence", { workspace, nudges, silenced });
-}
-
-// ===== Sprint 28g (D19 / D20): the seats view =====
-
 /** One seat, as the seats view shows it. Everything is read from the seat's own file and the
  * settings beside it; nothing here is a copy. */
 export interface SeatRow {
@@ -999,28 +718,6 @@ export interface ProbeResult {
   loginCommand: string;
 }
 
-/** One test run: the brain answers one word in an empty folder. Billed to its logged-in account. */
-export function brainProbe(brain: string, model: string | null): Promise<ProbeResult> {
-  return invoke("brain_probe", { brain, model });
-}
-
-/** The model names a conversation brain's own session offers, less its own default (D56 (f)), read from the engine's one catalogue
- * (28h D57 (c)); the engine's first ask of a brain opens one session of it, so it can take seconds. */
-export function conversationModels(brain: string): Promise<string[]> {
-  return invoke("conversation_models", { brain });
-}
-
-
-/** Every deployed seat with its four settings. File reads only. */
-/** What a dark or light VS Code left for the studio (D53 (t)); null when it left nothing. */
-export function editorTheme(): Promise<import("../editorPalette").EditorThemeFile | null> {
-  return invoke("editor_theme");
-}
-
-export function seatsView(): Promise<SeatsView> {
-  return invoke("seats_view");
-}
-
 /** One agent program as this machine has it now — read off the program itself. */
 export interface BrainStatus {
   id: string;
@@ -1042,40 +739,6 @@ export interface BrainStatus {
   takesCompactionSize: boolean | null;
   /** Whether this brain's writes are held only by an instruction to the model, not by a mechanism. */
   writesHeldByInstruction: boolean;
-}
-
-/** Asks each named agent program (every known one for an empty list) whether it is installed
- * and logged in. Free: no session. */
-export function brainsStatus(ids: string[]): Promise<BrainStatus[]> {
-  return invoke("brains_status", { ids });
-}
-
-/** The version each workspace's engine reports about itself (its own `health_check`); `version` is null where the engine did not answer. */
-export function engineVersions(): Promise<import("../engineBar").EngineVersionRow[]> {
-  return invoke("engine_versions");
-}
-
-/** Starts the brain's own login (the command the engine names for it): the program opens the browser, the person signs in and gives its
- * permission there, and the next brain check shows the result. Rejects with a message when the command cannot be started. */
-export function brainConnect(brain: string): Promise<void> {
-  return invoke("brain_connect", { brain });
-}
-
-/** Change ONE setting of ONE seat; returns the refreshed view. A refusal (no such seat, a
- * client seat commands are not written for, an empty brain) arrives as a rejected promise
- * with a message, and nothing was written. */
-export function seatChange(seat: string, change: SeatChange): Promise<SeatsView> {
-  return invoke("seat_change", { seat, change });
-}
-
-/** Stores every role's shown choice under a name; an existing name is overwritten. */
-export function seatConfigSave(name: string): Promise<SeatsView> {
-  return invoke("seat_config_save", { name });
-}
-
-/** Stores a saved configuration's choices. A refused role is named in the error; the page reads the view again. */
-export function seatConfigApply(name: string): Promise<SeatsView> {
-  return invoke("seat_config_apply", { name });
 }
 
 /** Where one seat sits in the tree of who hires whom (28h, D51). */
@@ -1107,10 +770,6 @@ export interface WorkflowView {
   nothingDeployed: boolean;
 }
 
-export function workflowView(): Promise<WorkflowView> {
-  return invoke("workflow_view");
-}
-
 /**
  * A jawata workspace that holds only some of an editor workspace's projects (28h Stage 21 (j)). The studio opens its
  * window with this question and changes nothing until it is answered.
@@ -1126,13 +785,4 @@ export interface EditorUpdatePrompt {
   /** Projects of the editor's folders that belong to another workspace and stay there. */
   elsewhere: string[];
   folders: string[];
-}
-
-export function editorUpdatePrompts(): Promise<EditorUpdatePrompt[]> {
-  return invoke("editor_update_prompts");
-}
-
-/** `update` true is "Update workspace", false is "Not now". Returns at once; the studio does the work in the background. */
-export function answerEditorUpdate(id: string, update: boolean): Promise<void> {
-  return invoke("answer_editor_update", { id, update });
 }

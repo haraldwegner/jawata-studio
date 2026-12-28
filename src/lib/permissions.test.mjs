@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const page = readFileSync(new URL("./components/RuntimeSettings.svelte", import.meta.url), "utf8");
-const api = readFileSync(new URL("./api/tauri.ts", import.meta.url), "utf8");
+const api = readFileSync(new URL("./api/types.ts", import.meta.url), "utf8") + readFileSync(new URL("./api/port.ts", import.meta.url), "utf8");
+const adapter = readFileSync(new URL("./api/tauriAdapter.ts", import.meta.url), "utf8");
 
 test("the Settings page has a Permissions section with the three lists and a Save", () => {
   assert.match(page, /<summary[^>]*>Permissions<\/summary>/);
@@ -18,8 +19,8 @@ test("the section reads the engine's file when it opens and writes it on Save", 
   assert.match(page, /on:toggle=\{\(event\) => event\.currentTarget\.open && loadPermissions\(\)\}/);
   assert.match(page, /await permissionsView\(\)/);
   assert.match(page, /await savePermissions\(/);
-  assert.match(api, /invoke\("permissions_view"\)/);
-  assert.match(api, /invoke\("save_permissions", \{ allow, deny, environment, shellWithoutHooks \}\)/);
+  assert.match(adapter, /this\.managed\("permissionsView", \{\}\)/);
+  assert.match(adapter, /this\.managed\("savePermissions", \{ allow, deny, environment, shellWithoutHooks \}\)/);
 });
 
 test("the page carries the shell-without-hooks choice, saves it, and shows ask as the default", () => {

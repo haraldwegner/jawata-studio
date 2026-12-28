@@ -136,7 +136,7 @@ test("a test that answered but did not pass says so, and only one with no answer
 
 test("the seat row flag is editsFiles in the type, the layout helper, the page and the mock", () => {
   const files = [
-    ["src/lib/api/tauri.ts", "./api/tauri.ts"],
+    ["src/lib/api/types.ts", "./api/types.ts"],
     ["src/lib/seatLayout.ts", "./seatLayout.ts"],
     ["src/lib/components/SeatsView.svelte", "./components/SeatsView.svelte"],
     ["build/ux-render/mock.js", "../../build/ux-render/mock.js"],

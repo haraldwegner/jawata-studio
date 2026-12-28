@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { onEvent as listen } from "../api/tauriAdapter";
-  import { answerEditorUpdate, editorUpdatePrompts, type EditorUpdatePrompt } from "../api/tauri";
+  import { onEvent as listen } from "../api/port";
+  import { answerEditorUpdate, editorUpdatePrompts, type EditorUpdatePrompt } from "../api/port";
   import { describePrompt, nextPrompt } from "../editorPrompt";
 
   // The question the studio asks when an editor's folders match a jawata workspace only partly

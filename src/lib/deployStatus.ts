@@ -1,4 +1,4 @@
-import type { DeployToAgentsResult } from "./api/tauri";
+import type { DeployToAgentsResult } from "./api/port";
 
 /** The result row of the editor extensions (the studio's `vscode_deploy::EXTENSIONS_ROW`): one step of a run, not an agent he ticked. */
 export const EXTENSIONS_ROW = "vscode-extensions";

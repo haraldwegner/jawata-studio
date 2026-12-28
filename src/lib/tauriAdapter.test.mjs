@@ -5,10 +5,10 @@ import { ANSWERED, UNSUPPORTED, TauriAdapter } from './api/tauriAdapter.ts';
 
 const portNames = Object.keys(PORT_CALLS);
 
-test('ANSWERED and UNSUPPORTED together are the 62 names of PORT_CALLS and share no name', () => {
+test('ANSWERED and UNSUPPORTED together are the 73 names of PORT_CALLS and share no name', () => {
   const all = [...ANSWERED, ...UNSUPPORTED];
-  assert.equal(all.length, 62);
-  assert.equal(new Set(all).size, 62);
+  assert.equal(all.length, 73);
+  assert.equal(new Set(all).size, 73);
   assert.deepEqual([...all].sort(), [...portNames].sort());
 });
 

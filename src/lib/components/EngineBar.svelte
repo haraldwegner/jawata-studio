@@ -3,7 +3,7 @@
   // of its own only where one differs from the installed version. The header's "JAWATA 4.6.x" is the version on disk; this is what the
   // processes say, which differs when an engine was started before an update finished and keeps running the old one.
   import { onDestroy, onMount } from "svelte";
-  import { engineVersions } from "../api/tauri";
+  import { engineVersions } from "../api/port";
   import { engineBar, type EngineVersionRow } from "../engineBar";
 
   /** The installed version, or null for a hand-picked jar (whose version the studio cannot know). */

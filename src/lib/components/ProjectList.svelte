@@ -7,10 +7,10 @@
     ProjectRecord,
     ProjectResolution,
     RuntimeStatusRecord
-  } from "../api/tauri";
+  } from "../api/port";
   // jawata-studio#37: the SAME normalizer the store keys with — one rule, one place, so
   // the two sides of the join cannot drift on what counts as the same path.
-  import { projectPathKey } from "../api/tauri";
+  import { projectPathKey } from "../api/port";
   import ContextMenu from "./ContextMenu.svelte";
   import { deployStatusLines } from "../deployStatus";
   import { deployLabels } from "../deployLabels";

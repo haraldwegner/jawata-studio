@@ -8,7 +8,7 @@ import test from "node:test";
 const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const SEATS = "./components/SeatsView.svelte";
 const WORKFLOW = "./components/WorkflowView.svelte";
-const TAURI = "./api/tauri.ts";
+const TAURI = "./api/types.ts";
 
 test("the Seats page holds no kept-copy list and no Use-as-my-own button, and keeps Take the release's text", () => {
   const seats = source(SEATS);
@@ -22,7 +22,7 @@ test("the Seats page holds no kept-copy list and no Use-as-my-own button, and ke
 test("the API types hold no kept copy and no useAsOwn setting", () => {
   const tauri = source(TAURI);
   for (const gone of ["useAsOwn", "KeptCopy", "backups: KeptCopy[]"]) {
-    assert.equal(tauri.includes(gone), false, `tauri.ts must not hold "${gone}"`);
+    assert.equal(tauri.includes(gone), false, `types.ts must not hold "${gone}"`);
   }
 });
 

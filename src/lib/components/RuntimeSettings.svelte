@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { openDialog } from "../api/tauriAdapter";
+  import { openDialog } from "../api/port";
   import { confirmDestructive } from "../dialog";
   import { saveSettingsTitle } from "../saveSettingsTitle";
   import { createEventDispatcher, onDestroy, tick } from "svelte";
@@ -17,8 +17,8 @@
     UpdateSettingsInput,
     UpdatePolicy,
     WorkspaceRuntimeSetting
-  } from "../api/tauri";
-  import { permissionsView, savePermissions, type Permissions } from "../api/tauri";
+  } from "../api/port";
+  import { permissionsView, savePermissions, type Permissions } from "../api/port";
 
   export let settings: ManagerSettings | undefined;
   export let releaseStatus: ReleaseStatus | undefined;

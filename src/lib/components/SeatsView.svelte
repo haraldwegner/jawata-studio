@@ -37,7 +37,7 @@
     type SeatChange,
     type SeatRow,
     type SeatsView,
-  } from "../api/tauri";
+  } from "../api/port";
 
   export let disabled = false;
 

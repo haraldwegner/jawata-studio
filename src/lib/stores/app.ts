@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import { onEvent } from "../api/tauriAdapter";
+import { onEvent } from "../api/port";
 import {
   cleanGeneratedData,
   cleanLogs,
@@ -38,7 +38,7 @@ import {
   type ProjectResolution,
   projectPathKey,
   resolutionStatus,
-  workspaceReadability, startWorkspaces as startWorkspacesCommand, fleetStartRunning} from "../api/tauri";
+  workspaceReadability, startWorkspaces as startWorkspacesCommand, fleetStartRunning} from "../api/port";
 import { BUDGET_MS, runBusy } from "../busy";
 
 interface AppState extends Partial<ManagerDashboard> {

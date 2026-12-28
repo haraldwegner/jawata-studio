@@ -1,4 +1,4 @@
-import { version } from "./api/tauriAdapter";
+import { version } from "./api/port";
 
 let cached: string | null = null;
 

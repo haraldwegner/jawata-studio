@@ -14,7 +14,7 @@
     type SeatChange,
     type WorkflowRow,
     type WorkflowView,
-  } from "../api/tauri";
+  } from "../api/port";
 
   export let disabled = false;
 

@@ -1,5 +1,5 @@
 // D53 (t): in dark mode the studio takes VS Code's colours; a light VS Code, or none, leaves our blue.
-import { editorTheme } from "./api/tauri";
+import { editorTheme } from "./api/port";
 import { paletteOf, type EditorThemeFile } from "./editorPalette";
 
 const POLL_MS = 900;

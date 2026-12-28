@@ -1,4 +1,4 @@
-import type { DeployMode } from "./api/tauri";
+import type { DeployMode } from "./api/port";
 
 /**
  * The labels of the Agent deploy panel. `busy` is the shared flag that a deploy or a remove

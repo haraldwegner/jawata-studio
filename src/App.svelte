@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { followEditorTheme } from "./lib/editorTheme";
-  import { onEvent as listen } from "./lib/api/tauriAdapter";
+  import { onEvent as listen } from "./lib/api/port";
   import ContextMenu from "./lib/components/ContextMenu.svelte";
   import ProjectForm from "./lib/components/ProjectForm.svelte";
   import ProjectList from "./lib/components/ProjectList.svelte";
@@ -19,7 +19,7 @@
   import {
     performQuitAction,
     type UpdateSettingsInput
-  } from "./lib/api/tauri";
+  } from "./lib/api/port";
   import { formatManagerVersionForUi, getManagerAppVersion } from "./lib/appVersion";
   import { confirmDestructive } from "./lib/dialog";
   import { LOGIN_FAILED_EVENT, loginFailures, type LoginFailure } from "./lib/loginFailures";

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { openDialog } from "../api/tauriAdapter";
+  import { openDialog } from "../api/port";
   import { createEventDispatcher, onMount } from "svelte";
   import {
     addProject,
@@ -7,7 +7,7 @@
     importWorkspaceProjects,
     scanFolderForProjects,
     type WorkspaceProjectCandidate
-  } from "../api/tauri";
+  } from "../api/port";
 
   /** Open the panel while there is nothing registered yet; fold it once there is. */
   export let projectCount = 0;

@@ -9,7 +9,7 @@
   // LAYOUT: mirrors the Settings page — global panel/settings-grid/section-intro/field/
   // checkbox-row/hint classes from app.css, two-column grid, sticky save footer.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
-  import { openDialog, openFolders, saveDialog } from "../api/tauriAdapter";
+  import { openDialog, openFolders, saveDialog } from "../api/port";
   import { confirmDestructive } from "../dialog";
   import { memoryNotice } from "../memoryNotice";
   import {
@@ -19,7 +19,7 @@
     type KnowledgeWorkspaceStatus,
     type ManagerSettings,
     type UpdateSettingsInput
-  } from "../api/tauri";
+  } from "../api/port";
 
   export let settings: ManagerSettings;
   export let disabled = false;

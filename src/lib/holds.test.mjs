@@ -7,7 +7,9 @@ import { heldButtons } from "./holds.ts";
 const appSource = readFileSync(new URL("./stores/app.ts", import.meta.url), "utf8");
 const listSource = readFileSync(new URL("./components/ProjectList.svelte", import.meta.url), "utf8");
 const pageSource = readFileSync(new URL("../App.svelte", import.meta.url), "utf8");
-const tauriSource = readFileSync(new URL("./api/tauri.ts", import.meta.url), "utf8");
+const typesSource = readFileSync(new URL("./api/types.ts", import.meta.url), "utf8");
+const portSource = readFileSync(new URL("./api/port.ts", import.meta.url), "utf8");
+const adapterSource = readFileSync(new URL("./api/tauriAdapter.ts", import.meta.url), "utf8");
 const workspaceListSource = readFileSync(new URL("./components/WorkspaceList.svelte", import.meta.url), "utf8");
 
 // The body of the function `name` (plain or async) up to the next function in the same source.
@@ -86,8 +88,10 @@ test("the store starts workspaces through startAction and reads the backend's fa
   const returned = appSource.slice(appSource.lastIndexOf("return {"));
   assert.match(returned, /\bstartWorkspaces\b/, "the store's returned object does not list startWorkspaces");
   assert.ok(functionAny(appSource, "refreshAllProjectStatuses").includes("fleetStartRunning("), "the status poll does not read fleetStartRunning(");
-  assert.ok(tauriSource.includes('invoke("start_workspaces"'), 'tauri.ts does not invoke "start_workspaces"');
-  assert.ok(tauriSource.includes('invoke("fleet_start_running"'), 'tauri.ts does not invoke "fleet_start_running"');
+  assert.ok(portSource.includes("current().port.startWorkspaces(workspaceNames)"), "port.ts does not call the port's startWorkspaces");
+  assert.ok(portSource.includes("current().port.fleetStartRunning()"), "port.ts does not call the port's fleetStartRunning");
+  assert.ok(adapterSource.includes('this.managed("startWorkspaces", { workspaceNames })'), 'the adapter does not send "startWorkspaces"');
+  assert.ok(adapterSource.includes('this.managed("fleetStartRunning", {})'), 'the adapter does not send "fleetStartRunning"');
 });
 
 test("ProjectList reads the held buttons from heldButtons", () => {
@@ -107,9 +111,9 @@ test("the workspace row reads the wait of its waiting project", () => {
 test("the project row reads the wait of its own status", () => {
   assert.ok(listSource.includes("phaseWord(status?.phase, status)"), "the project row does not pass its status to phaseWord");
   assert.ok(!/phaseWord\(status\?\.phase, status\?\.detail\)/.test(listSource), "the project row still reads the detail text");
-  const start = tauriSource.indexOf("export interface RuntimeStatusRecord");
-  assert.notEqual(start, -1, "RuntimeStatusRecord is not in tauri.ts");
-  const record = tauriSource.slice(start, tauriSource.indexOf("\n}", start));
+  const start = typesSource.indexOf("export interface RuntimeStatusRecord");
+  assert.notEqual(start, -1, "RuntimeStatusRecord is not in types.ts");
+  const record = typesSource.slice(start, typesSource.indexOf("\n}", start));
   for (const field of ["waitingFor", "secondsLeft", "waitLimitSecs"]) {
     assert.ok(record.includes(field), `RuntimeStatusRecord does not declare ${field}`);
   }
