@@ -4283,7 +4283,7 @@ impl ManagerService {
                     Err(error) => errors.push(error),
                 }
                 // Sprint 26 (D6), v3.3.1: the utility commands ride along.
-                // Named by UTILITY_MAP rather than here — this comment
+                // Named by the command files rather than here — this comment
                 // listed two of them by name and 28g's /setup made it
                 // stale, which is the hand-written-list-beside-a-list
                 // shape this file has already paid for.
@@ -5564,7 +5564,7 @@ fn client_still_receives_seat_commands(client: &str) -> bool {
 /// the first is the whole answer, and a partial directory would be reported by
 /// the write path rather than here.
 fn seat_dir_carries_managed_seats(client: &str, commands_dir: &Path) -> bool {
-    // ANY managed seat, not the first. This used to ask only COMMAND_MAP[0] on the strength of
+    // ANY managed seat, not the first. This used to ask only the first seat's word on the strength of
     // the files being "written and removed together"; per-seat settings broke that, and a
     // directory with its first seat turned off read as empty - which made the client that
     // inherits it write its own copies, studio#19's duplicate listing.
@@ -5616,14 +5616,12 @@ fn remove_legacy_seat_commands(client: &str, mcp_target_path: &str) -> bool {
         _ => return false,
     };
     let mut removed = false;
-    let names = crate::conductor::COMMAND_MAP
-        .iter()
-        .map(|(_, cmd)| *cmd)
-        .chain(crate::conductor::UTILITY_MAP.iter().map(|(cmd, _)| *cmd));
-    for cmd in names {
-        let path = legacy.join(format!("{cmd}.md"));
-        // C11-10: only a file this app wrote — a user's own command of the same name stays.
-        if path.exists() && is_studio_generated(&path) && fs::remove_file(&path).is_ok() {
+    // The legacy folder is a place, not a word: every flat `.md` of it that this app wrote goes, whatever its name
+    // (C11-10: only a file that carries the provenance line — a user's own file, of any name, stays).
+    for entry in fs::read_dir(&legacy).into_iter().flatten().filter_map(Result::ok) {
+        let path = entry.path();
+        let flat_md = path.is_file() && path.extension().is_some_and(|ext| ext == "md");
+        if flat_md && is_studio_generated(&path) && fs::remove_file(&path).is_ok() {
             removed = true;
         }
     }
@@ -5653,19 +5651,19 @@ fn derive_seat_commands_dir(client: &str, mcp_target_path: &str) -> Option<PathB
     }
 }
 
-/// One command-artifact path per COMMAND_MAP row, for a command-bearing
+/// One command-artifact path per seat that has a word (its seat file's `command:`), for a command-bearing
 /// client (the deployed inventory — asserted by test, removed exactly by
 /// Delete). Derived, so registering a seat deploys it everywhere at once.
 fn seat_artifact_paths(client: &str, commands_dir: &Path) -> Vec<(String, PathBuf)> {
-    crate::conductor::COMMAND_MAP
-        .iter()
+    crate::conductor::command_seats()
+        .into_iter()
         .map(|(_, cmd)| {
             let path = if seat_layout_is_skill(client) {
                 commands_dir.join(cmd).join("SKILL.md")
             } else {
                 commands_dir.join(format!("{cmd}.md"))
             };
-            ((*cmd).to_string(), path)
+            (cmd.to_string(), path)
         })
         .collect()
 }
@@ -5742,6 +5740,52 @@ fn is_studio_generated(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The words of the current table: the `command:` of every embedded seat and every deployed command file.
+fn current_words() -> BTreeSet<String> {
+    crate::conductor::command_seats()
+        .into_iter()
+        .map(|(_, word)| word.to_string())
+        .chain(crate::command_files::deployed().into_iter().map(|file| file.name.clone()))
+        .collect()
+}
+
+/// The sweep by marker (stage 2f §4.4): in the client's skills folder, every entry whose page (`<name>/SKILL.md`, or the flat
+/// `<name>.md`) carries the provenance line and whose name is not a current word is removed, and its folder with it when
+/// that is left empty. A page without the line is the person's own and is never touched. Returns the removed paths.
+fn sweep_generated_skills_of_gone_words(client: &str, commands_dir: &Path) -> Result<Vec<String>, String> {
+    let Ok(entries) = fs::read_dir(commands_dir) else {
+        return Ok(Vec::new());
+    };
+    let words = current_words();
+    let mut removed = Vec::new();
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let entry_path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let (word, page) = if seat_layout_is_skill(client) {
+            if !entry_path.is_dir() {
+                continue;
+            }
+            (name.clone(), entry_path.join("SKILL.md"))
+        } else {
+            match name.strip_suffix(".md") {
+                Some(word) if entry_path.is_file() => (word.to_string(), entry_path.clone()),
+                _ => continue,
+            }
+        };
+        if words.contains(&word) || !page.is_file() || !is_studio_generated(&page) {
+            continue;
+        }
+        fs::remove_file(&page).map_err(|e| format!("{client}: cannot remove {}: {e}", page.display()))?;
+        if seat_layout_is_skill(client) {
+            let _ = fs::remove_dir(&entry_path); // only if empty
+        }
+        removed.push(display_path(&page));
+    }
+    Ok(removed)
+}
+
 /// Writes — and, for a seat the user turned off or a client they dropped, REMOVES — the
 /// generated seat commands for one client. Returns every path it changed, in either
 /// direction, because the caller reports "something changed" and a removal is one.
@@ -5759,21 +5803,8 @@ fn write_managed_seat_commands(
     force_rewrite: bool,
 ) -> Result<Vec<String>, String> {
     let mut changed_paths = Vec::new();
-    // D53 (l): the command of a seat this build no longer has goes from the client, if it is ours.
-    for retired in ["worker"] {
-        let path = if seat_layout_is_skill(client) {
-            commands_dir.join(retired).join("SKILL.md")
-        } else {
-            commands_dir.join(format!("{retired}.md"))
-        };
-        if path.exists() && is_studio_generated(&path) {
-            fs::remove_file(&path).map_err(|e| format!("{client}: cannot remove {}: {e}", path.display()))?;
-            if seat_layout_is_skill(client) {
-                let _ = fs::remove_dir(commands_dir.join(retired));
-            }
-            changed_paths.push(display_path(&path));
-        }
-    }
+    // Stage 2f W3 (§4.4): a page this app wrote under a word the table no longer has goes from the client.
+    changed_paths.extend(sweep_generated_skills_of_gone_words(client, commands_dir)?);
     for seat in seats {
         // A seat with no typed command has nothing to write OR remove.
         let Some(cmd) = crate::conductor::command_for(&seat.name) else { continue };
@@ -5842,15 +5873,16 @@ fn remove_managed_seat_commands(client: &str, commands_dir: &Path) -> Result<boo
 }
 
 
-/// Sprint 26 (D6): the utility commands ride the same dirs as the seats.
+/// Sprint 26 (D6): the utility commands (the deployed command files) ride the same dirs as the seats.
 fn utility_artifact_paths(client: &str, commands_dir: &Path) -> Vec<(String, PathBuf)> {
-    crate::conductor::UTILITY_MAP.iter().map(|(cmd, _)| {
+    crate::command_files::deployed().into_iter().map(|file| {
+        let cmd = file.name.as_str();
         let path = if seat_layout_is_skill(client) {
             commands_dir.join(cmd).join("SKILL.md")
         } else {
             commands_dir.join(format!("{cmd}.md"))
         };
-        ((*cmd).to_string(), path)
+        (cmd.to_string(), path)
     }).collect()
 }
 
@@ -5863,7 +5895,8 @@ fn write_managed_utility_commands_below_floor(
     held: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
     let mut written = Vec::new();
-    for (cmd, desc) in crate::conductor::UTILITY_MAP {
+    for file in crate::command_files::deployed() {
+        let (cmd, desc) = (file.name.as_str(), file.purpose.as_str());
         if held.contains(cmd) {
             continue;
         }
@@ -6264,8 +6297,8 @@ fn build_rule_block(client: &str, servers: &[ManagedDeployServer]) -> String {
     // table). A parse failure of the embedded seats is a build defect; it
     // surfaces as a loud comment in the artifact, never a panic mid-deploy.
     // DELIBERATE (audit obs 2): this section renders from the EMBEDDED
-    // seats, not the materialized dir — its content is the COMMAND_MAP
-    // catalog (names + descriptions), not stance text; a user-edited seat
+    // seats, not the materialized dir — its content is the seat files' own
+    // command catalog (names + descriptions), not stance text; a user-edited seat
     // changes the COMMANDS (which do read the materialized dir), never the
     // catalog. Revisit if seats ever become user-addable (Sprint 28+).
     match crate::conductor::embedded_seat_definitions() {
@@ -10494,7 +10527,7 @@ try:
         reasons.append(
             'AUDIT-FIX LOOP: %d refusals in this window with no checkpoint reached. '
             'Repeated defect-in-the-fixing-commit is a DESIGN alarm, not a bug streak. '
-            'STOP fixing findings and run the architect seat (/refactor) as a watch-diff '
+            'STOP fixing findings and run the architect seat (/architect) as a watch-diff '
             'against the ARCHITECTURE artifact: design fix or bandage? Six rounds of '
             'C8 were one wrong design decision generating bugs on demand.' % rounds)
 except Exception:
@@ -10587,7 +10620,7 @@ except Exception as e:
 # Seat-gate block (D4): a seat command in this transcript but no gate calls after it.
 try:
     whole = tail
-    seats = [s for s in ('/javadocs','/cover','/refactor','/debug','/profile') if s in whole]
+    seats = [s for s in ('/javadocs','/cover','/refactor','/architect','/debug','/profile') if s in whole]
     if seats and not any(g in whole for g in ('compile_workspace','run_tests','get_diagnostics')):
         reasons.append('SEAT DISCIPLINE: %s invoked but no gate call (compile_workspace / run_tests / get_diagnostics) appears in this session — a gate you did not run has NOT passed. Run the gates before proposing.' % ','.join(seats))
 except Exception:
@@ -14094,8 +14127,8 @@ mod tests {
         for anchor in [
             "## The jawata seats",
             "javadoc-writer (`/javadocs`)",
-            "test-writer (`/cover`)",
-            "architect (`/refactor`)",
+            "test-writer — at the COVERAGE gate",
+            "architect (`/architect`)",
             "debugger (`/debug`)",
             "profiler (`/profile`)",
             "spec-editor + spec-auditor",
@@ -14409,7 +14442,7 @@ mod tests {
             "five refusals with no checkpoint must block: {out}");
         let reason = out["reason"].as_str().unwrap();
         assert!(reason.contains("AUDIT-FIX LOOP"), "{reason}");
-        assert!(reason.contains("/refactor"), "must name the architect seat: {reason}");
+        assert!(reason.contains("/architect"), "must name the architect seat: {reason}");
     }
 
     /// studio#42: and QUOTING the word is not emitting a verdict — which is the
@@ -14690,10 +14723,15 @@ mod tests {
             let dir = derive_seat_commands_dir(client, &display_path(&cfg)).unwrap();
             let written = write_managed_utility_commands_below_floor(client, &dir, false, &BTreeSet::new()).unwrap();
             // Sprint 28g: D14 adds /setup, D16 adds /brainstorm and /btw, D46 adds
-            // /autocontinue and /autocontinue-off, so the population is seven.
+            // /autocontinue and /autocontinue-off; Stage 2f adds /refactor and /cover.
             // Asserted as a count AND by name: a count alone accepts a swap, and the
-            // set is what this test is for.
-            assert_eq!(written.len(), 7, "{client}: seven utility commands");
+            // set is what this test is for. The count is the number of deployed
+            // command files, never a typed number.
+            assert_eq!(
+                written.len(),
+                crate::command_files::deployed().len(),
+                "{client}: one written file per deployed command file"
+            );
             let mut shipped: Vec<String> = utility_artifact_paths(client, &dir)
                 .into_iter()
                 .map(|(cmd, _)| cmd)
@@ -14706,7 +14744,9 @@ mod tests {
                     "autocontinue-off",
                     "brainstorm",
                     "btw",
+                    "cover",
                     "memorize",
+                    "refactor",
                     "setup",
                     "sprint"
                 ],
@@ -14832,8 +14872,8 @@ mod tests {
             }
             // v3.3.1: /train was REMOVED (Sprint 26a D4 retired the ML it drove).
             // Pin its absence — a tombstone command must not creep back in.
-            for (cmd, _) in crate::conductor::UTILITY_MAP {
-                assert_ne!(cmd, "train", "{client}: /train is retired, it must not deploy");
+            for file in crate::command_files::all() {
+                assert_ne!(file.name, "train", "{client}: /train is retired, it must not deploy");
             }
             assert!(write_managed_utility_commands_below_floor(client, &dir, false, &BTreeSet::new()).unwrap().is_empty(),
                 "{client}: second deploy writes nothing");
@@ -14850,6 +14890,66 @@ mod tests {
         let (seats, errors) = crate::seat_file::load_seat_definitions(&seats_dir);
         assert!(errors.is_empty(), "embedded seats must load clean: {errors:?}");
         (seats_dir, seats)
+    }
+
+    /// W2 golden: every file the production writers deploy, for the three clients and the materialized
+    /// `<config>/skills` folder, as one line `<client>/<path> <byte length> <FNV-1a 64 hash>`, compared with
+    /// `test-fixtures/deployed-skills.golden`. A changed byte in any deployed page fails the test and names the file.
+    /// The one place a page carries the temporary folder (the consultant's seat file path) is written as `<DIR>`
+    /// before it is measured, so that the golden does not depend on where the test ran.
+    #[test]
+    fn the_deployed_skills_are_byte_identical_to_the_golden() {
+        fn fnv(bytes: &[u8]) -> String {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in bytes {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            format!("{h:016x}")
+        }
+        fn lines_of(prefix: &str, dir: &Path, scrub: Option<&str>) -> Vec<String> {
+            tree_bytes(dir)
+                .into_iter()
+                .map(|(rel, bytes)| {
+                    let bytes = match scrub {
+                        Some(folder) => String::from_utf8(bytes).expect("a deployed page is text").replace(folder, "<DIR>").into_bytes(),
+                        None => bytes,
+                    };
+                    format!("{prefix}/{rel} {} {}", bytes.len(), fnv(&bytes))
+                })
+                .collect()
+        }
+
+        let (seats_dir, seats) = loaded_seats("golden-seats");
+        let settings = crate::seat_settings::SeatSettings::default();
+        let mut lines: Vec<String> = Vec::new();
+        for client in ["claude", "cursor", "antigravity"] {
+            let dir = unique_tempdir(&format!("golden-{client}"));
+            write_managed_seat_commands(client, &dir, &dir, &seats, &settings, false).unwrap();
+            write_managed_utility_commands_below_floor(client, &dir, false, &BTreeSet::new()).unwrap();
+            let folder = display_path(&dir);
+            lines.extend(lines_of(client, &dir, Some(&folder)));
+        }
+        let skills = crate::conductor::typed_skills_dir(&seats_dir);
+        lines.extend(lines_of("materialized", &skills, None));
+        lines.sort();
+        let actual = format!("{}\n", lines.join("\n"));
+
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures").join("deployed-skills.golden");
+        let Ok(golden) = fs::read_to_string(&fixture) else {
+            fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+            fs::write(&fixture, &actual).unwrap();
+            panic!("the golden was captured: {} lines written to {}; run the test again", lines.len(), fixture.display());
+        };
+        if golden != actual {
+            let expected: BTreeSet<&str> = golden.lines().collect();
+            let got: BTreeSet<&str> = actual.lines().collect();
+            let changed: Vec<String> = expected
+                .symmetric_difference(&got)
+                .map(|line| format!("{} {}", if expected.contains(line) { "golden has" } else { "deployed has" }, line))
+                .collect();
+            panic!("the deployed skills differ from the golden ({} lines differ):\n{}", changed.len(), changed.join("\n"));
+        }
     }
 
     // ===== 28h S15 slice 1 (D27): the engine floor reaches the deploy =====
@@ -14884,11 +14984,7 @@ mod tests {
         write_managed_seat_commands("claude", &dir, &dir, &deployable, &settings, false).unwrap();
         let written = tree_bytes(&dir);
         for h in &held {
-            let (_, cmd) = crate::conductor::COMMAND_MAP
-                .iter()
-                .find(|(seat, _)| *seat == h.name)
-                .copied()
-                .expect("a held seat has a typed command");
+            let cmd = crate::conductor::command_for(&h.name).expect("a held seat has a typed command");
             assert!(!written.contains_key(&format!("{cmd}/SKILL.md")), "{} must not be written", h.name);
         }
         assert!(!written.is_empty(), "control: the seats that name only offered verbs ARE written");
@@ -14906,12 +15002,13 @@ mod tests {
     #[test]
     fn a_held_utility_command_is_not_written_and_the_others_are() {
         let dir = unique_tempdir("floor-utility");
-        let (held_cmd, _) = crate::conductor::UTILITY_MAP[0];
+        let deployed_words = crate::command_files::deployed();
+        let held_cmd = deployed_words[0].name.as_str();
         let held: BTreeSet<String> = [held_cmd.to_string()].into_iter().collect();
         write_managed_utility_commands_below_floor("claude", &dir, false, &held).unwrap();
         let written = tree_bytes(&dir);
         assert!(!written.contains_key(&format!("{held_cmd}/SKILL.md")), "{held_cmd} is held back");
-        assert_eq!(written.len(), crate::conductor::UTILITY_MAP.len() - 1, "every other one is written");
+        assert_eq!(written.len(), deployed_words.len() - 1, "every other one is written");
     }
 
     /// S15 exit, first clause: the studio deploys the same seat skills as before. With an engine that
@@ -14958,11 +15055,7 @@ mod tests {
         assert!(!held.is_empty());
         let held_utils = crate::engine_floor::held_utilities(Some(&missing));
         assert!(held_utils.iter().any(|h| h.name == "memorize"), "control: memorize is held: {held_utils:?}");
-        let (_, held_cmd) = crate::conductor::COMMAND_MAP
-            .iter()
-            .find(|(seat, _)| *seat == held[0].name)
-            .copied()
-            .expect("a held seat has a typed command");
+        let held_cmd = crate::conductor::command_for(&held[0].name).expect("a held seat has a typed command");
 
         let skill_of = |label: &str, cmd: &str| {
             dir.join(label).join(".claude").join("skills").join(cmd).join("SKILL.md")
@@ -15052,7 +15145,8 @@ mod tests {
         crate::conductor::materialize_seats(&seats_dir).unwrap();
         service.engine_verbs_stub = Some(Some(crate::engine_floor::surface_verbs()));
 
-        let wanted = ["refactor", "review", "autocontinue", "autocontinue-off"];
+        // Stage 2f W3: the fixture's code seat now has the word `architect`; `refactor` is a command page.
+        let wanted = ["architect", "refactor", "review", "autocontinue", "autocontinue-off"];
         let mut actual: std::collections::BTreeMap<String, Vec<u8>> = std::collections::BTreeMap::new();
         for (client, config) in [("claude", ".claude.json"), ("cursor", ".cursor/mcp.json")] {
             let path = dir.join("cfgs").join(client).join(config).to_string_lossy().to_string();
@@ -15074,15 +15168,16 @@ mod tests {
             let body = crate::conductor::render_antigravity_skill(seat).expect("rendered");
             actual.insert(format!("antigravity/{cmd}/SKILL.md"), body.into_bytes());
         }
-        for (cmd, desc) in crate::conductor::UTILITY_MAP {
+        for file in crate::command_files::deployed() {
+            let cmd = file.name.as_str();
             if cmd == "autocontinue" || cmd == "autocontinue-off" {
                 actual.insert(
                     format!("antigravity/{cmd}/SKILL.md"),
-                    crate::conductor::render_antigravity_utility(cmd, desc).into_bytes(),
+                    crate::conductor::render_antigravity_utility(cmd, &file.purpose).into_bytes(),
                 );
             }
         }
-        assert_eq!(actual.len(), 2 * 4 + 4, "control: four commands for two clients, four for Antigravity: {:?}", actual.keys());
+        assert_eq!(actual.len(), 2 * 5 + 4, "control: five commands for two clients, four for Antigravity: {:?}", actual.keys());
 
         if std::env::var("UPDATE_ENGINE_FLOOR_GOLDEN").is_ok() {
             let _ = fs::remove_dir_all(&golden);
@@ -15144,8 +15239,9 @@ mod tests {
     fn a_users_own_skill_under_a_seats_command_name_survives_the_seat_being_turned_off() {
         let (_seats_dir, seats) = loaded_seats("own-skill");
         let dir = unique_tempdir("own-skill-cmds");
-        let (theirs_seat, _) = crate::conductor::COMMAND_MAP[0];
-        let (ours_seat, _) = crate::conductor::COMMAND_MAP[1];
+        let seats_with_words = crate::conductor::command_seats();
+        let (theirs_seat, _) = seats_with_words[0];
+        let (ours_seat, _) = seats_with_words[1];
         let mut settings = crate::seat_settings::SeatSettings::default();
         settings.set_enabled(theirs_seat, false);
         write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
@@ -15166,8 +15262,8 @@ mod tests {
         );
     }
 
-    /// D2 of the sprint spec: the release manager's `release` command is chat-only, so the
-    /// Claude deploy writes no file for it into the agent's folder.
+    /// D2 of the sprint spec: the typed `release` is the chat's command that opens the release manager's order, so the
+    /// Claude deploy writes no file for that word into the agent's folder (the seat's own word is `release-manager`).
     #[test]
     fn the_release_manager_writes_no_command_file_into_the_claude_deploy() {
         let (_seats_dir, seats) = loaded_seats("release-no-file");
@@ -15179,7 +15275,7 @@ mod tests {
             seats.iter().any(|s| s.name == "release-manager"),
             "control: release-manager is among the loaded seats"
         );
-        assert!(claude_seat_file(&dir, "pm").exists(), "control: the deploy wrote a seat file");
+        assert!(claude_seat_file(&dir, "architect").exists(), "control: the deploy wrote a seat file");
         assert!(!dir.join("release").join("SKILL.md").exists(), "no release/SKILL.md is written");
         assert!(!dir.join("release.md").exists(), "no release.md is written");
     }
@@ -15225,7 +15321,7 @@ mod tests {
         assert!(seat_dir_carries_managed_seats("claude", &dir), "control: it carries them");
 
         // Turn off the seat the probe used to look at, and only that one.
-        let (first, _) = crate::conductor::COMMAND_MAP[0];
+        let (first, _) = crate::conductor::command_seats()[0];
         settings.set_enabled(first, false);
         write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
         assert!(!claude_seat_file(&dir, first).exists(), "the first seat's file is gone");
@@ -15305,7 +15401,7 @@ mod tests {
         assert!(!architect.exists(), "a seat turned off must lose its command file");
         assert!(debugger.exists(), "and turning one seat off must touch no other");
         assert!(
-            changed.iter().any(|p| p.contains("refactor")),
+            changed.iter().any(|p| p.contains("architect")),
             "the removal is reported as a change, or the deploy says it did nothing: {changed:?}"
         );
 
@@ -17279,6 +17375,61 @@ mod tests {
         assert!(!remove_legacy_seat_commands("claude", &display_path(&cfg)));
     }
 
+    /// Stage 2f W3 (§4.4): the deploy sweeps by marker. In a client's skills folder every entry that carries the
+    /// provenance line and whose name is not a word of the current table is removed; a word that changed hands
+    /// (`refactor`, once the architect's) is rewritten as what it is now; an entry of the person's own, without
+    /// the marker, and anything beside the skills folder is never touched.
+    #[test]
+    fn a_deploy_sweeps_the_generated_skills_of_words_that_are_gone() {
+        let (_seats_dir, seats) = loaded_seats("sweep-gone");
+        let base = unique_tempdir("sweep-gone-client");
+        let cfg = base.join("config.json");
+        fs::write(&cfg, "{}").unwrap();
+        let dir = derive_seat_commands_dir("claude", &display_path(&cfg)).expect("claude");
+        for word in ["refactor", "catalogue", "pm", "release"] {
+            let skill = dir.join(word).join("SKILL.md");
+            fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            fs::write(&skill, format!("---\nname: {word}\n---\nthe old page of {word}\n> {GENERATED_MARKER} from `seats/x.md`\n")).unwrap();
+        }
+        let mine = dir.join("mine").join("SKILL.md");
+        fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        fs::write(&mine, "---\nname: mine\n---\nmy own skill\n").unwrap();
+        let beside = dir.parent().unwrap().join("commands").join("release.md");
+        fs::create_dir_all(beside.parent().unwrap()).unwrap();
+        fs::write(&beside, "his own release command\n").unwrap();
+
+        let settings = crate::seat_settings::SeatSettings::default();
+        write_managed_seat_commands("claude", &dir, &dir, &seats, &settings, false).unwrap();
+        write_managed_utility_commands_below_floor("claude", &dir, false, &BTreeSet::new()).unwrap();
+
+        for gone in ["catalogue", "pm", "release"] {
+            assert!(!dir.join(gone).join("SKILL.md").exists(), "{gone}/SKILL.md is a generated page of a word that is gone");
+            assert!(!dir.join(gone).exists(), "and its empty folder goes with it: {gone}");
+        }
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "---\nname: mine\n---\nmy own skill\n", "his own skill is untouched");
+        assert_eq!(fs::read_to_string(&beside).unwrap(), "his own release command\n", "and so is his file beside the skills folder");
+        let refactor = fs::read_to_string(dir.join("refactor").join("SKILL.md")).unwrap();
+        assert!(refactor.contains("$ARGUMENTS"), "refactor is the command page now: {refactor}");
+        assert!(!refactor.contains("the old page of refactor"), "and not the architect's old one");
+        assert!(dir.join("architect").join("SKILL.md").is_file(), "control: the architect's page is under its new word");
+    }
+
+    /// Stage 2f W3: the legacy folders stay named, because they are places, not words: every flat `.md` of Cursor's
+    /// retired `commands/` that carries the provenance line goes, whatever its name, and one without it stays.
+    #[test]
+    fn the_legacy_folder_is_swept_of_every_generated_file_whatever_its_name() {
+        let base = unique_tempdir("legacy-sweep");
+        let cfg = base.join("config.json");
+        fs::write(&cfg, "{}").unwrap();
+        let legacy = base.join("commands");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("pm.md"), format!("old\n> {GENERATED_MARKER}\n")).unwrap();
+        fs::write(legacy.join("my-note.md"), "his note").unwrap();
+        assert!(remove_legacy_seat_commands("cursor", &display_path(&cfg)));
+        assert!(!legacy.join("pm.md").exists(), "a generated file of a word that is gone is swept");
+        assert_eq!(fs::read_to_string(legacy.join("my-note.md")).unwrap(), "his note");
+    }
+
     #[test]
     fn seat_commands_roundtrip_inventory_idempotency_delete_per_client() {
         let (_seats_dir, seats) = loaded_seats("seat-rt");
@@ -17289,13 +17440,13 @@ mod tests {
             let dir = derive_seat_commands_dir(client, &display_path(&cfg))
                 .expect("command-bearing client");
             // Deploy: exactly one artifact per registered command, by name
-            // (the inventory). DERIVED from COMMAND_MAP — a hand-typed count
+            // (the inventory). DERIVED from the seats' words — a hand-typed count
             // here is a second place a new seat has to be remembered, and
             // /report proved that is a place it gets forgotten.
             let written = write_managed_seat_commands(client, &dir, &dir, &seats, &crate::seat_settings::SeatSettings::default(), false).unwrap();
             assert_eq!(
                 written.len(),
-                crate::conductor::COMMAND_MAP.len(),
+                crate::conductor::command_seats().len(),
                 "{client}: one command artifact per registered command"
             );
             for (cmd, path) in seat_artifact_paths(client, &dir) {
@@ -22029,7 +22180,7 @@ mod tests {
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files: Vec<std::path::PathBuf> = vec![root.join("src/assets/help.md"), root.join("README.md")];
-        for dir in ["seats", "skills"] {
+        for dir in ["seats", "commands"] {
             let mut entries: Vec<_> = std::fs::read_dir(root.join(dir))
                 .unwrap_or_else(|e| panic!("cannot list {dir}: {e} - this sweep did NOT run"))
                 .filter_map(|e| e.ok().map(|e| e.path()))

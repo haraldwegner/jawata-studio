@@ -1,3 +1,10 @@
+---
+name: btw
+kind: command
+purpose: Capture a thought mid-task in one or two calls and triage it to where it belongs — a defect to an issue, durable knowledge to /memorize, an idea to the project's append-only capture file that the /sprint editor step must dispose of
+title: capture a thought, mid-task
+clients: deployed
+---
 `/btw <the thought>`: write it down, put it where it belongs, and get out of the way.
 
 **This is an INTERJECTION, and its whole value is being cheap enough to use while

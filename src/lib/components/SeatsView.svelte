@@ -19,7 +19,7 @@
   // client's MCP configuration).
   import { createEventDispatcher, onMount } from "svelte";
   import { adapterNotice } from "../adapterNotice";
-  import { canConnect, selectedValue } from "../seatBrainChoice";
+  import { canConnect, selectedValue, settleBrainChoice } from "../seatBrainChoice";
   import { commandHint, commandShown, nameHint, needsLogin, notPassedText, seatGroups, seatWarnings, testedText, toolEntries } from "../seatLayout";
   import { brainCheckError } from "../seatErrors";
   import { loginFailures, type LoginFailure } from "../loginFailures";
@@ -130,8 +130,9 @@
   /** What a role's own control was answered with, shown in its row: the top of the page is out of view for a lower role. */
   let rowError: Record<string, string> = {};
 
-  async function apply(seat: SeatRow, change: SeatChange) {
-    if (busy) return;
+  /** Applies one change; answers the engine's sentence when it refused or failed, and "" when the change was saved. */
+  async function apply(seat: SeatRow, change: SeatChange): Promise<string> {
+    if (busy) return "another change of this page is still being saved";
     busy = true;
     actionError = "";
     said = "";
@@ -139,8 +140,10 @@
     try {
       view = await seatChange(seat.name, change);
       dispatch("changed");
+      return "";
     } catch (error) {
       rowError = { ...rowError, [seat.name]: String(error) };
+      return String(error);
     } finally {
       busy = false;
     }
@@ -281,16 +284,15 @@
     try {
       // A conversation brain's model names are its session's, not its command line's, so its test run uses its default model;
       // the engine moves the session to the chosen model, and stays on the default if the account lacks it.
-      const result = await brainProbe(brain, isConversation(seat) ? null : model || null);
-      lastTest = { ...lastTest, [seat.name]: result };
-      if (result.ok) {
-        await apply(seat, { setting: "brain", brain, model: model || null });
-      } else {
-        select.value = saved; // a choice that did not answer is not shown as made
-      }
-    } catch (error) {
-      rowError = { ...rowError, [seat.name]: String(error) };
-      select.value = saved;
+      const outcome = await settleBrainChoice({
+        saved,
+        chosen: select.value,
+        test: () => brainProbe(brain, isConversation(seat) ? null : model || null),
+        save: () => apply(seat, { setting: "brain", brain, model: model || null }),
+      });
+      if (outcome.tested) lastTest = { ...lastTest, [seat.name]: outcome.tested };
+      rowError = { ...rowError, [seat.name]: outcome.error };
+      select.value = outcome.selected; // a choice that did not answer, or that the engine refused, is not shown as made
     } finally {
       testing = { ...testing, [seat.name]: false };
     }

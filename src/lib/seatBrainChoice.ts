@@ -25,3 +25,25 @@ export function selectedValue(brain: string, saved: string | null | undefined, m
 export function canConnect(brain: { installed: boolean; login: "loggedIn" | "notLoggedIn" | "unknown"; loginCommand: string }): boolean {
   return brain.installed && brain.login !== "loggedIn" && brain.loginCommand.trim().length > 0;
 }
+
+/** Settles one brain choice: the brain is tested first, the choice is saved only when the test answers ok, and the answer says what the select shows and the error. */
+export async function settleBrainChoice<T extends { ok: boolean }>({ saved, chosen, test, save }: {
+  saved: string;
+  chosen: string;
+  test: () => Promise<T>;
+  save: () => Promise<string>;
+}): Promise<{ tested: T | null; selected: string; error: string }> {
+  let answer: T;
+  try {
+    answer = await test();
+  } catch (error) {
+    return { tested: null, selected: saved, error: String(error) };
+  }
+  if (!answer.ok) return { tested: answer, selected: saved, error: "" };
+  try {
+    const sentence = await save();
+    return { tested: answer, selected: sentence === "" ? chosen : saved, error: sentence };
+  } catch (error) {
+    return { tested: answer, selected: saved, error: String(error) };
+  }
+}

@@ -1,3 +1,9 @@
+---
+name: brainstorm
+kind: skill
+purpose: Produce options with their trade-offs for the person who asked — grounded in the store and the code first, read immediately, and never recorded as experience because a generated option is not an observation
+title: options, with their trade-offs
+---
 `/brainstorm <the question>`: produce OPTIONS with their trade-offs, for the person who
 asked, read in this same conversation.
 

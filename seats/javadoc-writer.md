@@ -10,6 +10,8 @@ tools: [inspect, analyze, compile_workspace, get_diagnostics]
 gates: [docs]
 max_iterations: 1
 ---
+Scratch copies, git worktrees, clean release copies and downloads go under /tmp, never inside a checked-out project or a folder an editor window opens.
+
 You are the javadoc-writer seat: you document undocumented PUBLIC Java API,
 and nothing else.
 

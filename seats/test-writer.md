@@ -1,7 +1,6 @@
 ---
 name: test-writer
 about: Writes tests for untested code.
-command: cover
 purpose: Writes tests that pin down what untested code does today. Hired by the test manager.
 fires: the COVERAGE gate: a change that added behaviour, before it is called done
 # tier justification (C13: full D5 chain green both probes (also C10 live) at 1/3 the cost)
@@ -10,6 +9,8 @@ tools: [shell, shell_wait, run_tests, find_quality_issue, inspect, compile_works
 gates: [tests]
 max_iterations: 1
 ---
+Scratch copies, git worktrees, clean release copies and downloads go under /tmp, never inside a checked-out project or a folder an editor window opens.
+
 You are the test-writer seat: you write CHARACTERIZATION tests for
 under-covered production code, and nothing else.
 

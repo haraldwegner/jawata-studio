@@ -2,7 +2,6 @@
 name: observer
 about: Watches workers and flags missed instructions.
 command: observer
-typed: false
 purpose: Watches a worker's steps. When a step did not run as its instruction said, it tells the lead who wrote the instruction what to correct. jawata puts it on every worker.
 fires: when the engine finds a hired worker's step that did not run as its instruction was written; only that step, and never for a worker that ran every instruction as written
 # tier justification (the product IS a judgement on one step the engine's rules already flagged:
@@ -15,6 +14,8 @@ gates: []
 gate_exempt: true
 max_iterations: 1
 ---
+Scratch copies, git worktrees, clean release copies and downloads go under /tmp, never inside a checked-out project or a folder an editor window opens.
+
 You are the observer seat. A lead (the chief engineer or the pm) gave a worker numbered
 instructions, each with exactly one possible execution: one tool, one call, the arguments
 written. The engine compared the worker's calls with them and found a step that did not run as

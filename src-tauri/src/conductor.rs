@@ -44,62 +44,45 @@ pub const EMBEDDED_SEATS: [(&str, &str); 23] = [
 /// Where the consultant's command names its seat file; the deploy puts the file's path there.
 pub const CONSULTANT_FILE_PLACE: &str = "<the consultant's seat file>";
 
-/// seat name → command name. The command-bearing seats; spec-editor/spec-auditor live in
-/// /sprint and render NO command (pinned by test). Every row here must name a seat that is
-/// embedded, and every row renders into the deployed command list — both pinned, so the counts
-/// in the generated prose and in the deploy inventory are derived from this array rather than
-/// typed beside it.
+/// seat name → the `command:` of its embedded seat file, in the order of the embedded seats, read once. The seat file is the one
+/// source of the word a person types for it; there is no second table of them. spec-editor/spec-auditor live in /sprint and
+/// say no command (pinned by test).
 ///
 /// C11-7: there is no DESCRIPTION column any more. The picker description and the roster line
-/// are the seat's own `purpose:` (see [`seat_description`]); a second copy here had drifted from
-/// the seat file for every seat, because the purposes were rewritten in plain language and these
-/// lines were not.
-pub const COMMAND_MAP: [(&str, &str); 16] = [
-    ("main", "main"),
-    ("cataloguer", "catalogue"),
-    ("javadoc-writer", "javadocs"),
-    ("test-writer", "cover"),
-    ("architect", "refactor"),
-    ("debugger", "debug"),
-    ("profiler", "profile"),
-    ("report", "report"),
-    ("review", "review"),
-    ("rottenmeier", "rottenmeier"),
-    ("ux", "ux"),
-    // The hired seats (28h, his ruling 2026-11-05): a person may call the project manager or any helper directly, so each has a
-    // typed word like the rest, and its card in the chat shows it.
-    ("pm", "pm"),
-    ("chief-engineer", "chief-engineer"),
-    ("observer", "observer"),
-    ("test-manager", "test-manager"),
-    ("consultant", "consult"),
-];
+/// are the seat's own `purpose:` (see [`seat_description`]).
+fn seat_commands() -> &'static [(String, String)] {
+    static COMMANDS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        EMBEDDED_SEATS
+            .iter()
+            .filter_map(|(_, text)| parse_seat_definition(text).ok())
+            .filter_map(|seat| seat.command.map(|command| (seat.name, command)))
+            .collect()
+    })
+}
 
 /// The two seats that live inside `/sprint` and render no command of their own.
 pub const PIPELINE_SEATS: [&str; 2] = ["spec-editor", "spec-auditor"];
 
-/// The seats the principal hires, which a person may also call by their word (his ruling of 2026-11-05: "Why shouldn't I
-/// call the project manager directly?"). Each is a row of [`COMMAND_MAP`] like any typed seat; this list only says which rows
-/// are helpers, so the roster block that sits in every session's context names them on ONE line instead of five — the block
-/// has a recorded line budget, and a row each would have taken it over.
-pub const HIRED_SEATS: [&str; 5] = ["pm", "chief-engineer", "observer", "test-manager", "consultant"];
-
-/// Seats whose command is typed in the jawata CHAT only (the engine lists it from the seat file's `command:` key).
-/// These are NOT rows of [`COMMAND_MAP`], so the deploy writes no skill or command file for them into any agent's folder.
-pub const CHAT_ONLY_COMMANDS: [(&str, &str); 1] = [("release-manager", "release")];
-
-/// The word a person types for a seat in the chat: the deployed [`COMMAND_MAP`] word, or else the chat-only word.
+/// The word a person types for a seat in the chat: the seat file's `command:`, deployed or typed in the chat only.
 pub fn chat_command_for(seat_name: &str) -> Option<&'static str> {
-    command_for(seat_name).or_else(|| {
-        CHAT_ONLY_COMMANDS.iter().find(|(seat, _)| *seat == seat_name).map(|(_, command)| *command)
+    seat_commands().iter().find(|(seat, _)| seat == seat_name).map(|(_, command)| command.as_str())
+}
+
+/// The word of a seat that is deployed to the clients: the seat file's `command:`, except a word whose command file says
+/// `clients: chat` (the release manager's), which is typed in the jawata chat only and written into no agent's folder.
+pub fn command_for(seat_name: &str) -> Option<&'static str> {
+    chat_command_for(seat_name).filter(|command| {
+        crate::command_files::by_word(command).is_none_or(|file| file.clients.as_deref() != Some("chat"))
     })
 }
 
-pub fn command_for(seat_name: &str) -> Option<&'static str> {
-    COMMAND_MAP
+/// The seats that have a deployed command, each with its word, in the order of the embedded seats.
+pub fn command_seats() -> Vec<(&'static str, &'static str)> {
+    seat_commands()
         .iter()
-        .find(|(seat, _)| *seat == seat_name)
-        .map(|(_, cmd)| *cmd)
+        .filter_map(|(seat, _)| command_for(seat).map(|command| (seat.as_str(), command)))
+        .collect()
 }
 
 /// A leading sentence shorter than this is a title ("The test lead.") and says nothing about what the role does.
@@ -292,21 +275,20 @@ pub fn materialize_seats_from(
 /// Seat files an earlier build shipped and this one does not.
 const RETIRED_SEATS: [&str; 1] = ["worker.md"];
 
-/// The skills a person starts with a typed word in the chat's `/` list (D53 (d)). The rest of
-/// [`UTILITY_MAP`] has a control of its own in the chat: Autocontinue is a button and `/btw` is the side panel.
-pub const TYPED_SKILLS: [&str; 4] = ["brainstorm", "memorize", "setup", "sprint"];
-
 /// The folder of the typed skills, beside the seats folder; the engine lists them under the same format as seats.
 pub fn typed_skills_dir(seats_dir: &Path) -> std::path::PathBuf {
     seats_dir.parent().unwrap_or(seats_dir).join("skills")
 }
 
+/// Writes the command files with no `clients:` key (the skills a person starts with a typed word in the chat's `/` list, D53 (d))
+/// into the typed skills folder. The rest of the command files has a control of its own in the chat: Autocontinue is a button
+/// and `/btw` is the side panel.
 fn materialize_typed_skills(seats_dir: &Path) -> Result<(), String> {
     let dir = typed_skills_dir(seats_dir);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    for (command, description) in UTILITY_MAP.iter().filter(|(command, _)| TYPED_SKILLS.contains(command)) {
-        let path = dir.join(format!("{command}.md"));
-        let text = format!("---\nname: {command}\npurpose: {description}\n---\n{}\n", utility_body(command));
+    for file in crate::command_files::materialized() {
+        let path = dir.join(format!("{}.md", file.name));
+        let text = format!("---\nname: {}\npurpose: {}\n---\n{}\n", file.name, file.purpose, file.body);
         fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(())
@@ -577,18 +559,18 @@ pub fn render_antigravity_skill(seat: &SeatDefinition) -> Option<String> {
     ))
 }
 
-/// The fixed phrase → seat mapping (the IntelliJ substitute and the natural-
+/// The fixed phrase → seat mapping (phrase, seat name; the IntelliJ substitute and the natural-
 /// language entry everywhere). One row per command-bearing seat — that is the
 /// rule the table is built on, and `phrase_table_covers_every_command` fails
 /// the build on a command that has no way in through plain words.
 pub const PHRASE_MAP: [(&str, &str); 11] = [
     ("\"work this end to end\" / \"drive this task\"", "main"),
-    ("\"document this class\" / \"add javadocs\"", "javadocs"),
-    ("\"what is this package for\" / \"describe this code\"", "catalogue"),
-    ("\"write tests for this\" / \"improve coverage\"", "cover"),
-    ("\"clean this up\" / \"review the architecture\"", "refactor"),
-    ("\"find this bug\" / \"why does this fail\"", "debug"),
-    ("\"why is this slow\" / \"profile this\"", "profile"),
+    ("\"document this class\" / \"add javadocs\"", "javadoc-writer"),
+    ("\"what is this package for\" / \"describe this code\"", "cataloguer"),
+    ("\"write tests for this\" / \"improve coverage\"", "test-writer"),
+    ("\"clean this up\" / \"review the architecture\"", "architect"),
+    ("\"find this bug\" / \"why does this fail\"", "debugger"),
+    ("\"why is this slow\" / \"profile this\"", "profiler"),
     ("\"report this to jawata\" / \"file a jawata bug\"", "report"),
     ("\"clean up my store\" / \"what is nobody using\"", "review"),
     ("\"make a rule from this\" / \"you did it again\"", "rottenmeier"),
@@ -598,13 +580,11 @@ pub const PHRASE_MAP: [(&str, &str); 11] = [
 /// The phrase table as markdown rows: phrase → the seat stance to adopt.
 pub fn render_phrase_table(seats: &[SeatDefinition]) -> String {
     let mut out = String::from("| You say | Adopt the seat |\n|---|---|\n");
-    for (phrase, command) in PHRASE_MAP {
-        if let Some((seat_name, _)) = COMMAND_MAP.iter().find(|(_, c)| *c == command) {
-            // Only rows whose seat actually exists in the loaded set.
-            if let Some(seat) = seats.iter().find(|s| s.name == *seat_name) {
-                let desc = seat_description(seat);
-                out.push_str(&format!("| {phrase} | **{seat_name}** — {desc} |\n"));
-            }
+    for (phrase, seat_name) in PHRASE_MAP {
+        // Only rows whose seat exists in the loaded set (a seat needs no word of its own to be adopted by a phrase).
+        if let Some(seat) = seats.iter().find(|s| s.name == seat_name) {
+            let desc = seat_description(seat);
+            out.push_str(&format!("| {phrase} | **{seat_name}** — {desc} |\n"));
         }
     }
     out
@@ -617,6 +597,10 @@ pub fn render_phrase_table(seats: &[SeatDefinition]) -> String {
 /// the shared store FIRST (cross-client by construction), /sprint runs the
 /// two-seat spec + plan pipeline.
 ///
+/// Stage 2f W2: each is a file of `commands/` (see `command_files`), whose `purpose` is the description every client shows,
+/// whose `title` heads the page and whose body is the command. The page is the same for the three clients below their
+/// frontmatter.
+///
 /// v3.3.1 — two changes, both about a command matching reality:
 /// - `/train` REMOVED. Sprint 26a (D4) retired the edit-ML and deleted every
 ///   model class, so the command had nothing left to train: its entire output
@@ -625,172 +609,18 @@ pub fn render_phrase_table(seats: &[SeatDefinition]) -> String {
 /// - `/sprint` ADDED. It was the ONE command jawata never shipped — hand-placed
 ///   in a single machine's `~/.claude/skills/`, so the pipeline the whole sprint
 ///   process depends on was simply absent everywhere else. Its body is now
-///   single-sourced from `skills/sprint.md` and rides the same deploy as the rest.
-pub const UTILITY_MAP: [(&str, &str); 7] = [
-    // Sprint 28g D46 (2026-10-18): the TWO commands that switch autocontinue, and the only two
-    // things that do. The prompt hook cannot see the chat window, so it cannot tell his typing
-    // from an extension's injected text or another machine's message; a typed command is the one
-    // line that can only be his. An agent's Skill call of either is refused by the guard.
-    ("autocontinue", "Put this session into plan-execution mode: work the plan stage by stage and stop only at the checkpoints the plan numbers. Typed by the person; only /autocontinue-off ends it"),
-    ("autocontinue-off", "End plan-execution mode for this session: answer what each message asks and stop there until the person types /autocontinue again. Typed by the person"),
-    // Sprint 28f Stage 6: this line is the ONE every client displays — it is interpolated
-    // into each generated artifact's frontmatter — and it said "the knowledge substrate the
-    // store is rebuilt from" while the body 68 lines below said the opposite, in the same
-    // commit whose subject was that the texts stop telling agents to write the store's
-    // files. A description is a shipped claim, not a label.
-    ("memorize", "Extract what this session actually learned, review it cold, and record it to the store — which stamps the review and writes the story file when a reader accepts it"),
-    // Sprint 28g D16: TWO commands, not one, because they point in opposite
-    // directions — /btw takes a thought IN mid-flight and its value is costing
-    // nothing, /brainstorm produces options OUT and IS the activity. Merging
-    // them would price a capture at the cost of a brainstorm, which is the one
-    // thing a capture cannot afford. Neither is a seat: a seat has gates that
-    // are real jawata calls, and writing down what you were told has nothing
-    // to gate.
-    ("brainstorm", "Produce options with their trade-offs for the person who asked — grounded in the store and the code first, read immediately, and never recorded as experience because a generated option is not an observation"),
-    ("btw", "Capture a thought mid-task in one or two calls and triage it to where it belongs — a defect to an issue, durable knowledge to /memorize, an idea to the project's append-only capture file that the /sprint editor step must dispose of"),
-    // Sprint 28g D14: the project declares what it IS before any seat runs,
-    // because every seat's brief opens with these four facts quoted — and a
-    // project that has not declared itself makes every brief say so out loud
-    // rather than letting the seat infer and proceed.
-    ("setup", "Establish what this project is — stack, build system, source roots, and the command that says it is green — prove the green command by running it, and write the declaration every seat's brief quotes"),
-    ("sprint", "Run the two-seat EDITOR+AUDITOR pipeline for a sprint doc and/or its actionable plan — the RAW working doc stays the audit baseline, the CLEAN spec is written for the user, a fresh-context auditor can REFUSE and loops until sign-off, and the user signs off LAST"),
-];
-
-fn utility_body(command: &str) -> &'static str {
-    match command {
-        "memorize" => r#"Bare `/memorize`: find what this session learned that is durable and reusable, ROUTE it, and report. `/memorize <something>`: take exactly that as the candidate and start at step 1.
-
-**EXPECT ZERO.** A session of a million tokens commonly yields nothing storable, and *no candidates* is the right answer far more often than it has been given. The store reached ~2,500 entries; routed against these criteria about fifty survive. Whatever this command was doing, it stored roughly fifty times too much. Never produce an entry because producing one feels like working.
-
-A candidate is **durable** (still true next month), **reusable** (someone not in this session could hit it), and **not already known** — recall it first; if the store or a standing rule already has it, it is not a candidate.
-
-## STEP 1 — the story list, and this is the cheap gate
-
-Before writing anything, print ONE LINE per candidate saying what STORY it is:
-
-    1. the amend quantity is the total, not the remainder — from the rejected order
-    2. a superseded note does not know it was superseded
-    — nothing else worth storing from this session
-
-Then let him look. The expensive correction is the one that arrives after a full entry exists and turns out to be about the wrong thing: in one review session twenty of those landed, and almost every one was visible in a single line. Silence means proceed — this is a chance to redirect, not an approval loop.
-
-## STEP 2 — route it. The store is NOT the default
-
-Ask **when must this fire?** and take the cheapest rung that still fires:
-
-- **hook** — decidable from the artifact, enforceable with no judgement. Propose the diff.
-- **seat check** — fires at a known point (a design review, a spec audit, a checkpoint). Propose the wording, naming the FAILURE SHAPE to refuse rather than the outcome to want.
-- **standing rule** — must hold always and cannot be mechanised. SCARCE: every rule is read on every task forever. Justify the cost or drop a rung.
-- **store** — someone would ask for it, OR it is knowledge applied by judgement that nothing can enforce.
-
-**That last clause matters.** Most knowledge cannot be enforced and that is not a defect in it. You cannot hook *use this pattern*; a reader searches for applicable ones and which to take, or none, is an architecture decision. The store is that knowledge's home, not its consolation prize.
-
-A non-store destination produces a PROPOSAL with a diff and waits. Never a silent edit. Name the file.
-
-## STEP 3 — write it, against `docs/story-template.md`
-
-The rules that carry the most weight, so you do not have to open the file for an ordinary entry:
-
-- **Tell it as a case is argued — the Minto triad: Situation → Complication → Solution, and whether it worked.** Each part has a FIELD, so it is queryable rather than buried: `situation:` (the setting and task), `cause:` (the COMPLICATION — the diagnosis the solution addresses; `complication:` is the same key), the claim + cure (the solution), `verdict:` (worked / failed_avoid / unproven). The cause is NOT the symptom: a symptom is the observable (a fast heartbeat), the cause is the problem behind it (running / a heart attack / a virus) — one symptom, many causes, and the solution binds to the cause. A story whose cause is missing cannot tell a reader whether it transfers to THEIR problem, and the review seat will list it as repair work.
-- **Quote the claim from the source; do not restate it.** Every factual error in a fold came from paraphrase. Paraphrasing is confined to the situation.
-- **Widen the claim until a reader can no longer answer *is that me?* by inspection, then step back.** *On Alpaca, read the status with a REST GET* is evaluable. *Where acknowledgements go over a websocket with no delivery guarantee, read the status with a GET* is wider and still evaluable — the right rung. *Confirm state before acting* is a tautology that matches everything and helps nobody.
-- **Say the situation out loud.** Dictate it before typing it. If nobody would say the sentence, it is assembly.
-- **Keep the domain's own nouns and its real word.** Point at each noun and name the thing it replaced. *Cleanup pass, in-flight job, the map* were orders, a broker and our record of them.
-- **Keep the incident's numbers OUT of the situation.** 0.28 and forty minutes are evidence for the body.
-- **A principle owes a boundary that NAMES a neighbour and does not TEACH it.** If a reader would act on the paragraph, it is a second entry at a different scope.
-- **The why is a claim too.** It carries its provenance — the source, a document you can name, a measurement you ran, or the literal word *unsourced*. There is no fifth option, and a humbler invented why is still invented. Abstention means writing no why at all.
-- One CLAIM = one entry. A note carrying several claims at several scopes becomes several entries.
-
-## STEP 4 — review it
-
-Call `experience(kind=review, type=…, summary=…, situation=…, verdict=…, details=…, symptoms=[…])`.
-
-It returns what the deterministic gate says and a `prompt`. **Hand that prompt to an agent with NO session context and nothing else** — no background, no explanation, not your reasoning. Read its `VERDICT:` line.
-
-The reader CANNOT check a fact. An entry can be fluent, correctly scoped and false, and it will pass; that is what the provenance rule bounds, not this step.
-
-## STEP 5 — compare, and only one branch reaches him
-
-| you | the reader | what happens |
-|---|---|---|
-| keep | keep | record it. One line reported. |
-| drop | drop | drop it. One line reported. |
-| keep | drop | **ASK HIM** — the one-line story, both verdicts, one question |
-| drop | keep | **ASK HIM** — same |
-
-Two agents agreeing is the common case and costs him nothing. A disagreement is exactly where a human should look, which is why this gate is conditional and therefore affordable.
-
-## STEP 6 — RECORD IT. The store is the store, and it writes the file itself
-
-**Record to the store. Do not write a markdown file by hand.** This instruction is the REVERSE of what stood here until Sprint 28f, and the reversal is the point: the store used to be rebuilt from a file substrate, so a direct record wrote a row nothing could ever put back, and every agent was told to author a file instead. The store now takes a backup before every destructive verb and writes durably, so the database is the truth and the folder is its export.
-
-1. `experience(kind=record, type=…, summary=…, situation=…, verdict=…, details=…, symptoms=[…])`. It lands as a **candidate** — stored, findable, and vouching for nothing yet.
-2. When the cold reader in STEP 4 PASSED it, accept it: `experience(kind=promote, id=<the id>, status=accepted)`. That transition is what moves the row into the lane that vouches for answers.
-3. **The store writes the story file at that moment**, if a stories folder is configured, and stamps the row with the date the review happened. You never write that stamp, and that is deliberate — it is the one field `wipe_and_import`'s gate trusts, and a field a gate trusts must not be written by the thing it gates. Nothing you can do at step 6 can forge it.
-
-**`experience(kind=load, path=…, recursive=true)` is for bringing files IN, never for saving.** It merges — it rewrites rows in place and removes nothing — so it is the right verb for a folder of notes somebody wrote by hand, or for a stories folder restored from git. It is not how you save what you just learned.
-
-**NEVER `wipe_and_import` to add one entry.** That verb rebuilds the whole store from a root and retires every file-derived source the root no longer holds; reaching for it to add ONE file is how a routine save becomes a mass deletion, which is the accident the verb was renamed to make visible.
-
-`lesson` and `failure_mode` are experiences: they owe a `situation` and a `verdict` (`worked` / `failed_avoid` / `unproven`), or the gate refuses them. A `domain_fact` owes NEITHER, and nor does an `api_contract`, a `naming_convention` or a `reference` — they never turned out any way at all, and inventing a verdict for one makes retrieval rank on fiction.
-
-**Project state does not go in the store at all.** A sprint phase, a release announcement, "X is executing" — those are true on the day and false a month later, and nothing retires them. They go to the client's own file memory.
-
-## When a compaction ran without a story list
-
-A compaction is never held for a missing story list. When one ran without it, the hook says so in the new context and names a file. Write STEP 1's story list there: one line per candidate, or the single line `nothing worth storing`. The hook records the file to the discussion lane at the end of a turn and removes it. Nothing is stored in the store by this.
-
-## What the run reports
-
-    ── 2 candidates from this session ──
-    1. the amend quantity is the total, not the remainder
-    2. a superseded note does not know it was superseded
-
-    stored   2  (the reader agreed on both)
-    proposed 1  hook: refuse a commit authored by an agent → hooks/pre-commit
-    asked    0
-
-**Then echo the FULL TEXT of every story you stored — frontmatter and body, not a summary of it.** This command was pressed for months in the belief that it extracted a useful story, while it stored one compressed line; the only reason that could go unnoticed is that its report never showed what went in. A one-line confirmation of a one-line entry looks exactly like a one-line confirmation of a good one. Print each file's path beside its text, so the claim can be checked against the artifact rather than taken.
-
-An empty run reports `no candidates — nothing in this session was durable and reusable`, and stores nothing. That is a good outcome, not a failed one."#,
-        // Single-sourced: the pipeline is far too long to inline, and a second
-        // copy would drift from the one the seats' own process runs.
-        // Single-sourced for the same reason /sprint is: long enough that a
-        // second copy would drift from the file a human reviews.
-        "autocontinue" => include_str!("../../skills/autocontinue.md"),
-        "autocontinue-off" => include_str!("../../skills/autocontinue-off.md"),
-        "brainstorm" => include_str!("../../skills/brainstorm.md"),
-        "btw" => include_str!("../../skills/btw.md"),
-        "setup" => include_str!("../../skills/setup.md"),
-        "sprint" => include_str!("../../skills/sprint.md"),
-        _ => "",
-    }
-}
-
-/// The command's own title. /sprint is a two-seat pipeline, not a one-liner
-/// utility, and its rendered page should not claim otherwise.
-fn utility_title(command: &str) -> &'static str {
-    match command {
-        "autocontinue" => "switch plan-execution mode on",
-        "autocontinue-off" => "switch plan-execution mode off",
-        "brainstorm" => "options, with their trade-offs",
-        "btw" => "capture a thought, mid-task",
-        "setup" => "the project declares what it is",
-        "sprint" => "the two-seat artifact pipeline",
-        _ => "jawata utility",
-    }
-}
-
+///   single-sourced from `commands/sprint.md` and rides the same deploy as the rest.
 fn utility_render(command: &str, description: &str, title_prefix: &str) -> String {
+    let file = crate::command_files::by_word(command);
     format!(
         "{title_prefix}# /{command} — {title}\n\n{description}.\n\n\
          > GENERATED by jawata-studio — do not edit; redeploy to regenerate.\n\n\
          {body}\n",
         title_prefix = title_prefix,
         command = command,
-        title = utility_title(command),
+        title = file.map_or(crate::command_files::DEFAULT_TITLE, |file| file.title()),
         description = description,
-        body = utility_body(command),
+        body = file.map_or("", |file| file.body.as_str()),
     )
 }
 
@@ -880,7 +710,9 @@ pub fn render_conductor_section(seats: &[SeatDefinition], client: &str) -> Vec<S
     // added and the prose would keep announcing the old roster. The counts
     // now come from the arrays themselves, and a test pins that they do.
     let total = EMBEDDED_SEATS.len();
-    let direct = COMMAND_MAP.len() - HIRED_SEATS.len();
+    let direct_seats: Vec<(&str, &str)> =
+        command_seats().into_iter().filter(|(seat_name, _)| !crate::workflow::is_helper(seat_name)).collect();
+    let direct = direct_seats.len();
     let pipeline = PIPELINE_SEATS.len();
     // The helpers the principal hires, each with the word a person may also type for it. Derived
     // from the embedded files in their order, because the old sum (total minus direct) counted
@@ -888,7 +720,7 @@ pub fn render_conductor_section(seats: &[SeatDefinition], client: &str) -> Vec<S
     let hired: Vec<(String, String)> = EMBEDDED_SEATS
         .iter()
         .map(|(file, _)| file.trim_end_matches(".md").to_string())
-        .filter(|name| HIRED_SEATS.contains(&name.as_str()))
+        .filter(|name| crate::workflow::is_helper(name))
         .map(|name| {
             let shown = match command_for(&name) {
                 Some(command) => format!("{name} (`/{command}`)"),
@@ -902,15 +734,12 @@ pub fn render_conductor_section(seats: &[SeatDefinition], client: &str) -> Vec<S
         String::new(),
         format!(
             "jawata ships {total} SEATS. {direct} are direct roles; \
-             {pipeline} live in /sprint; {} are hired helpers you can also call by their word:",
+             {pipeline} live in /sprint; {} are hired helpers, and one with a word of its own also runs when its word is typed:",
             hired.len()
         ),
         String::new(),
     ];
-    for (seat_name, command) in &COMMAND_MAP {
-        if HIRED_SEATS.contains(seat_name) {
-            continue;
-        }
+    for (seat_name, command) in &direct_seats {
         if let Some(seat) = seats.iter().find(|s| s.name == *seat_name) {
             let desc = seat_description(seat);
             lines.push(format!("- {seat_name} (`/{command}`) — {desc}"));
@@ -920,7 +749,7 @@ pub fn render_conductor_section(seats: &[SeatDefinition], client: &str) -> Vec<S
         "- spec-editor + spec-auditor — the /sprint two-seat artifact pipeline".to_string()
     } else {
         format!(
-            "- spec-editor + spec-auditor — the /sprint two-seat artifact pipeline; {}. Each also runs when you type its word",
+            "- spec-editor + spec-auditor — the /sprint two-seat artifact pipeline; {}. A helper shown with a word also runs when you type it",
             by_hirer(&hired)
         )
     });
@@ -950,11 +779,11 @@ pub fn render_conductor_section(seats: &[SeatDefinition], client: &str) -> Vec<S
         // event-detection — that is the fuzzy, hollow mechanism 26a rejected).
         "When each seat fires in the dev process — run it at these points, do not wait to remember:"
             .to_string(),
-        "- architect (`/refactor`) — at the sprint DESIGN step (produces \
+        "- architect (`/architect`) — at the sprint DESIGN step (produces \
          `ARCHITECTURE-<scope>.md`), AND at EVERY checkpoint (a watch-diff of the \
          checkpoint's changes against that architecture: design fix or bandage?)."
             .to_string(),
-        "- test-writer (`/cover`) — at the COVERAGE gate: before a change is called \
+        "- test-writer — at the COVERAGE gate: before a change is called \
          done, if it added behaviour, cover it (`run_tests coverage=true` before/after)."
             .to_string(),
         "- javadoc-writer (`/javadocs`) — at the DOC gate: undocumented public API a \
@@ -1012,6 +841,126 @@ pub fn embedded_seat_definitions() -> Result<Vec<SeatDefinition>, String> {
 mod tests {
     use super::*;
 
+    /// The body of a command file, by its word; empty for a word that has no file.
+    fn command_body(word: &str) -> &'static str {
+        crate::command_files::by_word(word).map_or("", |file| file.body.as_str())
+    }
+
+    /// Stage 2f W4: every seat file and every page a seat with a word renders carries the scratch sentence, so no seat sends
+    /// scratch copies into a checked-out project. The walk counts what it covered, so a walk over nothing cannot pass.
+    #[test]
+    fn every_seat_file_and_every_rendered_seat_skill_carries_the_scratch_sentence() {
+        const SCRATCH: &str = "Scratch copies, git worktrees, clean release copies and downloads go under /tmp, never inside a checked-out project or a folder an editor window opens.";
+        let mut missing_files = Vec::new();
+        let mut missing_pages = Vec::new();
+        let mut walked_seats = 0;
+        let mut walked_pages = 0;
+        for (file, body) in EMBEDDED_SEATS {
+            if !body.contains(SCRATCH) {
+                missing_files.push(file);
+            }
+            let seat = crate::seat_file::parse_seat_definition(body).expect("an embedded seat parses");
+            if command_for(&seat.name).is_none() {
+                continue;
+            }
+            walked_seats += 1;
+            let pages = [
+                ("claude", render_claude_skill(&seat)),
+                ("cursor", render_cursor_command(&seat)),
+                ("antigravity", render_antigravity_skill(&seat)),
+            ];
+            for (client, page) in pages {
+                walked_pages += 1;
+                let page = page.expect("a seat with a word renders a page");
+                if !page.contains(SCRATCH) {
+                    missing_pages.push(format!("{client} {file}"));
+                }
+            }
+        }
+        assert!(
+            missing_files.is_empty() && missing_pages.is_empty(),
+            "seat files lacking the scratch sentence: {missing_files:?}; rendered pages lacking it: {missing_pages:?}"
+        );
+        assert_eq!(EMBEDDED_SEATS.len(), 23, "the walk covers 23 seat files");
+        assert_eq!(walked_seats, 12, "12 seats have a word");
+        assert_eq!(walked_pages, 36, "12 words, 3 clients: 36 pages");
+    }
+
+    /// Stage 2f W2: a word is a file (`seats/*.md` for a seat's own, `commands/*.md` for the rest), never a row of a table in
+    /// the source. The production text of every source file (what comes before its `#[cfg(test)]` + `mod tests`) holds none
+    /// of the names of the deleted tables and tables of words, and conductor.rs holds no `const` array of pairs of string
+    /// slices but the phrase table and the embedded seat files. The names are built from pieces, so that a text search of the
+    /// source for them finds none.
+    #[test]
+    fn no_source_file_holds_a_word_table() {
+        fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap().filter_map(Result::ok) {
+                let path = entry.path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let names = [
+            concat!("COMMAND", "_MAP"),
+            concat!("CHAT_ONLY", "_COMMANDS"),
+            concat!("UTILITY", "_MAP"),
+            concat!("TYPED", "_SKILLS"),
+            concat!("utility", "_body"),
+            concat!("utility", "_title"),
+        ];
+        let tests_mark = concat!("#[cfg(test)]\n", "mod tests");
+        let allowed_tables = [concat!("PHRASE", "_MAP"), concat!("EMBEDDED", "_SEATS")];
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        files.sort();
+        assert!(files.len() > 20, "control: the sweep found the source files, {} of them", files.len());
+        let mut hits: Vec<String> = Vec::new();
+        for file in &files {
+            let text = fs::read_to_string(file).unwrap();
+            let production = text.split(tests_mark).next().unwrap();
+            let shown = file.strip_prefix(&src).unwrap().display().to_string();
+            for (number, line) in production.lines().enumerate() {
+                for name in names {
+                    if line.contains(name) {
+                        hits.push(format!("{shown}:{}: {name}", number + 1));
+                    }
+                }
+                let declares_const = line.trim_start().starts_with("pub const ") || line.trim_start().starts_with("const ");
+                let is_pair_table = declares_const && line.contains(": [(&str, &str);");
+                if shown == "conductor.rs" && is_pair_table && !allowed_tables.iter().any(|table| line.contains(table)) {
+                    hits.push(format!("{shown}:{}: a const array of pairs of strings ({})", number + 1, line.trim()));
+                }
+            }
+        }
+        assert!(hits.is_empty(), "the source holds word tables:\n{}", hits.join("\n"));
+    }
+
+    /// Stage 2f W2: the folder of the typed skills holds exactly the command files that have no `clients:` key, each in the format
+    /// the engine lists them by: `---\nname: W\npurpose: P\n---\nBODY\n`.
+    #[test]
+    fn the_typed_skills_folder_holds_exactly_the_files_without_a_clients_key() {
+        let root = TestDir::new("typed-skills-folder");
+        let seats_dir = root.child("seats");
+        materialize_seats(&seats_dir).unwrap();
+        let skills = typed_skills_dir(&seats_dir);
+        let mut names: Vec<String> =
+            fs::read_dir(&skills).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["brainstorm.md", "cover.md", "memorize.md", "refactor.md", "setup.md", "sprint.md"]);
+        let mut materialized: Vec<String> = crate::command_files::materialized().iter().map(|f| format!("{}.md", f.name)).collect();
+        materialized.sort();
+        assert_eq!(names, materialized, "the folder holds the files of command_files::materialized()");
+        for word in ["brainstorm", "cover", "memorize", "refactor", "setup", "sprint"] {
+            let file = crate::command_files::by_word(word).expect("a command file");
+            let expected = format!("---\nname: {word}\npurpose: {}\n---\n{}\n", file.purpose, file.body);
+            assert_eq!(fs::read_to_string(skills.join(format!("{word}.md"))).unwrap(), expected, "{word}.md");
+        }
+    }
+
     /// The instrument discipline is derived from the seat's own `tools` list, not from its `kind`:
     /// a seat with a non-empty list gets the variant that names its tools, and a seat with an empty
     /// list gets the variant that names none, whatever its old kind says.
@@ -1046,52 +995,157 @@ mod tests {
     }
 
     /// 28h S9 (`seatCommand`): the engine shows the command a person types for a hired seat, and it reads it from the
-    /// seat file's `command:` key. The studio's table of commands must be that same word, or the panel and the
-    /// command picker would name one seat two ways: every row of the table is a key in its seat file, and every seat
-    /// file that names a command is a row of the table.
+    /// seat file's `command:` key. Stage 2f W2: the studio reads the same key, so there is no second table to hold equal.
+    /// Stage 2f W3: twelve seats have a word, and these are they; the other eleven have none.
     #[test]
-    fn the_command_table_is_the_seat_files_own_command_key() {
-        for (seat, command) in COMMAND_MAP {
+    fn the_command_of_a_seat_is_the_seat_files_own_command_key() {
+        let twelve = [
+            ("main", "main"),
+            ("architect", "architect"),
+            ("release-manager", "release-manager"),
+            ("consultant", "consult"),
+            ("debugger", "debug"),
+            ("profiler", "profile"),
+            ("javadoc-writer", "javadocs"),
+            ("ux", "ux"),
+            ("review", "review"),
+            ("report", "report"),
+            ("rottenmeier", "rottenmeier"),
+            ("observer", "observer"),
+        ];
+        for (seat, word) in twelve {
+            assert_eq!(command_for(seat), Some(word), "{seat}");
+            assert_eq!(chat_command_for(seat), Some(word), "{seat}");
+        }
+        for seat in [
+            "pm", "chief-engineer", "test-manager", "test-writer", "cataloguer", "developer", "senior-developer", "tester",
+            "spec-editor", "spec-auditor", "btw",
+        ] {
+            assert_eq!(command_for(seat), None, "{seat} has no word");
+            assert_eq!(chat_command_for(seat), None, "{seat} has no word in the chat either");
+        }
+        let with_word = command_seats();
+        assert_eq!(with_word.len(), 12, "exactly the twelve: {with_word:?}");
+        for (seat, command) in &with_word {
             let file = EMBEDDED_SEATS
                 .iter()
                 .find(|(name, _)| *name == format!("{seat}.md"))
                 .map(|(_, body)| *body)
                 .unwrap_or_else(|| panic!("no embedded seat file for {seat}"));
-            assert_eq!(command_key(file).as_deref(), Some(command), "{seat}.md does not carry `command: {command}`");
+            assert_eq!(command_key(file).as_deref(), Some(*command), "{seat}.md does not carry `command: {command}`");
         }
         for (name, body) in EMBEDDED_SEATS {
-            if let Some(command) = command_key(body) {
-                let seat = name.trim_end_matches(".md");
-                assert_eq!(chat_command_for(seat), Some(command.as_str()), "{name} names a command the table does not have");
-            }
-        }
-        for (seat, command) in CHAT_ONLY_COMMANDS {
-            let file = EMBEDDED_SEATS
-                .iter()
-                .find(|(name, _)| *name == format!("{seat}.md"))
-                .map(|(_, body)| *body)
-                .unwrap_or_else(|| panic!("no embedded seat file for {seat}"));
-            assert_eq!(command_key(file).as_deref(), Some(command), "{seat}.md does not carry `command: {command}`");
+            let seat = name.trim_end_matches(".md");
+            assert_eq!(command_key(body).is_some(), command_for(seat).is_some(), "{name}: a command key and a word go together");
         }
     }
 
-    /// The chat word of a seat with no deployed command is the chat-only word; a seat with a deployed command keeps it.
+    /// Stage 2f W3: the seat files no longer carry the `typed:` line (the parser still accepts one in a person's own copy).
     #[test]
-    fn chat_command_for_answers_the_chat_only_word_and_the_deployed_word() {
-        assert_eq!(chat_command_for("release-manager"), Some("release"));
-        assert_eq!(command_for("release-manager"), None);
-        assert_eq!(chat_command_for("pm"), command_for("pm"));
-        assert_eq!(chat_command_for("pm"), Some("pm"));
+    fn no_embedded_seat_file_has_a_typed_line() {
+        for (name, body) in EMBEDDED_SEATS {
+            let frontmatter: Vec<&str> = body.lines().skip(1).take_while(|line| *line != "---").collect();
+            assert!(!frontmatter.iter().any(|line| line.starts_with("typed:")), "{name} still carries a `typed:` line");
+        }
     }
 
-    /// The chat-only word is in no deployed row, so the deploy's loops over COMMAND_MAP never write or retire it.
+    /// The release manager's text names the word that opens its order, the word that only hires it, and his attribution skill
+    /// under its new name.
+    #[test]
+    fn the_release_managers_text_names_release_audit_and_the_two_words() {
+        let text = EMBEDDED_SEATS.iter().find(|(name, _)| *name == "release-manager.md").map(|(_, body)| *body).expect("embedded");
+        assert!(text.contains("release-audit"), "the attribution skill's new name");
+        assert!(text.contains("`/release-manager`") && text.contains("`/release`"), "both words");
+    }
+
+    /// The chat word and the deployed word of a seat are one: the seat file's `command:`; a seat without it has neither.
+    #[test]
+    fn chat_command_for_and_command_for_agree_on_every_seat() {
+        assert_eq!(chat_command_for("release-manager"), Some("release-manager"));
+        assert_eq!(command_for("release-manager"), Some("release-manager"));
+        assert_eq!(chat_command_for("pm"), None);
+        assert_eq!(command_for("pm"), None);
+        assert_eq!(chat_command_for("architect"), command_for("architect"));
+    }
+
+    /// `release` is a command file of the chat that opens the release manager's order (`clients: chat`): the deploy never writes
+    /// or retires it, and no seat's word is `release`.
     #[test]
     fn the_chat_only_word_is_in_no_deployed_row() {
-        assert!(CHAT_ONLY_COMMANDS.iter().any(|(seat, word)| *seat == "release-manager" && *word == "release"));
-        for (seat, word) in CHAT_ONLY_COMMANDS {
-            assert!(COMMAND_MAP.iter().all(|(_, command)| *command != word), "{word} is a deployed row");
-            assert!(COMMAND_MAP.iter().all(|(name, _)| *name != seat), "{seat} is a deployed seat");
+        let release = crate::command_files::by_word("release").expect("the release command file");
+        assert_eq!(release.clients.as_deref(), Some("chat"));
+        assert!(crate::command_files::deployed().iter().all(|file| file.name != "release"), "release is a deployed word");
+        assert!(command_seats().iter().all(|(_, command)| *command != "release"));
+    }
+
+    /// Whether `text` names `word` as a typed word: a slash before it that follows a blank, an opening bracket, a backquote or a
+    /// quote, and after it a blank, a closing bracket, a backquote, a quote, a full stop, a comma, a semicolon or a colon.
+    /// A path such as `/pm.md` or `jawata/pm` is not a typed word.
+    fn names_typed_word(text: &str, word: &str) -> bool {
+        let needle = format!("/{word}");
+        text.match_indices(&needle).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + needle.len()..].chars().next();
+            let before_ok = before.is_none_or(|c| c.is_whitespace() || "([`\"'".contains(c));
+            let after_ok = after.is_none_or(|c| c.is_whitespace() || ")]`\"'.,;:".contains(c));
+            // `.md` and `.` followed by a letter are file names: a full stop only closes a sentence when a blank or the end follows it.
+            let after_dot_name = after == Some('.') && text[at + needle.len() + 1..].chars().next().is_some_and(|c| c.is_alphanumeric());
+            before_ok && after_ok && !after_dot_name
+        })
+    }
+
+    #[test]
+    fn the_matcher_of_typed_words_reads_the_rule_it_is_given() {
+        assert!(names_typed_word("type `/pm` now", "pm"));
+        assert!(names_typed_word("(/pm)", "pm"));
+        assert!(names_typed_word("say /pm.", "pm"));
+        assert!(!names_typed_word("seats/pm.md", "pm"));
+        assert!(!names_typed_word("jawata/pm", "pm"));
+        assert!(!names_typed_word("a /pm.md file", "pm"));
+        assert!(!names_typed_word("the /pmx word", "pm"));
+    }
+
+    /// Stage 2f W3: no embedded seat text, no rendered roster and no deployed page names a word that is gone as a typed word.
+    #[test]
+    fn no_shipped_text_names_a_retired_word_as_a_typed_word() {
+        let retired = ["catalogue", "chief-engineer", "test-manager", "pm"];
+        let mut hits: Vec<String> = Vec::new();
+        let mut check = |what: &str, text: &str| {
+            for word in retired {
+                if names_typed_word(text, word) {
+                    hits.push(format!("{what} names /{word}"));
+                }
+            }
+        };
+        for (name, body) in EMBEDDED_SEATS {
+            check(&format!("seats/{name}"), body);
         }
+        let definitions = seats();
+        for client in ["claude", "cursor", "antigravity", "intellij"] {
+            check(&format!("the roster of {client}"), &render_conductor_section(&definitions, client).join("\n"));
+        }
+        check("the phrase table", &render_phrase_table(&definitions));
+        for seat in &definitions {
+            for (channel, page) in [
+                ("claude", render_claude_skill(seat)),
+                ("cursor", render_cursor_command(seat)),
+                ("antigravity", render_antigravity_skill(seat)),
+            ] {
+                if let Some(page) = page {
+                    check(&format!("the {channel} page of {}", seat.name), &page);
+                }
+            }
+        }
+        for file in crate::command_files::deployed() {
+            for (channel, page) in [
+                ("claude", render_claude_utility(&file.name, &file.purpose)),
+                ("cursor", render_cursor_utility(&file.name, &file.purpose)),
+                ("antigravity", render_antigravity_utility(&file.name, &file.purpose)),
+            ] {
+                check(&format!("the {channel} page of /{}", file.name), &page);
+            }
+        }
+        assert!(hits.is_empty(), "retired words still named as typed words:\n{}", hits.join("\n"));
     }
 
     /// 28g D23: the plan auditor checks the wire, not the part. The clause lives in two
@@ -1104,7 +1158,7 @@ mod tests {
             .find(|(name, _)| *name == "spec-auditor.md")
             .map(|(_, body)| *body)
             .expect("the spec-auditor seat is embedded");
-        let skill = include_str!("../../skills/sprint.md");
+        let skill = include_str!("../../commands/sprint.md");
         for (what, text) in [("seat", seat), ("skill", skill)] {
             for needle in [
                 "STAGE GATES CHECK THE WIRE, NOT THE PART",
@@ -1193,7 +1247,7 @@ mod tests {
     /// This asserts the RELATIONSHIPS instead, so a new seat needs no edit
     /// here and a seat that is only half-registered fails the build:
     ///  - every `seats/*.md` on disk is embedded (by NAME, not by count);
-    ///  - every COMMAND_MAP row names an embedded seat and renders into the
+    ///  - every seat that has a word names an embedded seat file and renders into the
     ///    deployed command list;
     ///  - the generated prose's counts are the arrays', not typed beside them.
     /// NO SHIPPED TEXT TELLS AN AGENT TO REBUILD THE STORE FROM FILES.
@@ -1221,8 +1275,8 @@ mod tests {
                 offenders.push(format!("seats/{name}"));
             }
         }
-        for (command, _) in UTILITY_MAP {
-            let body = utility_body(command);
+        for file in crate::command_files::all() {
+            let (command, body) = (file.name.as_str(), file.body.as_str());
             if body.contains("reseed") {
                 offenders.push(format!("/{command}"));
             }
@@ -1242,7 +1296,7 @@ mod tests {
     /// half the plan asks for: the substrate rule instructs `load`.
     #[test]
     fn the_substrate_rule_instructs_load() {
-        let memorize = utility_body("memorize");
+        let memorize = command_body("memorize");
         assert!(
             memorize.contains("kind=load"),
             "/memorize must name `load` as the way files are brought IN — without it the \
@@ -1292,7 +1346,7 @@ mod tests {
             // substrings of itself — a tautology, about a value production never
             // produces for those two seats. It passed, and it made the gap look
             // covered. Worse, the comment above claimed their copy "reaches a reader
-            // through the `/sprint` skill": measured, `skills/sprint.md` contains ZERO
+            // through the `/sprint` skill": measured, `commands/sprint.md` contains ZERO
             // occurrences of "Instrument discipline", and no seat FILE contains one
             // either — the paragraph exists only at render time.
             //
@@ -1322,7 +1376,7 @@ mod tests {
                             .filter_map(|(_, b)| crate::seat_file::parse_seat_definition(b).ok())
                             .filter(|s| command_for(&s.name).is_none())
                             .count(),
-                        EMBEDDED_SEATS.len() - COMMAND_MAP.len(),
+                        EMBEDDED_SEATS.len() - command_seats().len(),
                         "the seats that live inside /sprint and render no command of their \
                          own. DERIVED, and NOT a tautology: the left side parses every seat \
                          body and asks command_for, the right side reads two array lengths, \
@@ -1494,7 +1548,7 @@ mod tests {
     /// nobody's word), and the way back into the ordinary steps (a second declaration format).
     #[test]
     fn setup_can_start_a_project_but_only_in_an_empty_folder_and_proves_it_green() {
-        let setup = utility_body("setup");
+        let setup = command_body("setup");
         assert!(setup.contains("NEW PROJECT mode"), "/setup has no new-project mode");
         for clause in [
             "Only an empty folder",
@@ -1523,22 +1577,22 @@ mod tests {
     /// the orchestrator and an auditor that never asks, or the reverse.
     #[test]
     fn btw_ships_beside_brainstorm_and_its_capture_file_has_a_reader() {
-        let commands: Vec<&str> = UTILITY_MAP.iter().map(|(c, _)| *c).collect();
+        let commands: Vec<&str> = crate::command_files::deployed().iter().map(|file| file.name.as_str()).collect();
         for needed in ["btw", "brainstorm"] {
             assert!(
                 commands.contains(&needed),
-                "/{needed} does not ship; UTILITY_MAP holds {commands:?}"
+                "/{needed} does not ship; the deployed command files are {commands:?}"
             );
             assert!(
-                !utility_body(needed).is_empty(),
+                !command_body(needed).is_empty(),
                 "/{needed} ships with an empty body"
             );
         }
 
         // TWO, not one: each must say what the other is for, or a later reader
         // merges them and the capture inherits the brainstorm's cost.
-        let btw = utility_body("btw");
-        let brainstorm = utility_body("brainstorm");
+        let btw = command_body("btw");
+        let brainstorm = command_body("brainstorm");
         assert!(
             btw.contains("INTERJECTION") && brainstorm.contains("opposite way from `/btw`"),
             "the two commands do not distinguish themselves from each other"
@@ -1556,7 +1610,7 @@ mod tests {
         );
 
         // THE READER, AND THE MOMENT IT FIRES — in both copies of the rule.
-        let sprint = utility_body("sprint");
+        let sprint = command_body("sprint");
         assert!(
             sprint.contains("<plans folder>/btw/<project>.md"),
             "the /sprint editor step does not read the capture file, so nothing consumes \
@@ -1721,7 +1775,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 rendered.len(),
-                COMMAND_MAP.len(),
+                command_seats().len(),
                 "{channel}: every seat that declares a command must render one \
                  (spec-editor and spec-auditor live inside /sprint and declare none). \
                  DERIVED, and NOT a tautology: the left side is what the RENDERER \
@@ -2298,7 +2352,7 @@ mod tests {
 
         // A command may only name a seat that actually exists…
         let definitions = seats();
-        for (seat_name, command) in COMMAND_MAP {
+        for (seat_name, command) in command_seats() {
             assert!(
                 definitions.iter().any(|s| s.name == seat_name),
                 "/{command} maps to seat '{seat_name}', which is not an embedded seat"
@@ -2306,9 +2360,9 @@ mod tests {
         }
         // …and every command actually renders into the deployed list.
         let rendered = render_conductor_section(&definitions, "claude").join("\n");
-        for (seat_name, command) in COMMAND_MAP {
+        for (seat_name, command) in command_seats() {
             // A direct role has a line of its own; a hired helper is named with its word on the one shared line.
-            let shown = if HIRED_SEATS.contains(&seat_name) {
+            let shown = if crate::workflow::is_helper(seat_name) {
                 format!("{seat_name} (`/{command}`)")
             } else {
                 format!("- {seat_name} (`/{command}`)")
@@ -2326,7 +2380,7 @@ mod tests {
             "the generated prose must count the seats it actually ships:\n{rendered}"
         );
         assert!(
-            rendered.contains(&format!("{} are direct roles", COMMAND_MAP.len() - HIRED_SEATS.len())),
+            rendered.contains(&format!("{} are direct roles", command_seats().iter().filter(|(seat, _)| !crate::workflow::is_helper(seat)).count())),
             "the generated prose must count the direct roles it actually renders:\n{rendered}"
         );
 
@@ -2343,7 +2397,7 @@ mod tests {
         let definitions = seats();
         let roster = render_conductor_section(&definitions, "claude").join("\n");
         let phrases = render_phrase_table(&definitions);
-        for (seat_name, command) in COMMAND_MAP {
+        for (seat_name, command) in command_seats() {
             let seat = definitions.iter().find(|s| s.name == seat_name).expect("embedded");
             let purpose = seat.purpose.trim();
             let first = purpose.split(". ").next().unwrap();
@@ -2351,7 +2405,7 @@ mod tests {
             let skill = render_claude_skill(seat).unwrap();
             let line = skill.lines().find(|l| l.starts_with("description:")).unwrap();
             assert!(line.contains(first), "{seat_name}: the picker reads its purpose: {line}");
-            if HIRED_SEATS.contains(&seat_name) {
+            if crate::workflow::is_helper(seat_name) {
                 // The helpers share one line, which names each with its word and carries no purposes: the block sits in every
                 // session's context under a line budget. Their purpose is in the picker line checked above.
                 assert!(roster.contains(&format!("{seat_name} (`/{command}`)")), "{seat_name}: named with its word:\n{roster}");
@@ -2361,7 +2415,7 @@ mod tests {
                     "{seat_name}: the roster line is its purpose:\n{roster}"
                 );
             }
-            if PHRASE_MAP.iter().any(|(_, c)| *c == command) {
+            if PHRASE_MAP.iter().any(|(_, seat)| *seat == seat_name) {
                 assert!(phrases.contains(first), "{seat_name}: and so is its phrase row");
             }
         }
@@ -2471,27 +2525,33 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("11 are direct roles; 2 live in /sprint; 5 are hired helpers you can also call by their word"),
+            rendered.contains("10 are direct roles; 2 live in /sprint; 5 are hired helpers, and one with a word of its own also runs when its word is typed"),
             "{rendered}"
         );
         // 28h z73: who hires whom is the engine's tree, never "the principal" for all four; the old sentence told a principal to hire the
         // test manager, which the engine refuses.
         assert!(
             rendered.contains(
-                "hired by main: consultant (`/consult`) + pm (`/pm`); hired by pm: chief-engineer (`/chief-engineer`) + test-manager (`/test-manager`); \
-                 hired by no seat: observer (`/observer`). Each also runs when you type its word"
+                "hired by main: consultant (`/consult`) + pm; hired by pm: chief-engineer + test-manager; \
+                 hired by no seat: observer (`/observer`). A helper shown with a word also runs when you type it"
             ),
             "{rendered}"
         );
         assert!(!rendered.contains("hired by the principal"), "{rendered}");
         assert_eq!(
-            COMMAND_MAP.len() + PIPELINE_SEATS.len() + ["developer", "senior-developer", "btw", "tester", "release-manager"].len(),
+            command_seats().len()
+                + PIPELINE_SEATS.len()
+                + ["pm", "chief-engineer", "test-manager", "test-writer", "cataloguer", "developer", "senior-developer", "tester", "btw"].len(),
             EMBEDDED_SEATS.len(),
-            "every embedded seat is typed, in the pipeline, or one of the five no person types (release-manager has no mapped command: the pm decided it ships without one while the person's own `release` command exists) — none uncounted; the hired helpers are typed too"
+            "every embedded seat has a word, is in the pipeline, or is one of the nine no person types — none uncounted"
         );
         assert!(
-            HIRED_SEATS.iter().all(|seat| command_for(seat).is_some()),
-            "a hired helper without a word of its own could not be called, which is the ruling this list carries out"
+            ["consultant", "observer"].iter().all(|seat| command_for(seat).is_some()),
+            "the hired helpers a person may call have a word of their own"
+        );
+        assert!(
+            ["pm", "chief-engineer", "test-manager"].iter().all(|seat| command_for(seat).is_none()),
+            "the other hired helpers have none since stage 2f, and the roster names them plainly"
         );
         assert_eq!(
             rendered.lines().filter(|line| line.starts_with("- pm") || line.starts_with("- chief-engineer")).count(),
@@ -2603,18 +2663,20 @@ mod tests {
     /// in a different module and a mismatch is a skill Cursor silently ignores.
     #[test]
     fn cursor_command_embeds_contract_and_stance() {
-        let seat = seats().into_iter().find(|s| s.name == "test-writer").unwrap();
+        let seat = seats().into_iter().find(|s| s.name == "architect").unwrap();
         let cmd = render_cursor_command(&seat).expect("mapped");
-        assert!(cmd.starts_with("---\nname: cover\n"), "{cmd}");
+        assert!(cmd.starts_with("---\nname: architect\n"), "{cmd}");
         assert!(cmd.contains("description: \""), "Cursor requires a description");
         assert!(
             cmd.contains("disable-model-invocation: true"),
             "a seat is invoked deliberately, which is what Cursor's own converter              records for a command"
         );
-        assert!(cmd.contains("# /cover — the jawata test-writer seat"));
+        assert!(cmd.contains("# /architect — the jawata architect seat"));
         assert!(cmd.contains("1. DETECT") && cmd.contains("4. PROPOSE"));
+        let test_writer = seats().into_iter().find(|s| s.name == "test-writer").unwrap();
+        assert!(render_cursor_command(&test_writer).is_none(), "test-writer has no word, so no command page");
         assert!(
-            cmd.contains("coverage_mutation"),
+            lane1_contract(&test_writer, "cover").contains("coverage_mutation"),
             "tests gate named for the tests-gated seat"
         );
         assert!(cmd.contains(&seat.stance), "stance embedded verbatim");
@@ -2663,8 +2725,8 @@ mod tests {
     fn antigravity_skill_has_frontmatter_contract_and_stance() {
         let seat = seats().into_iter().find(|s| s.name == "architect").unwrap();
         let wf = render_antigravity_skill(&seat).expect("mapped");
-        assert!(wf.starts_with("---\nname: refactor\ndescription: \""), "frontmatter name and description first");
-        assert!(wf.contains("# /refactor"), "slash name in title");
+        assert!(wf.starts_with("---\nname: architect\ndescription: \""), "frontmatter name and description first");
+        assert!(wf.contains("# /architect"), "slash name in title");
         assert!(wf.contains("1. DETECT") && wf.contains("4. PROPOSE"));
         assert!(wf.contains(&seat.stance), "stance embedded verbatim");
     }
@@ -2748,13 +2810,13 @@ mod tests {
             .into_iter()
             .find(|s| s.name == "cataloguer")
             .expect("the cataloguer seat must be embedded");
-        let cmd = render_claude_skill(&seat).expect("cataloguer maps to a command");
-
-        assert!(cmd.contains("name: catalogue"), "the slash name is catalogue:\n{cmd}");
+        // Design ARCHITECTURE-28h-bugfixes-2f.md section 7 line 199 ("no word for ... cataloguer") and line 230 ("`catalogue` ... which have no word any more"):
+        // the cataloguer is a hired helper, nothing a person types, so no command page is rendered for it.
+        assert!(command_for("cataloguer").is_none(), "the cataloguer has no word of its own any more");
+        assert!(render_claude_skill(&seat).is_none(), "so no command page is rendered from its seat");
         assert!(
-            cmd.contains(&seat.stance),
-            "the seat's stance is embedded VERBATIM — a paraphrase is a second copy that \
-             drifts from the file it came from"
+            command_seats().iter().all(|(_, word)| *word != "catalogue"),
+            "and no seat carries the word catalogue"
         );
         assert!(
             seat.stance.contains("Parses a compilation unit."),
@@ -2772,9 +2834,10 @@ mod tests {
     #[test]
     fn phrase_table_covers_every_command() {
         let table = render_phrase_table(&seats());
-        for (seat_name, command) in COMMAND_MAP {
-            if HIRED_SEATS.contains(&seat_name) {
+        for (seat_name, command) in command_seats() {
+            if crate::workflow::is_helper(seat_name) || seat_name == "release-manager" {
                 // A helper the principal hires has no plain-words way in: nobody says "adopt the worker"; its word is typed.
+                // The release manager's way in is the typed `release` that opens its order, not a phrase.
                 continue;
             }
             assert!(
@@ -2782,10 +2845,11 @@ mod tests {
                 "/{command}'s seat in the table:\n{table}"
             );
         }
+        assert_eq!(PHRASE_MAP.len(), 11, "the eleven phrases");
         assert_eq!(
             table.lines().count(),
             2 + PHRASE_MAP.len(),
-            "header + one row per phrase, nothing more"
+            "header + one row per phrase, nothing more:\n{table}"
         );
     }
 

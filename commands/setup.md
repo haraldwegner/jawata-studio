@@ -1,3 +1,9 @@
+---
+name: setup
+kind: skill
+purpose: Establish what this project is — stack, build system, source roots, and the command that says it is green — prove the green command by running it, and write the declaration every seat's brief quotes
+title: the project declares what it is
+---
 Bare `/setup`: establish what THIS project is, confirm it with the human, and write
 `jawata-project.md` at the project's root. `/setup <path>`: the same, for the project at
 that path.

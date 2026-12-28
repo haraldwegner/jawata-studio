@@ -128,12 +128,12 @@ pub fn held_utilities(running: Option<&BTreeSet<String>>) -> Vec<HeldBack> {
         return Vec::new();
     };
     let universe = surface_verbs();
-    crate::conductor::UTILITY_MAP
-        .iter()
-        .filter_map(|(command, description)| {
-            let body = crate::conductor::render_claude_utility(command, description);
+    crate::command_files::deployed()
+        .into_iter()
+        .filter_map(|file| {
+            let body = crate::conductor::render_claude_utility(&file.name, &file.purpose);
             let absent = absent_verbs(&body, &universe, running);
-            (!absent.is_empty()).then(|| HeldBack { name: (*command).to_string(), absent })
+            (!absent.is_empty()).then(|| HeldBack { name: file.name.clone(), absent })
         })
         .collect()
 }
@@ -267,7 +267,7 @@ mod tests {
         let memorize = held.iter().find(|h| h.name == "memorize").unwrap_or_else(|| panic!("memorize is held: {held:?}"));
         assert_eq!(memorize.absent, vec!["experience".to_string()]);
         assert!(
-            held.len() < crate::conductor::UTILITY_MAP.len(),
+            held.len() < crate::command_files::deployed().len(),
             "control: a utility that names no missing verb is not held: {held:?}"
         );
         assert!(held_utilities(Some(&surface_verbs())).is_empty(), "control: an engine offering everything holds none");

@@ -1,3 +1,9 @@
+---
+name: sprint
+kind: command
+purpose: Run the two-seat EDITOR+AUDITOR pipeline for a sprint doc and/or its actionable plan — the RAW working doc stays the audit baseline, the CLEAN spec is written for the user, a fresh-context auditor can REFUSE and loops until sign-off, and the user signs off LAST
+title: the two-seat artifact pipeline
+---
 You produce a SPRINT SPEC and/or an ACTIONABLE PLAN through two separated roles and a
 **gated audit LOOP**. The user signs off **last** — after the auditor. Shaping failures:
 the 2026-07-09 goja-rebrand scope-drop (an advisory audit certified a quiet scope

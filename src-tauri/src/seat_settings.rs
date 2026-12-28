@@ -393,7 +393,7 @@ pub fn reset_to_shipped(seats_dir: &Path, seat_name: &str) -> Result<(), String>
 // ===========================================================================
 
 /// One row of the seats view. Everything here is READ — from the seat's own file, from
-/// `COMMAND_MAP`, from the settings sidecar — and nothing is carried as a copy, so a seat
+/// the seat file's `command:`, from the settings sidecar — and nothing is carried as a copy, so a seat
 /// whose model or purpose change makes the row change with it.
 ///
 /// ONLY WHAT A PERSON DECIDES WITH. Harald, 2026-10-12, on the 4.4.0 view: *"What could be
@@ -406,7 +406,7 @@ pub fn reset_to_shipped(seats_dir: &Path, seat_name: &str) -> Result<(), String>
 #[serde(rename_all = "camelCase")]
 pub struct SeatRow {
     pub name: String,
-    /// The command a person types, with its slash (`/refactor`), when the seat has one. His
+    /// The command a person types, with its slash (`/architect`), when the seat has one. His
     /// words: *"The seats' name is not architect but "/refactor" and this info is mandatory"*.
     pub command: Option<String>,
     /// True for the seats that run inside `/sprint` rather than on a command of their own.
@@ -1061,40 +1061,42 @@ mod tests {
         assert!(!architect.purpose.is_empty() && !architect.fires.is_empty());
         assert!(architect.enabled && !architect.customised);
 
-        // The command a person types is carried with its slash, read from COMMAND_MAP — the
+        // The command a person types is carried with its slash, read from the seat file's `command:` — the
         // seat's NAME is not what anyone types.
-        assert_eq!(architect.command.as_deref(), Some("/refactor"));
+        assert_eq!(architect.command.as_deref(), Some("/architect"));
         assert!(!architect.pipeline);
-        // A /sprint seat has no command and says where it runs instead; a hired helper has a word of its own, since a
-        // person may call the project manager directly (his ruling of 2026-11-05).
+        // A /sprint seat has no command and says where it runs instead; a hired helper may have a word of its own (the
+        // consultant's `/consult`, his ruling of 2026-11-05), and the project manager has none since stage 2f.
         let auditor = view.seats.iter().find(|s| s.name == "spec-auditor").unwrap();
         assert!(auditor.command.is_none() && auditor.pipeline);
         let pm = view.seats.iter().find(|s| s.name == "pm").unwrap();
-        assert_eq!(pm.command.as_deref(), Some("/pm"));
-        assert!(!pm.pipeline);
+        assert!(pm.command.is_none() && !pm.pipeline);
+        let consultant = view.seats.iter().find(|s| s.name == "consultant").unwrap();
+        assert_eq!(consultant.command.as_deref(), Some("/consult"));
 
-        // A typed seat and a /sprint seat run on the caller's agent when called, a hired helper included now that
-        // it has a word. Old assertion: architect.brain and pm.brain were "claude-code", filled in because the
+        // A typed seat and a /sprint seat run on the caller's agent when called, a hired helper with a word included.
+        // Old assertion: architect.brain and pm.brain were "claude-code", filled in because the
         // file named none. A blank is not a choice, so the row says nothing until the engine's store has one.
-        assert!(architect.runs_in_agent && auditor.runs_in_agent && pm.runs_in_agent);
+        assert!(architect.runs_in_agent && auditor.runs_in_agent && consultant.runs_in_agent && !pm.runs_in_agent);
         assert_eq!(architect.brain, "");
         assert_eq!(pm.brain, "");
         assert!(architect.model.is_none() && pm.model.is_none());
     }
 
-    /// The release manager's word is shown in the view, but it is not a deployed command: not deployable, and it runs in no
-    /// agent. The pm keeps its deployed word and stays deployable.
+    /// Stage 2f W3: the release manager has a word of its own like any seat, `/release-manager`, and it is deployed; the typed
+    /// `/release` is a command file of the chat that opens its order and is no seat's word. The pm has no word and no
+    /// deployed page. (Before W3 this test pinned the opposite: `/release` shown and not deployable.)
     #[test]
-    fn the_view_shows_the_chat_only_word_of_the_release_manager_and_it_is_not_deployed() {
+    fn the_view_shows_the_release_managers_own_word_and_it_is_deployed() {
         let dir = seeded("view-chat-only");
         let view = seats_view(&dir);
         let release = view.seats.iter().find(|s| s.name == "release-manager").unwrap();
-        assert_eq!(release.command.as_deref(), Some("/release"));
-        assert!(!release.deployable, "the release word is not deployed into an agent's folder");
-        assert!(!release.runs_in_agent);
+        assert_eq!(release.command.as_deref(), Some("/release-manager"));
+        assert!(release.deployable, "the release manager's word is deployed like any seat's");
+        assert!(release.runs_in_agent);
         let pm = view.seats.iter().find(|s| s.name == "pm").unwrap();
-        assert_eq!(pm.command.as_deref(), Some("/pm"));
-        assert!(pm.deployable);
+        assert!(pm.command.is_none());
+        assert!(!pm.deployable);
     }
 
     #[test]
