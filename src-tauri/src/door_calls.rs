@@ -65,7 +65,7 @@ pub(crate) mod contract_tests {
     /// version file); `languageVerticals` runs the machine's own `clangd`.
     pub(crate) const UNSAFE: [&str; 3] = ["downloadOrUpdateJawata", "javaStatus", "languageVerticals"];
     /// Fleet calls: run over a manager that holds no project, so no engine process is started.
-    const EMPTIED: [&str; 3] = ["startAllRuntimes", "stopAllRuntimes", "reloadAllRuntimes"];
+    const EMPTIED: [&str; 4] = ["startAllRuntimes", "stopAllRuntimes", "reloadAllRuntimes", "startWorkspaces"];
     /// Calls that would start a real JVM on the fixture's jar (not a jar): what such a JVM's death says depends on whether the OS
     /// reports the closed pipe on the write or on the read, so these run with no jar at all; the manager answers at once, with
     /// no process, the same words in both transports (C3 fix 3b).
@@ -142,6 +142,8 @@ pub(crate) mod contract_tests {
                 crate::commands::start_all_runtimes,
                 crate::commands::stop_all_runtimes,
                 crate::commands::reload_all_runtimes,
+                crate::commands::start_workspaces,
+                crate::commands::fleet_start_running,
                 crate::commands::delete_all_projects,
                 crate::commands::discover_workspace_projects,
                 crate::commands::scan_folder_for_projects,
@@ -188,6 +190,7 @@ pub(crate) mod contract_tests {
             "setWorkspacePlansFolder" => json!({ "workspaceName": "alpha-ws", "folder": format!("{dir}/plans") }),
             "setWorkspaceDebuggable" => json!({ "workspaceName": "alpha-ws", "debuggable": true }),
             "deleteWorkspace" => json!({ "workspaceName": "no-such-workspace" }),
+            "startWorkspaces" => json!({ "workspaceNames": [] }),
             "renameProject" => json!({ "input": { "projectId": id, "name": "alpha-2" } }),
             "deleteProject" => json!({ "projectId": "no-such-project" }),
             "discoverWorkspaceProjects" => json!({ "workspaceFile": format!("{dir}/none.code-workspace") }),
@@ -334,15 +337,15 @@ pub(crate) mod contract_tests {
             }
         }
         assert!(differing.is_empty(), "{} call(s) answer differently: {}", differing.len(), differing.join("\n"));
-        assert_eq!(served, 44, "the table serves the 44 names");
-        assert_eq!(compared, 44 - UNSAFE.len(), "every call that is safe to run was compared");
+        assert_eq!(served, 46, "the table serves the 46 names");
+        assert_eq!(compared, 46 - UNSAFE.len(), "every call that is safe to run was compared");
     }
 
     #[test]
     fn door_contract_refuses_every_served_call_without_the_key() {
         let world = world("contract-nokey", false);
         let names = app_table(world.app.handle().clone()).names();
-        assert_eq!(names.len(), 44, "the table serves 44 names");
+        assert_eq!(names.len(), 46, "the table serves 46 names");
         let door = door_over(&world);
         let mut posted = 0;
         for name in &names {
@@ -352,7 +355,7 @@ pub(crate) mod contract_tests {
             assert_eq!(wrong.status().as_u16(), 401, "{name} with a wrong key");
             posted += 1;
         }
-        assert_eq!(posted, 44);
+        assert_eq!(posted, 46);
     }
 
     #[test]
@@ -362,7 +365,7 @@ pub(crate) mod contract_tests {
         served.sort();
         let mut expected: Vec<String> = DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect();
         expected.sort();
-        assert_eq!(served, expected, "exactly the 44 names of DOOR_CALL_NAMES");
+        assert_eq!(served, expected, "exactly the 46 names of DOOR_CALL_NAMES");
         let door = door_over(&world);
         for foreign in ["knowledgeStatus", "setAutostartOnBoot", "getQuitPromptContext"] {
             let answer = client().post(format!("{}/call/{foreign}", door.url)).bearer_auth(&door.key).body("{}").send().expect("an answer");

@@ -228,9 +228,7 @@ pub async fn start_all_runtimes(state: State<'_, AppState>) -> Result<ManagerDas
 /// thread. Asked while a start runs, it joins that start: its workspaces join the running queue and the call returns.
 #[tauri::command]
 pub async fn start_workspaces(state: State<'_, AppState>, workspace_names: Vec<String>) -> Result<ManagerDashboard, String> {
-    let dashboard = state.manager_service.start_workspaces(&workspace_names);
-    crate::request_canary_round();
-    dashboard
+    state.manager_service.start_workspaces_and_ask_canary(&workspace_names)
 }
 
 /// Whether a fleet start runs now (C1.1-4 F4), for the page's busy state and its Start buttons.

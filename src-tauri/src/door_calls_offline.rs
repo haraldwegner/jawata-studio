@@ -18,7 +18,7 @@ mod offline {
     fn door_offline_download_or_update_jawata_answers_equal_through_invoke_and_the_door() {
         refuse_when_a_network_answers("1.1.1.1:443".parse().expect("an address"));
         assert_eq!(UNSAFE, ["downloadOrUpdateJawata", "javaStatus", "languageVerticals"]);
-        assert_eq!(DOOR_CALL_NAMES.len(), 44);
+        assert_eq!(DOOR_CALL_NAMES.len(), 46);
 
         let call = "downloadOrUpdateJawata";
         let body = json!({});

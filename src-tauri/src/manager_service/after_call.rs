@@ -13,6 +13,14 @@ impl ManagerService {
         started
     }
 
+    /// The start of the named workspaces (or the join of the one start running for them), then a canary round.
+    /// Blocks; must never be called from the main thread.
+    pub fn start_workspaces_and_ask_canary(&self, workspace_names: &[String]) -> Result<ManagerDashboard, String> {
+        let started = self.start_workspaces(workspace_names);
+        crate::request_canary_round();
+        started
+    }
+
     /// The fleet stop, then a canary round asked for whatever the stop answered, then the release check started in
     /// the background of the host.
     pub fn stop_all_runtimes_and_ask_canary(&self) -> Result<ManagerDashboard, String> {

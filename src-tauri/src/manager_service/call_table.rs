@@ -6,7 +6,7 @@ use crate::studio_door::CallTable;
 use serde_json::Value;
 
 /// The port name of each call the door serves and the name of the command that serves the same call through `invoke`.
-pub const DOOR_CALL_NAMES: [(&str, &str); 44] = [
+pub const DOOR_CALL_NAMES: [(&str, &str); 46] = [
     ("updateSettings", "update_settings"),
     ("workflowView", "workflow_view"),
     ("getDashboard", "get_dashboard"),
@@ -51,6 +51,8 @@ pub const DOOR_CALL_NAMES: [(&str, &str); 44] = [
     ("languageVerticals", "language_verticals"),
     ("clangdCheck", "clangd_check"),
     ("licenseStatus", "license_status"),
+    ("startWorkspaces", "start_workspaces"),
+    ("fleetStartRunning", "fleet_start_running"),
 ];
 
 /// What the table needs of the application: the manager, and the one call that also needs the application handle.
@@ -190,6 +192,11 @@ impl<A: ManagerAccess> ManagerTable<A> {
             "languageVerticals" => wire(crate::wizard_owners::language_verticals(&crate::wizard_owners::RealMachine)),
             "clangdCheck" => wire(crate::wizard_owners::clangd_check(&crate::wizard_owners::RealMachine)),
             "licenseStatus" => wire(crate::wizard_owners::license_status()),
+            "startWorkspaces" => {
+                let workspace_names: Vec<String> = arg(args, "workspaceNames", call)?;
+                wire(manager.start_workspaces_and_ask_canary(&workspace_names))
+            }
+            "fleetStartRunning" => wire(Ok(manager.fleet_start_running())),
             other => Err(format!("the door has no call `{other}`")),
         }
     }
@@ -229,8 +236,8 @@ mod tests {
     }
 
     #[test]
-    fn names_are_the_44_door_call_names() {
-        assert_eq!(DOOR_CALL_NAMES.len(), 44);
+    fn names_are_the_46_door_call_names() {
+        assert_eq!(DOOR_CALL_NAMES.len(), 46);
         let (table, _) = fresh_table();
         let expected: Vec<String> = DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect();
         assert_eq!(table.names(), expected);
@@ -260,8 +267,20 @@ mod tests {
     }
 
     #[test]
-    fn the_door_table_ends_with_the_four_wizard_calls() {
-        assert_eq!(DOOR_CALL_NAMES.len(), 44);
+    fn the_door_table_ends_with_the_two_fleet_start_calls() {
+        assert_eq!(DOOR_CALL_NAMES.len(), 46);
+        assert_eq!(DOOR_CALL_NAMES.get(44), Some(&("startWorkspaces", "start_workspaces")));
+        assert_eq!(DOOR_CALL_NAMES.get(45), Some(&("fleetStartRunning", "fleet_start_running")));
+    }
+
+    #[test]
+    fn fleet_start_running_is_answered_by_the_manager() {
+        let (table, _) = fresh_table();
+        assert!(matches!(table.call("fleetStartRunning", json!({})), Some(Ok(Value::Bool(false)))));
+    }
+
+    #[test]
+    fn the_door_table_holds_the_four_wizard_calls() {
         assert_eq!(DOOR_CALL_NAMES.get(43), Some(&("licenseStatus", "license_status")));
         assert_eq!(DOOR_CALL_NAMES.get(40), Some(&("javaStatus", "java_status")));
         assert_eq!(DOOR_CALL_NAMES.get(41), Some(&("languageVerticals", "language_verticals")));
