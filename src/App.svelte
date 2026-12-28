@@ -1,4 +1,9 @@
 <script lang="ts">
+  /** The heading and window title; a host names its own (28l U1k, d96046e). The studio app passes none. */
+  export let title = 'jawata-studio';
+  /** Whether the line naming the studio version and the runtime is shown; a host may hide it (28l U5k, db4afca).
+   * The studio app passes none, so the line stays. */
+  export let showStudioLine = true;
   import { onDestroy, onMount } from "svelte";
   import { followEditorTheme } from "./lib/editorTheme";
   import { onEvent as listen } from "./lib/api/port";
@@ -25,6 +30,7 @@
   import { LOGIN_FAILED_EVENT, loginFailures, type LoginFailure } from "./lib/loginFailures";
   import { loadPinned, savePinned } from "./lib/pinnedWorkspaces";
   import { heldButtons } from "./lib/holds";
+  import { visibleError } from "./lib/noEngineBanner.ts";
 
   const appStore = createAppStore();
   let managerAppVersion = "";
@@ -33,7 +39,14 @@
   const MIN_RIGHT_PANEL_WIDTH = 420;
   const SPLITTER_WIDTH = 12;
 
-  let currentView: "dashboard" | "memory" | "field" | "seats" | "workflow" | "settings" | "help" = "dashboard";
+  let currentView: "dashboard" | "memory" | "field" | "seats" | "workflow" | "comments" | "settings" | "help" = "dashboard";
+  /** The seam of a host that shows its own copy of a tab: a host passes a function per tab it draws itself (28l S7a, fb058a8;
+   * comments, c5080ac). The studio app passes none, so every tab keeps its Svelte copy. */
+  export let hostScreens: Partial<Record<"memory" | "field" | "seats" | "workflow" | "comments", (node: HTMLElement) => void | { destroy?: () => void }>> = {};
+  function hostMount(node: HTMLElement, name: "memory" | "field" | "seats" | "workflow" | "comments") {
+    const action = hostScreens[name];
+    return action ? action(node) : undefined;
+  }
   /** Sprint 10 v0.10.4: which workspace the Register Project / Import
    * forms add to. Owned at App.svelte so the Workspaces card and the
    * forms stay in sync. Defaults to the first existing workspace if
@@ -437,7 +450,7 @@
 </script>
 
 <svelte:head>
-  <title>jawata-studio</title>
+  <title>{title}</title>
 </svelte:head>
 
 <svelte:window on:contextmenu={handleGlobalContextMenu} />
@@ -446,8 +459,10 @@
   <header class="hero panel">
     <div class="header-content">
       <div>
-        <h1>jawata-studio</h1>
-        <p class="title-subline muted" title={runtimeSubtitleTitle}>{runtimeSubtitle}</p>
+        <h1>{title}</h1>
+        {#if showStudioLine}
+          <p class="title-subline muted" title={runtimeSubtitleTitle}>{runtimeSubtitle}</p>
+        {/if}
         <p class="title-subline muted">{workspaceSubtitle}</p>
       </div>
       <nav class="nav-tabs">
@@ -486,6 +501,15 @@
         >
           Workflow
         </button>
+        {#if hostScreens.comments}
+          <button
+            class="tab {currentView === 'comments' ? 'active' : ''}"
+            on:click={() => (currentView = 'comments')}
+            type="button"
+          >
+            Comments
+          </button>
+        {/if}
         <button
           class="tab {currentView === 'settings' ? 'active' : ''}"
           on:click={() => (currentView = 'settings')}
@@ -504,9 +528,9 @@
     </div>
   </header>
 
-  {#if $appStore.error}
+  {#if visibleError($appStore.error) !== undefined}
     <div class="banner error">
-      <span>{$appStore.error}</span>
+      <span>{visibleError($appStore.error)}</span>
       <button on:click={() => appStore.clearError()} type="button">Dismiss</button>
     </div>
   {/if}
@@ -668,6 +692,10 @@
         </section>
       {/if}
     </section>
+  {:else if currentView === 'memory' && hostScreens.memory}
+    <section class="dashboard-main">
+      <div use:hostMount={'memory'}></div>
+    </section>
   {:else if currentView === 'memory'}
     <section class="dashboard-main">
       {#if $appStore.settings}
@@ -683,11 +711,19 @@
         </section>
       {/if}
     </section>
+  {:else if currentView === 'field' && hostScreens.field}
+    <section class="dashboard-main">
+      <div use:hostMount={'field'}></div>
+    </section>
   {:else if currentView === 'field'}
     <!-- Sprint 28b (D2/D10): the field view. Passive — it renders the local
          recording and carries the /report tile's two switches. -->
     <section class="dashboard-main">
       <FieldView disabled={held.other} />
+    </section>
+  {:else if currentView === 'seats' && hostScreens.seats}
+    <section class="dashboard-main">
+      <div use:hostMount={'seats'}></div>
     </section>
   {:else if currentView === 'seats'}
     <!-- Sprint 28g (D19/D20): the seats view. A change is written by the view, then the SEAT
@@ -699,6 +735,10 @@
         on:changed={() => appStore.deploySeats()}
       />
     </section>
+  {:else if currentView === 'workflow' && hostScreens.workflow}
+    <section class="dashboard-main">
+      <div use:hostMount={'workflow'}></div>
+    </section>
   {:else if currentView === 'workflow'}
     <!-- Sprint 28h, S18a (D51): who hires whom. Written like a seat setting, then the seat part of
          a deploy runs so the three lines reach the seat files the engine reads. -->
@@ -707,6 +747,10 @@
         disabled={held.other || held.deploy}
         on:changed={() => appStore.deploySeats()}
       />
+    </section>
+  {:else if currentView === 'comments' && hostScreens.comments}
+    <section class="dashboard-main">
+      <div use:hostMount={'comments'}></div>
     </section>
   {:else if currentView === 'help'}
     <section class="dashboard-main">
