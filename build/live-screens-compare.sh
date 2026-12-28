@@ -4,7 +4,7 @@
 # WHY IT EXISTS (sprint 28l, C4 studio piece 3, instruments 2a and 2c). The screen answers of the engine and of the studio
 # are checked against recorded fixtures only by the engine's own tests; this runs both live. It starts the engine jar on a
 # free port with a token (the pattern of build/end-to-end-test.sh), starts the studio binary with --background under a
-# scratch HOME, calls each screen call (the 15 engine calls through the engine's /screens route, the 38 manager calls through
+# scratch HOME, calls each screen call (the 13 engine calls through the engine's /screens route, the 40 manager calls through
 # the studio's /call/<name>; the SKIPPED calls of build/compare-screen-answers.mjs are not called), writes every answer into one answers file, and compares
 # that file by SHAPE with the recorded fixtures (build/compare-screen-answers.mjs). Fixed values are not compared.
 #
@@ -18,9 +18,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CALL_TIMEOUT=60
 ANSWERS=/tmp/live-screens-answers.json
 # The recorded host-only paths (ScreenGroup1MemoryComparisonTest.HOST_ONLY, ScreenGroup2ComparisonTest.HOST_ONLY).
-HOST_ONLY="resolutionStatus:workspace,resolutionStatus:url,engineVersions:workspace,knowledgeStatus:mode,fieldStatus:store.millis,fieldSetSilence:store.millis"
-ENGINE_CALLS="knowledgeStatus experienceVerb resolutionStatus fieldStatus fieldSetSilence seatsView seatChange brainsStatus brainProbe conversationBrains conversationModels engineVersions brainConnect seatConfigSave seatConfigApply"
-MANAGER_CALLS="updateSettings workflowView getDashboard addProject setProjectWorkspace renameWorkspace setWorkspaceMaxHeap setWorkspacePlansFolder setWorkspaceDebuggable deleteWorkspace renameProject deleteProject startAllRuntimes stopAllRuntimes reloadAllRuntimes deleteAllProjects discoverWorkspaceProjects scanFolderForProjects importWorkspaceProjects permissionsView savePermissions redetectMcpClientPaths downloadOrUpdateJawata startRuntime stopRuntime getRuntimeStatus getServicesInventory cleanLogs cleanWorkspaces cleanGeneratedData probeServices deployToAgents deploySeats workspaceReadability eclipseWorkspaces forgetEclipseWorkspace editorUpdatePrompts answerEditorUpdate"
+HOST_ONLY="knowledgeStatus:mode,fieldStatus:store.millis,fieldSetSilence:store.millis"
+ENGINE_CALLS="knowledgeStatus experienceVerb fieldStatus fieldSetSilence seatsView seatChange brainsStatus brainProbe conversationBrains conversationModels brainConnect seatConfigSave seatConfigApply"
+MANAGER_CALLS="updateSettings workflowView getDashboard addProject setProjectWorkspace renameWorkspace setWorkspaceMaxHeap setWorkspacePlansFolder setWorkspaceDebuggable deleteWorkspace renameProject deleteProject startAllRuntimes stopAllRuntimes reloadAllRuntimes deleteAllProjects discoverWorkspaceProjects scanFolderForProjects importWorkspaceProjects permissionsView savePermissions redetectMcpClientPaths downloadOrUpdateJawata startRuntime stopRuntime getRuntimeStatus getServicesInventory cleanLogs cleanWorkspaces cleanGeneratedData probeServices deployToAgents deploySeats workspaceReadability eclipseWorkspaces forgetEclipseWorkspace editorUpdatePrompts answerEditorUpdate resolutionStatus engineVersions"
 
 usage() {
     echo "usage: bash build/live-screens-compare.sh <engine dist folder> <studio binary> <fixtures folder>"
@@ -141,7 +141,7 @@ CONN="c4s-$$"
 curl -sN --max-time 1800 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/screens/events?conn=$CONN" > "$STREAM" 2>/dev/null &
 STREAM_PID=$!
 
-# The 15 engine calls, through /screens. Each POST answers 202; the answer comes on the stream with the same id.
+# The 13 engine calls, through /screens. Each POST answers 202; the answer comes on the stream with the same id.
 n=0
 for name in $ENGINE_CALLS; do
     n=$((n + 1))
@@ -169,7 +169,7 @@ done
 SKIP_TABLE="$("$ROOT/build/with-node.sh" node "$ROOT/build/compare-screen-answers.mjs" --print-skipped)" || { echo "could not read the skipped table" >&2; exit 2; }
 SKIPPED_CALLS="$(printf '%s\n' "$SKIP_TABLE" | cut -f1 | tr '\n' ' ')"
 
-# The 38 manager calls, through the studio's door: POST <url>/call/<name>, the arguments as the JSON body.
+# The 40 manager calls, through the studio's door: POST <url>/call/<name>, the arguments as the JSON body.
 for name in $MANAGER_CALLS; do
     case " $SKIPPED_CALLS " in
         *" $name "*)

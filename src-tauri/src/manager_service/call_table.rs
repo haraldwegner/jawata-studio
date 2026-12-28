@@ -6,7 +6,7 @@ use crate::studio_door::CallTable;
 use serde_json::Value;
 
 /// The port name of each call the door serves and the name of the command that serves the same call through `invoke`.
-pub const DOOR_CALL_NAMES: [(&str, &str); 38] = [
+pub const DOOR_CALL_NAMES: [(&str, &str); 40] = [
     ("updateSettings", "update_settings"),
     ("workflowView", "workflow_view"),
     ("getDashboard", "get_dashboard"),
@@ -45,6 +45,8 @@ pub const DOOR_CALL_NAMES: [(&str, &str); 38] = [
     ("forgetEclipseWorkspace", "forget_eclipse_workspace"),
     ("editorUpdatePrompts", "editor_update_prompts"),
     ("answerEditorUpdate", "answer_editor_update"),
+    ("resolutionStatus", "resolution_status"),
+    ("engineVersions", "engine_versions"),
 ];
 
 /// What the table needs of the application: the manager, and the one call that also needs the application handle.
@@ -178,6 +180,8 @@ impl<A: ManagerAccess> ManagerTable<A> {
                 let update: bool = arg(args, "update", call)?;
                 wire(self.access.answer_editor_update(&id, update))
             }
+            "resolutionStatus" => wire(Ok(manager.resolution_status_view())),
+            "engineVersions" => wire(Ok(manager.engine_versions_view())),
             other => Err(format!("the door has no call `{other}`")),
         }
     }
@@ -217,8 +221,8 @@ mod tests {
     }
 
     #[test]
-    fn names_are_the_38_door_call_names() {
-        assert_eq!(DOOR_CALL_NAMES.len(), 38);
+    fn names_are_the_40_door_call_names() {
+        assert_eq!(DOOR_CALL_NAMES.len(), 40);
         let (table, _) = fresh_table();
         let expected: Vec<String> = DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect();
         assert_eq!(table.names(), expected);

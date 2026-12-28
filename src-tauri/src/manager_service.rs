@@ -1889,17 +1889,30 @@ impl ManagerService {
     /// studio#22: `nudges` is per workspace and `silenced` is NOT — the go-silent
     /// switch is one fact about the machine (Harald, 2026-08-18), so setting it
     /// here RECORDS it in the settings and settles every workspace, including
-    /// ones this caller never named. The `workspace` argument still selects
-    /// whose `nudges` changes, which is why it stays required.
+    /// ones this caller never named. The `workspace` argument names only whose
+    /// `nudges` changes: with no workspace the folder is not looked up, a
+    /// `nudges` value is refused, and a `silenced` value is still recorded.
     pub fn field_set_silence(
         &self,
-        workspace: &str,
+        workspace: Option<&str>,
         nudges: Option<bool>,
         silenced: Option<bool>,
     ) -> Result<crate::field_view::FieldStatus, String> {
-        let dir = self.field_dir_for(workspace)?;
-        if let Some(value) = nudges {
-            crate::field_view::set_nudges(&dir, value)?;
+        match workspace {
+            Some(name) => {
+                let dir = self.field_dir_for(name)?;
+                if let Some(value) = nudges {
+                    crate::field_view::set_nudges(&dir, value)?;
+                }
+            }
+            None => {
+                if nudges.is_some() {
+                    return Err(
+                        "nudges is per workspace: name the workspace whose nudges to set"
+                            .to_string(),
+                    );
+                }
+            }
         }
         // ONE writer for the machine value. Recording it and then also writing
         // this workspace's copy would make the setter a second writer of one
@@ -17417,7 +17430,7 @@ mod tests {
         );
 
         service
-            .field_set_silence("alpha-ws", None, Some(true))
+            .field_set_silence(Some("alpha-ws"), None, Some(true))
             .expect("the tile's own call");
 
         assert!(
@@ -17428,8 +17441,61 @@ mod tests {
         );
 
         // And back, so it is a switch rather than a one-way latch.
-        service.field_set_silence("alpha-ws", None, Some(false)).expect("off");
+        service.field_set_silence(Some("alpha-ws"), None, Some(false)).expect("off");
         assert!(!service.get_settings().field_reminders_silenced);
+    }
+
+    /// With no workspace named, asking to go silent records the switch for the machine, as the tile's call does for
+    /// one workspace; the fan-out over the workspaces is the manager's own, so it needs no name from the caller.
+    #[test]
+    fn field_set_silence_with_no_workspace_records_the_machine_switch() {
+        let dir = unique_tempdir("silence-no-workspace");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        {
+            let mut settings = service.config_store.get_settings();
+            settings.global_runtime_source = crate::config::RuntimeSource::LocalJar {
+                jar_path: display_path(&jar),
+            };
+            service.config_store.write_settings(settings).unwrap();
+        }
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a workspace to fan out over");
+
+        service
+            .field_set_silence(None, None, Some(true))
+            .expect("the switch with no workspace named answers Ok");
+        assert!(
+            service.get_settings().field_reminders_silenced,
+            "the machine switch is recorded when no workspace is named"
+        );
+
+        service.field_set_silence(None, None, Some(false)).expect("off, with no workspace named");
+        assert!(!service.get_settings().field_reminders_silenced);
+    }
+
+    /// With no workspace named, a nudges change has no workspace to be made for: it is refused, the refusal names the
+    /// workspace, and the machine switch is left as it was.
+    #[test]
+    fn field_set_silence_with_no_workspace_and_a_nudges_value_is_refused() {
+        let dir = unique_tempdir("silence-no-workspace-nudges");
+        let service = service_over(&dir);
+        let before = service.get_settings().field_reminders_silenced;
+
+        match service.field_set_silence(None, Some(true), None) {
+            Err(message) => assert!(
+                format!("{message:?}").contains("workspace"),
+                "the refusal names the workspace: {message:?}"
+            ),
+            Ok(_) => panic!("a nudges value with no workspace named must be refused"),
+        }
+        assert_eq!(service.get_settings().field_reminders_silenced, before, "the switch is unchanged");
     }
 
     /// studio#44: Cursor's seats moved to the location its own documentation

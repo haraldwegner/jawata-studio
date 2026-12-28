@@ -70,7 +70,7 @@ pub(crate) mod contract_tests {
     /// no process, the same words in both transports (C3 fix 3b).
     const NO_JAR: [&str; 1] = ["probeServices"];
 
-    /// A mock app over a fresh sandboxed manager, with the 38 commands registered and one mock window to invoke them from.
+    /// A mock app over a fresh sandboxed manager, with the 40 commands registered and one mock window to invoke them from.
     pub(crate) struct World {
         window: tauri::WebviewWindow<MockRuntime>,
         app: tauri::App<MockRuntime>,
@@ -160,6 +160,8 @@ pub(crate) mod contract_tests {
                 crate::commands::forget_eclipse_workspace,
                 crate::commands::editor_update_prompts,
                 crate::commands::answer_editor_update,
+                crate::commands::resolution_status,
+                crate::commands::engine_versions,
             ])
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("a mock app");
@@ -327,15 +329,15 @@ pub(crate) mod contract_tests {
             }
         }
         assert!(differing.is_empty(), "{} call(s) answer differently: {}", differing.len(), differing.join("\n"));
-        assert_eq!(served, 38, "the table serves the 38 names");
-        assert_eq!(compared, 38 - UNSAFE.len(), "every call that is safe to run was compared");
+        assert_eq!(served, 40, "the table serves the 40 names");
+        assert_eq!(compared, 40 - UNSAFE.len(), "every call that is safe to run was compared");
     }
 
     #[test]
     fn door_contract_refuses_every_served_call_without_the_key() {
         let world = world("contract-nokey", false);
         let names = app_table(world.app.handle().clone()).names();
-        assert_eq!(names.len(), 38, "the table serves 38 names");
+        assert_eq!(names.len(), 40, "the table serves 40 names");
         let door = door_over(&world);
         let mut posted = 0;
         for name in &names {
@@ -345,7 +347,7 @@ pub(crate) mod contract_tests {
             assert_eq!(wrong.status().as_u16(), 401, "{name} with a wrong key");
             posted += 1;
         }
-        assert_eq!(posted, 38);
+        assert_eq!(posted, 40);
     }
 
     #[test]
@@ -355,7 +357,7 @@ pub(crate) mod contract_tests {
         served.sort();
         let mut expected: Vec<String> = DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect();
         expected.sort();
-        assert_eq!(served, expected, "exactly the 38 names of DOOR_CALL_NAMES");
+        assert_eq!(served, expected, "exactly the 40 names of DOOR_CALL_NAMES");
         let door = door_over(&world);
         for foreign in ["knowledgeStatus", "setAutostartOnBoot", "getQuitPromptContext"] {
             let answer = client().post(format!("{}/call/{foreign}", door.url)).bearer_auth(&door.key).body("{}").send().expect("an answer");

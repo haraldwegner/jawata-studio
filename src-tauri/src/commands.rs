@@ -88,8 +88,8 @@ pub async fn save_permissions<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub async fn resolution_status(
-    app: tauri::AppHandle,
+pub async fn resolution_status<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
 ) -> Result<Vec<crate::manager_service::ResolutionStatus>, String> {
     // Sprint 21b: a sync command runs ON THE MAIN THREAD and this one makes up to N×5 s of HTTP calls, so it runs off-thread.
     on_blocking_thread(app, "status task failed", move |manager| Ok(manager.resolution_status_view())).await
@@ -467,13 +467,13 @@ pub fn field_status(state: State<'_, AppState>) -> Result<crate::field_view::Fie
 #[tauri::command]
 pub fn field_set_silence(
     state: State<'_, AppState>,
-    workspace: String,
+    workspace: Option<String>,
     nudges: Option<bool>,
     silenced: Option<bool>,
 ) -> Result<crate::field_view::FieldStatus, String> {
     state
         .manager_service
-        .field_set_silence(&workspace, nudges, silenced)
+        .field_set_silence(workspace.as_deref(), nudges, silenced)
 }
 
 // ===== Sprint 28g (D19 / D20): the seats view =====
@@ -509,7 +509,7 @@ pub async fn brains_status(app: tauri::AppHandle, ids: Vec<String>) -> Result<Ve
 /// The version each workspace's engine REPORTS about itself (its own `health_check`), for the status bar: the installed version is a file on
 /// disk, the running one is what the process says. Read from the latest reading the engine-reading thread kept: no engine is asked here.
 #[tauri::command]
-pub async fn engine_versions(app: tauri::AppHandle) -> Result<Vec<crate::manager_service::EngineVersionRow>, String> {
+pub async fn engine_versions<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Vec<crate::manager_service::EngineVersionRow>, String> {
     Ok(app.state::<AppState>().manager_service.engine_versions_view())
 }
 
