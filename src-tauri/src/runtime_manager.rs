@@ -1333,6 +1333,26 @@ impl RuntimeManager {
         Ok(status)
     }
 
+    /// Test only: records a process the studio owns as the running resident of `workspace_name`, as a start would.
+    #[cfg(test)]
+    pub(crate) fn record_owned_for_test(&self, workspace_name: &str, child: std::process::Child) {
+        self.handles.lock().expect("runtime mutex poisoned").insert(
+            workspace_name.to_string(),
+            ManagedRuntime {
+                process: RuntimeProcess::Owned(child),
+                started_at: std::time::Instant::now(),
+                log_path: String::new(),
+                members: std::collections::HashSet::new(),
+                workspace_dir: String::new(),
+                runtime_label: "test-runtime".into(),
+                resolved_jar_path: "/dev/null".into(),
+                resident_port: 2,
+                resident_token: "test-token".into(),
+                ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            },
+        );
+    }
+
     /// Stops every process recorded in the handle map, by its recorded handle or pid only, and returns one error text per failed kill.
     pub(crate) fn stop_every_recorded_runtime(&self) -> Vec<String> {
         // Take the handles out under the lock, then release it before killing (kill_and_reap may probe the network).

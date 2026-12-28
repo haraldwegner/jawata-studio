@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub struct QuitPromptContext {
     pub running_services: usize,
     pub tray_enabled: bool,
+    /// True when the store is a shared one or a directory: the quit dialog then offers compact and quit.
+    pub store_compactable: bool,
 }
 
 /// What a person chose in the quit dialog.
@@ -22,6 +24,10 @@ pub enum QuitAction {
     HideToTray,
     StopAndQuit,
     Quit,
+    /// Stops the services, compacts the experience store in the engine's own process, then quits.
+    CompactAndQuit,
+    /// Cancels a compaction that runs; the store file stays as it was.
+    CancelCompaction,
 }
 
 impl ManagerService {
@@ -40,6 +46,7 @@ impl ManagerService {
         QuitPromptContext {
             running_services: self.running_services_count(),
             tray_enabled: self.is_system_tray_enabled(),
+            store_compactable: self.store_compactable(),
         }
     }
 
@@ -69,7 +76,56 @@ impl ManagerService {
                 self.leave_application();
                 Ok(())
             }
+            QuitAction::CompactAndQuit => {
+                if self.has_running_services() {
+                    self.stop_all_runtimes()?;
+                }
+                if let Some(host) = self.host() {
+                    host.start_in_background(
+                        "compact-store",
+                        Box::new(|service: &ManagerService| {
+                            let _ = service.run_store_compaction("java");
+                        }),
+                    );
+                }
+                Ok(())
+            }
+            QuitAction::CancelCompaction => {
+                crate::store_compaction::cancel_running();
+                Ok(())
+            }
         }
+    }
+
+    /// The store can be compacted when it is a shared store or a directory; the workspace and memory stores cannot.
+    fn store_compactable(&self) -> bool {
+        let mode = self.config_store.get_settings().experience_store_mode;
+        mode == "shared" || std::path::Path::new(&mode).is_dir()
+    }
+
+    /// Runs the engine's `--compact-store` process with the properties the residents get and the engine jar the
+    /// runtime manager starts a resident with. Each COMPACT line goes to the page on `jawata://store-compaction`;
+    /// the end goes on `jawata://store-compaction-ended` with the exit code and the last line. Exit 0 leaves the
+    /// studio; any other exit leaves it open. Answers the exit code.
+    pub fn run_store_compaction(&self, java: &str) -> Result<i32, String> {
+        let settings = self.config_store.get_settings();
+        let props = super::knowledge_jvm_properties(&settings);
+        let jar = self.resolve_probe_runtime(&settings)?.jar_path;
+        let host = self.host().cloned();
+        let run = std::sync::Arc::new(crate::store_compaction::StoreCompaction::start(java, &jar, &props, move |line: &str| {
+            if let Some(host) = &host {
+                host.emit("jawata://store-compaction", serde_json::Value::String(line.to_string()));
+            }
+        })?);
+        crate::store_compaction::set_running(Some(run.clone()));
+        let code = run.outcome();
+        crate::store_compaction::set_running(None);
+        let last = run.last_line().unwrap_or_default();
+        self.announce("jawata://store-compaction-ended", serde_json::json!({"exitCode": code, "last": last}));
+        if code == 0 {
+            self.leave_application();
+        }
+        Ok(code)
     }
 
     fn leave_application(&self) {
@@ -206,6 +262,137 @@ mod tests {
 
         assert_eq!(answered, Ok(()));
         assert_eq!(host.calls(), vec!["exit 0".to_string()]);
+    }
+
+    /// A manager over a scratch folder with an engine jar and a stand-in compaction program written in it, the
+    /// program printing the given body. The jar is the runtime the manager is set to use.
+    #[cfg(unix)]
+    fn compaction_service(label: &str, body: &str) -> (ManagerService, crate::testdir::TestDir, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let (service, dir) = sandboxed_service(label);
+        let jar = dir.join("jawata.jar");
+        std::fs::write(&jar, b"not really a jar").unwrap();
+        let stand_in = dir.join("java.sh");
+        std::fs::write(&stand_in, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: jar.display().to_string() };
+        service.config_store.write_settings(settings).unwrap();
+        (service, dir, stand_in.display().to_string())
+    }
+
+    /// Each COMPACT line goes to the page in order, and exit 0 is the one exit that leaves the studio.
+    #[cfg(unix)]
+    #[test]
+    fn host_action_compaction_announces_every_line_and_exit_zero_leaves() {
+        let (service, _dir, java) = compaction_service(
+            "host-action-compaction-zero",
+            "echo 'COMPACT store /x 10 bytes'\necho 'COMPACT done: 10 -> 5 bytes in 1 s, 3 entries'\nexit 0",
+        );
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let code = service.run_store_compaction(&java).expect("the stand-in runs");
+
+        assert_eq!(code, 0);
+        let calls = host.calls();
+        assert_eq!(calls[0], "emit jawata://store-compaction \"COMPACT store /x 10 bytes\"");
+        assert_eq!(calls[1], "emit jawata://store-compaction \"COMPACT done: 10 -> 5 bytes in 1 s, 3 entries\"");
+        assert_eq!(calls.last().map(String::as_str), Some("exit 0"));
+    }
+
+    /// Exits 1 to 6 leave the studio open and name the exit code and the last line on the ended event.
+    #[cfg(unix)]
+    #[test]
+    fn host_action_compaction_other_exits_leave_the_studio_open() {
+        for code in 1..=6 {
+            let (service, _dir, java) = compaction_service(
+                &format!("host-action-compaction-exit-{code}"),
+                &format!("echo 'COMPACT failed: {code}'\nexit {code}"),
+            );
+            let host = Arc::new(RecordingHost::new());
+            service.set_host(host.clone());
+
+            let answered = service.run_store_compaction(&java).expect("the stand-in runs");
+
+            assert_eq!(answered, code);
+            let calls = host.calls();
+            assert!(!calls.iter().any(|c| c.starts_with("exit")), "exit {code} leaves the studio open: {calls:?}");
+            let ended = format!("emit jawata://store-compaction-ended {{\"exitCode\":{code},\"last\":\"COMPACT failed: {code}\"}}");
+            assert_eq!(calls.last(), Some(&ended), "the ended event names the code and the last line");
+        }
+    }
+
+    /// Compact and quit with nothing running starts the compaction as a background job and does not exit.
+    #[test]
+    fn host_action_quit_compact_starts_the_job_and_does_not_exit() {
+        let (service, _dir) = sandboxed_service("host-action-quit-compact");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let answered = service.perform_quit(QuitAction::CompactAndQuit);
+
+        assert_eq!(answered, Ok(()));
+        assert_eq!(host.calls(), vec!["background compact-store".to_string()]);
+    }
+
+    /// Cancel compaction with nothing running answers Ok and asks the host for nothing.
+    #[test]
+    fn host_action_quit_cancel_compaction_with_nothing_running_touches_nothing() {
+        let (service, _dir) = sandboxed_service("host-action-quit-cancel-compaction");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+
+        let answered = service.perform_quit(QuitAction::CancelCompaction);
+
+        assert_eq!(answered, Ok(()));
+        assert!(host.calls().is_empty(), "nothing to cancel asks nothing: {:?}", host.calls());
+    }
+
+    /// The shared store and a directory are compactable; the workspace and memory stores are not.
+    #[test]
+    fn host_action_quit_prompt_context_store_compactable_follows_the_mode() {
+        let (service, dir) = sandboxed_service("host-action-quit-compactable");
+        let mut settings = service.config_store.get_settings();
+        let folder = dir.join("store-folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let cases = [
+            ("shared".to_string(), true),
+            (folder.display().to_string(), true),
+            ("workspace".to_string(), false),
+            ("memory".to_string(), false),
+        ];
+        for (mode, expected) in cases {
+            settings.experience_store_mode = mode.clone();
+            service.config_store.write_settings(settings.clone()).unwrap();
+            assert_eq!(service.quit_prompt_context().store_compactable, expected, "mode {mode}");
+        }
+    }
+
+    /// Compact and quit with a recorded running resident stops it, and only then starts the compaction job.
+    #[cfg(unix)]
+    #[test]
+    fn host_action_quit_compact_stops_the_running_resident_before_the_job() {
+        let (service, dir, _java) = compaction_service("host-action-quit-compact-stops", "exit 0");
+        let host = Arc::new(RecordingHost::new());
+        service.set_host(host.clone());
+        let project = service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        let reference = service.resolve_runtime_reference(&project).expect("a reference");
+        let resident = std::process::Command::new("sleep").arg("30").spawn().expect("sleep");
+        service.runtime_manager.record_owned_for_test(&reference.workspace_name, resident);
+        assert!(service.has_running_services(), "the recorded resident is running");
+
+        let answered = service.perform_quit(QuitAction::CompactAndQuit);
+
+        assert_eq!(answered, Ok(()));
+        assert!(!service.has_running_services(), "the resident is stopped when the quit returns");
+        assert_eq!(host.calls(), vec!["background compact-store".to_string()]);
     }
 
     /// The question put in the book comes back in the list the manager answers, found by its id.

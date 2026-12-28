@@ -10,6 +10,7 @@ mod brains;
 mod client_dialect;
 mod command_files;
 mod commands;
+mod store_compaction;
 mod config;
 mod field_view;
 mod intellij;
