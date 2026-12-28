@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn door_setup_starts_the_door() {
         let lib = include_str!("lib.rs");
-        let setup = lib.split(concat!(".setup(|app", "| {")).nth(1).expect("the setup closure");
+        let setup = lib.split(concat!(".setup(move |app", "| {")).nth(1).expect("the setup closure");
         let host = setup.find("set_host(").expect("the manager is given its host in setup");
         let door = setup.find("studio_door::start_in_setup(").expect("setup starts the door");
         assert!(host < door, "the door starts after the manager's host is set");

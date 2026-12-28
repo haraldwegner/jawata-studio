@@ -210,6 +210,11 @@ pub(crate) mod contract_tests {
         let clean = |text: String| text.replace(&world.dir, "<fixture>").replace(&world.project_id, "<project-id>");
         match answer {
             Ok(mut value) => {
+                // main's engine activity line is one process-wide reading (crate::engine_activity) that other tests of the same
+                // run change between the two calls; it is not an answer of this fixture.
+                if value.get("engineActivity").is_some() {
+                    value["engineActivity"] = Value::String("<process-wide>".to_string());
+                }
                 if call == "addProject" {
                     if let Some(id) = value["id"].as_str().and_then(|id| id.rsplit_once('-')).map(|(name, _)| format!("{name}-<ms>")) {
                         value["id"] = Value::String(id);

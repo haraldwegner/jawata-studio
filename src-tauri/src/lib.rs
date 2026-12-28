@@ -2879,22 +2879,23 @@ mod ui_thread_tests {
         assert!(names.iter().any(|n| n == "reload_all_runtimes"), "{names:?}");
     }
 
-    /// 28l S4: the studio's command count is held at 57 while the commands' bodies move into the manager object. A
+    /// 28l S4: the studio's command count is held (57, then 58 with 28l, 60 with main's start_workspaces and
+    /// fleet_start_running) while the commands' bodies move into the manager object. A
     /// command that loses its attribute is no longer registered; a name dropped from the handler list is not callable. The
     /// attributes are counted in the two files that hold commands (not in this file, so the test does not read itself),
     /// the handler list in the real builder, whose text is the first of the file.
     #[test]
-    fn the_studio_registers_58_commands() {
+    fn the_studio_registers_60_commands() {
         let attributes = |source: &str| source.lines().filter(|line| line.trim() == "#[tauri::command]").count();
         let declared = attributes(include_str!("commands.rs")) + attributes(include_str!("startup_problem.rs")) + attributes(include_str!("door_calls.rs"));
-        assert_eq!(declared, 58, "the commands that carry the attribute");
+        assert_eq!(declared, 60, "the commands that carry the attribute");
 
         let source = include_str!("lib.rs");
         let builder = &source[source.find("tauri::Builder::default()").expect("the real builder")..];
         let list_start = builder.find("tauri::generate_handler![").expect("the handler list") + "tauri::generate_handler![".len();
         let list = &builder[list_start..list_start + builder[list_start..].find(']').expect("the list is closed")];
         let registered = list.split(',').filter(|name| !name.trim().is_empty()).count();
-        assert_eq!(registered, 58, "the names in the handler list");
+        assert_eq!(registered, 60, "the names in the handler list");
     }
 }
 
