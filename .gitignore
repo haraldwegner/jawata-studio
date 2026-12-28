@@ -47,3 +47,4 @@ src-tauri/binaries/
 
 # S7r step 4 (row 28l-s7r-2): the built port copy is committed, so a clean checkout builds without a jawata-chat checkout
 !vendor/jawata-screens-port/dist/
+dist-webview/
