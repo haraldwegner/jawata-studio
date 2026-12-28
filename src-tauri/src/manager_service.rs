@@ -1731,6 +1731,7 @@ impl ManagerService {
                 &path,
                 &mode,
                 inherited,
+                derive_hook_settings_path(target.id).is_some(),
                 &mut changed_sections,
                 &mut errors,
             );
@@ -3806,7 +3807,7 @@ impl ManagerService {
             None => remove_inert_rule_file(&path),
         };
         // Sprint 16b/C: mirror the block into the client's always-loaded global file.
-        let global_rule_write = global_rule_path.as_ref().map(|global| {
+        let global_rule_write = global_rule_path.as_ref().filter(|_| settings_path_at_start.is_some()).map(|global| {
             write_managed_rule_block(
                 global,
                 &rule_body,
@@ -3862,6 +3863,7 @@ impl ManagerService {
             &path,
             mode,
             seat_commands_inherited,
+            settings_path_at_start.is_some(),
             &mut changed_sections,
             &mut errors,
         );
@@ -4241,6 +4243,8 @@ impl ManagerService {
         path: &str,
         mode: &DeployMode,
         seat_commands_inherited: bool,
+        // Claude Code installed on this machine, as the caller read it BEFORE it wrote anything: only a Claude lane with this true gets seat files written under `.claude`.
+        agent_installed: bool,
         changed_sections: &mut Vec<String>,
         errors: &mut Vec<String>,
     ) {
@@ -4306,7 +4310,7 @@ impl ManagerService {
                         Err(error) => errors.push(error),
                     }
                 }
-            } else if let Some(commands_dir) = derive_seat_commands_dir(client, &path) {
+            } else if let Some(commands_dir) = derive_seat_commands_dir(client, &path).filter(|_| client != "claude" || agent_installed) {
                 match deploy_seat_commands(client, &commands_dir, &seats_dir, &seats, force) {
                     Ok(changed) if !changed.is_empty() => {
                         changed_sections.push("seatCommands".into())
@@ -12913,6 +12917,234 @@ mod tests {
         }
         let body = fs::read_to_string(hooks_home.join("hook_config.json")).unwrap();
         assert!(body.contains("\"state_dir\""), "the hook config must name its state folder");
+
+        // Second half: a Claude deploy on the same stand-in home, which still has no .claude folder.
+        let mut claude_settings = service.config_store.get_settings();
+        claude_settings.deploy_targets.claude = true;
+        service.config_store.write_settings(claude_settings).unwrap();
+        fs::write(dir.join("client-claude.json"), "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let claude_result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        claude_result.expect("deployed claude");
+        assert!(!agent.exists(), "a claude deploy must not create a .claude folder under the stand-in home when Claude Code is not installed");
+        assert!(!dir.join(".claude").exists(), "a claude deploy must not create a .claude folder beside the claude config when Claude Code is not installed");
+    }
+
+    /// Walks a folder tree and reports whether any entry under it has the given file name.
+    fn tree_holds_name(root: &Path, name: &str) -> bool {
+        let Ok(entries) = fs::read_dir(root) else { return false };
+        entries.flatten().any(|e| {
+            let p = e.path();
+            e.file_name().to_string_lossy() == name || (p.is_dir() && tree_holds_name(&p, name))
+        })
+    }
+
+    /// Claude Code not installed (no `.claude` folder): the deploy writes no CLAUDE.md and no skills folder.
+    #[test]
+    fn a_claude_deploy_without_an_agent_folder_writes_no_claude_md_and_no_skills() {
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        let dir = unique_tempdir("claude-no-claude-md");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        fs::write(dir.join("client-claude.json"), "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        assert!(!agent.exists(), "a claude deploy must not create a .claude folder under the stand-in home when Claude Code is not installed");
+        assert!(!dir.join(".claude").exists(), "a claude deploy must not create a .claude folder beside the claude config when Claude Code is not installed");
+        assert!(!tree_holds_name(&test_home(), "CLAUDE.md"), "no CLAUDE.md under the stand-in home when Claude Code is not installed");
+        assert!(!tree_holds_name(&dir.join(".claude"), "CLAUDE.md"), "no CLAUDE.md under the .claude folder beside the config when Claude Code is not installed");
+        assert!(!tree_holds_name(&test_home(), "skills"), "no skills folder under the stand-in home when Claude Code is not installed");
+        assert!(!tree_holds_name(&dir, "SKILL.md"), "no Claude skill file (<name>/SKILL.md) under the config folder when Claude Code is not installed");
+        let _ = fs::remove_dir_all(&agent);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Claude Code installed (`.claude` folder exists before the deploy): CLAUDE.md and the skills folder are written as before.
+    #[test]
+    fn a_claude_deploy_with_an_agent_folder_writes_claude_md_and_the_skills_as_before() {
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        fs::create_dir_all(&agent).unwrap();
+        let dir = unique_tempdir("claude-with-claude-md");
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        fs::write(dir.join("client-claude.json"), "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        assert!(agent.join("CLAUDE.md").is_file(), "with Claude Code installed the deploy writes CLAUDE.md");
+        assert!(dir.join(".claude").join("skills").is_dir(), "with Claude Code installed the deploy writes the skills folder beside the claude config");
+
+        // (1) One managed block in the home's CLAUDE.md, equal to the block the same deploy wrote beside the config.
+        let start_marker = "<!-- jawata-studio:claude:start -->";
+        let end_marker = "<!-- jawata-studio:claude:end -->";
+        let home_text = fs::read_to_string(agent.join("CLAUDE.md")).unwrap();
+        let config_text = fs::read_to_string(dir.join("CLAUDE.md")).expect("the deploy writes CLAUDE.md beside the claude config");
+        assert_eq!(1, home_text.matches(start_marker).count(), "exactly one start marker in the home CLAUDE.md: {home_text}");
+        assert_eq!(1, home_text.matches(end_marker).count(), "exactly one end marker in the home CLAUDE.md: {home_text}");
+        let home_start = home_text.find(start_marker).unwrap();
+        let home_end = home_text.find(end_marker).unwrap() + end_marker.len();
+        let config_start = config_text.find(start_marker).expect("the config CLAUDE.md holds the managed block");
+        let config_end = config_text.find(end_marker).unwrap() + end_marker.len();
+        assert_eq!(
+            &home_text[home_start..home_end],
+            &config_text[config_start..config_end],
+            "the managed block in the home CLAUDE.md equals the block beside the config"
+        );
+
+        // (2) The skills: at least one <name>/SKILL.md, none empty, and a second identical deploy changes nothing.
+        let skills_dir = dir.join(".claude").join("skills");
+        let skills_now = |root: &Path| -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+            fs::read_dir(root)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| (e.file_name().to_string_lossy().to_string(), fs::read(e.path().join("SKILL.md")).ok()))
+                .collect()
+        };
+        let first_skills = skills_now(&skills_dir);
+        assert!(first_skills.values().any(|bytes| bytes.is_some()), "at least one <name>/SKILL.md is written: {:?}", first_skills.keys().collect::<Vec<_>>());
+        for (name, bytes) in &first_skills {
+            if let Some(bytes) = bytes {
+                assert!(!bytes.is_empty(), "the SKILL.md of {name} is empty");
+            }
+        }
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let second = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        second.expect("second deploy");
+        assert_eq!(first_skills, skills_now(&skills_dir), "a second identical deploy leaves every SKILL.md byte-identical and the set of skill folders unchanged");
+        let _ = fs::remove_dir_all(&agent);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An install made before this change keeps its own CLAUDE.md text and its skill files through a deploy.
+    #[test]
+    fn an_old_install_keeps_its_claude_md_and_its_skills_through_a_deploy() {
+        let agent = test_home().join(".claude");
+        let _ = fs::remove_dir_all(&agent);
+        fs::create_dir_all(&agent).unwrap();
+        fs::write(agent.join("CLAUDE.md"), "# my own notes\n").unwrap();
+        let dir = unique_tempdir("claude-old-install");
+        let skill_dir = dir.join(".claude").join("skills").join("keep-me");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(skill_dir.join("SKILL.md"), "mine").unwrap();
+        let service = service_over(&dir);
+        let jar = dir.join("jawata.jar");
+        fs::write(&jar, b"not really a jar").unwrap();
+        let programs = dir.join("programs");
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(programs.join("jawata-hook"), b"a hook").unwrap();
+        fs::write(programs.join("jawata-forwarder"), b"a forwarder").unwrap();
+        let mut settings = service.config_store.get_settings();
+        settings.global_runtime_source = crate::config::RuntimeSource::LocalJar { jar_path: display_path(&jar) };
+        settings.deploy_targets.claude = true;
+        service.config_store.write_settings(settings).unwrap();
+        service
+            .add_project(crate::config::AddProjectInput {
+                name: "alpha".into(),
+                project_path: dir.join("alpha").display().to_string(),
+                workspace_name: "alpha-ws".into(),
+            })
+            .expect("a project");
+        fs::write(dir.join("client-claude.json"), "{}").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        result.expect("deployed");
+
+        let claude_md = fs::read_to_string(agent.join("CLAUDE.md")).unwrap();
+        assert!(claude_md.contains("# my own notes"), "the person's own CLAUDE.md text survives a deploy");
+        assert_eq!(fs::read_to_string(skill_dir.join("SKILL.md")).unwrap(), "mine", "an existing skill file is not rewritten by a deploy");
+        // (1) the managed block is in the person's CLAUDE.md exactly once, and keep-me is still there.
+        assert_eq!(1, claude_md.matches("<!-- jawata-studio:claude:start -->").count(), "one managed block in the person's CLAUDE.md: {claude_md}");
+        assert_eq!(1, claude_md.matches("<!-- jawata-studio:claude:end -->").count(), "one managed block end in the person's CLAUDE.md: {claude_md}");
+        assert!(skill_dir.is_dir(), "the keep-me folder is still present");
+        // (2) the managed skills are written beside keep-me.
+        let skills_dir = dir.join(".claude").join("skills");
+        let beside = fs::read_dir(&skills_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy() != "keep-me" && e.path().join("SKILL.md").is_file())
+            .count();
+        assert!(beside >= 1, "at least one managed <name>/SKILL.md beside keep-me");
+
+        // (3) a codex-only deploy leaves CLAUDE.md and every file under the skills folder byte-identical.
+        let snapshot = |root: &Path| -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+            let mut files = std::collections::BTreeMap::new();
+            let mut pending = vec![root.to_path_buf()];
+            while let Some(folder) = pending.pop() {
+                for entry in fs::read_dir(&folder).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        pending.push(path);
+                    } else {
+                        files.insert(path.clone(), fs::read(&path).unwrap());
+                    }
+                }
+            }
+            files
+        };
+        let skills_after_claude = snapshot(&skills_dir);
+        let claude_md_after_claude = fs::read(agent.join("CLAUDE.md")).unwrap();
+        let mut codex_settings = service.config_store.get_settings();
+        codex_settings.deploy_targets = crate::config::DeployTargetFlags {
+            cursor: false,
+            claude: false,
+            codex: true,
+            copilot_cli: false,
+            vscode: false,
+            antigravity: false,
+        };
+        service.config_store.write_settings(codex_settings).unwrap();
+        fs::write(dir.join("client-codex.toml"), "").unwrap();
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
+        let codex_result = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["codex".into()]) });
+        TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
+        codex_result.expect("deployed codex");
+        assert_eq!(claude_md_after_claude, fs::read(agent.join("CLAUDE.md")).unwrap(), "a codex-only deploy leaves .claude/CLAUDE.md byte-identical");
+        assert_eq!(skills_after_claude, snapshot(&skills_dir), "a codex-only deploy leaves every file under the skills folder byte-identical");
+        let _ = fs::remove_dir_all(&agent);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Claude Code not installed (no `.claude` folder): the deploy writes no settings file and no jawata folder under `.claude`.
@@ -12956,8 +13188,8 @@ mod tests {
 
     #[test]
     fn a_second_claude_deploy_registers_the_hooks_once_the_agent_folder_exists() {
-        // The first deploy on a box without Claude Code creates CLAUDE.md, and so the folder;
-        // the second deploy then finds the folder and registers the hooks.
+        // The first deploy on a box without Claude Code creates no `.claude` folder; once Claude Code is
+        // installed (the folder exists), the second deploy finds the folder and registers the hooks.
         let agent = test_home().join(".claude");
         let _ = fs::remove_dir_all(&agent);
         let dir = unique_tempdir("claude-second-deploy");
@@ -12987,6 +13219,9 @@ mod tests {
         TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = None);
         first.expect("first deploy");
         assert!(!agent.join("settings.json").exists(), "first deploy: no Claude Code folder yet, so no settings file");
+        assert!(!agent.exists(), "first deploy: the deploy creates no .claude folder on a box without Claude Code");
+        // Claude Code is installed between the two deploys.
+        fs::create_dir_all(&agent).unwrap();
 
         TEST_HOOK_SOURCE.with(|s| *s.borrow_mut() = Some(programs.join("jawata-hook")));
         let second = service.deploy_to_agents(DeployToAgentsInput { mode: DeployMode::Deploy, target_clients: Some(vec!["claude".into()]) });
@@ -14647,6 +14882,7 @@ mod tests {
                 &client_cfg.to_string_lossy(),
                 &DeployMode::Deploy,
                 false,
+                true,
                 &mut changed,
                 &mut errors,
             );
@@ -14728,7 +14964,7 @@ mod tests {
         for (client, config) in [("claude", ".claude.json"), ("cursor", ".cursor/mcp.json")] {
             let path = dir.join("cfgs").join(client).join(config).to_string_lossy().to_string();
             let (mut changed, mut errors) = (Vec::new(), Vec::new());
-            service.deploy_seat_section(client, &path, &DeployMode::Deploy, false, &mut changed, &mut errors);
+            service.deploy_seat_section(client, &path, &DeployMode::Deploy, false, true, &mut changed, &mut errors);
             assert!(errors.is_empty(), "{client}: {errors:?}");
             let commands_dir = derive_seat_commands_dir(client, &path).unwrap();
             for (rel, bytes) in tree_bytes(&commands_dir) {
@@ -15757,6 +15993,9 @@ mod tests {
             engine: engine.into(),
         };
 
+        // Claude Code is installed on this stand-in home: the deploy writes skills only for an installed Claude Code.
+        fs::create_dir_all(test_home().join(".claude")).unwrap();
+
         // The older engine comes up and a deploy runs against it: the seat is held back.
         service.engine_verbs_stub = Some(Some(missing));
         ready(up("/engines/4.4.1/jawata.jar"));
@@ -15780,6 +16019,7 @@ mod tests {
             "and the record moves to the engine the seats were deployed against"
         );
         assert_eq!(service.redeploy_seats_for_new_engine(), Ok(false), "once, not on every round");
+        let _ = fs::remove_dir_all(test_home().join(".claude"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -16052,6 +16292,8 @@ mod tests {
         // The role files an earlier deploy of the person wrote; the seats-only deploy renders from them and writes none.
         crate::conductor::materialize_seats(&service.config_store.paths().config_dir.join("seats")).unwrap();
 
+        // Claude Code is installed on this stand-in home: the deploy writes skills only for an installed Claude Code.
+        fs::create_dir_all(test_home().join(".claude")).unwrap();
         let result = service.deploy_seats().expect("the seats deploy answers");
 
         assert_eq!(fs::read_to_string(&mcp_path).unwrap(), sentinel, "the MCP config is untouched");
@@ -16063,6 +16305,7 @@ mod tests {
             "and it reports no MCP or rule section: {:?}",
             row.changed_sections
         );
+        let _ = fs::remove_dir_all(test_home().join(".claude"));
     }
 
     /// studio#22's wiring, which studio#45 was filed because nothing could see.
@@ -23421,6 +23664,8 @@ pub(crate) mod engine_switch_fixture {
                 .expect("a claude config path");
             fs::create_dir_all(Path::new(&mcp_path).parent().unwrap()).unwrap();
             fs::write(&mcp_path, "{}\n").unwrap();
+            // Claude Code is installed on this stand-in home: the deploy writes skills only for an installed Claude Code.
+            fs::create_dir_all(test_home().join(".claude")).unwrap();
             let commands = derive_seat_commands_dir("claude", &mcp_path).expect("claude has commands");
             let seats_dir = service.seats_dir();
             crate::conductor::materialize_seats(&seats_dir).unwrap();
@@ -23487,6 +23732,13 @@ pub(crate) mod engine_switch_fixture {
 
         pub(crate) fn make_the_client_writable(&self) {
             let _ = fs::remove_file(&self.commands);
+        }
+    }
+
+    impl Drop for EngineSwitch {
+        /// The fixture made the stand-in home's `.claude` folder, so it removes it.
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(test_home().join(".claude"));
         }
     }
 }
