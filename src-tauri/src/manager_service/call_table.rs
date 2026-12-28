@@ -6,7 +6,7 @@ use crate::studio_door::CallTable;
 use serde_json::Value;
 
 /// The port name of each call the door serves and the name of the command that serves the same call through `invoke`.
-pub const DOOR_CALL_NAMES: [(&str, &str); 40] = [
+pub const DOOR_CALL_NAMES: [(&str, &str); 44] = [
     ("updateSettings", "update_settings"),
     ("workflowView", "workflow_view"),
     ("getDashboard", "get_dashboard"),
@@ -47,6 +47,10 @@ pub const DOOR_CALL_NAMES: [(&str, &str); 40] = [
     ("answerEditorUpdate", "answer_editor_update"),
     ("resolutionStatus", "resolution_status"),
     ("engineVersions", "engine_versions"),
+    ("javaStatus", "java_status"),
+    ("languageVerticals", "language_verticals"),
+    ("clangdCheck", "clangd_check"),
+    ("licenseStatus", "license_status"),
 ];
 
 /// What the table needs of the application: the manager, and the one call that also needs the application handle.
@@ -182,6 +186,10 @@ impl<A: ManagerAccess> ManagerTable<A> {
             }
             "resolutionStatus" => wire(Ok(manager.resolution_status_view())),
             "engineVersions" => wire(Ok(manager.engine_versions_view())),
+            "javaStatus" => wire(crate::wizard_owners::java_status(&crate::wizard_owners::RealMachine)),
+            "languageVerticals" => wire(crate::wizard_owners::language_verticals(&crate::wizard_owners::RealMachine)),
+            "clangdCheck" => wire(crate::wizard_owners::clangd_check(&crate::wizard_owners::RealMachine)),
+            "licenseStatus" => wire(crate::wizard_owners::license_status()),
             other => Err(format!("the door has no call `{other}`")),
         }
     }
@@ -221,8 +229,8 @@ mod tests {
     }
 
     #[test]
-    fn names_are_the_40_door_call_names() {
-        assert_eq!(DOOR_CALL_NAMES.len(), 40);
+    fn names_are_the_44_door_call_names() {
+        assert_eq!(DOOR_CALL_NAMES.len(), 44);
         let (table, _) = fresh_table();
         let expected: Vec<String> = DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect();
         assert_eq!(table.names(), expected);
@@ -249,6 +257,28 @@ mod tests {
         let answer = table.call("answerEditorUpdate", json!({"id": "q-1", "update": true}));
         assert!(matches!(answer, Some(Ok(Value::Null))), "{answer:?}");
         assert_eq!(*recorded.lock().unwrap(), vec![("q-1".to_string(), true)]);
+    }
+
+    #[test]
+    fn the_door_table_ends_with_the_four_wizard_calls() {
+        assert_eq!(DOOR_CALL_NAMES.len(), 44);
+        assert_eq!(DOOR_CALL_NAMES.get(43), Some(&("licenseStatus", "license_status")));
+        assert_eq!(DOOR_CALL_NAMES.get(40), Some(&("javaStatus", "java_status")));
+        assert_eq!(DOOR_CALL_NAMES.get(41), Some(&("languageVerticals", "language_verticals")));
+        assert_eq!(DOOR_CALL_NAMES.get(42), Some(&("clangdCheck", "clangd_check")));
+    }
+
+    #[test]
+    fn clangd_check_answers_its_fields_through_the_table() {
+        let (table, _) = fresh_table();
+        match table.call("clangdCheck", json!({})) {
+            Some(Ok(value)) => {
+                for key in ["found", "version", "folder", "minimum", "met", "missing"] {
+                    assert!(value.get(key).is_some(), "{key} in {value}");
+                }
+            }
+            other => panic!("expected Some(Ok(object)), got {other:?}"),
+        }
     }
 
     #[test]

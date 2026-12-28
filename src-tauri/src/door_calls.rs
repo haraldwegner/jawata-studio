@@ -60,9 +60,10 @@ pub(crate) mod contract_tests {
     use std::sync::Arc;
     use tauri::test::MockRuntime;
 
-    /// Calls that no sandbox makes safe: `downloadOrUpdateJawata` fetches the latest release over the network before
-    /// anything else. They are not run, and are left out of the compared count.
-    pub(crate) const UNSAFE: [&str; 1] = ["downloadOrUpdateJawata"];
+    /// Calls that no sandbox makes safe, so they are not run and are left out of the compared count: `downloadOrUpdateJawata`
+    /// fetches the latest release over the network before anything else; `javaStatus` reads the network too (the engine's
+    /// version file); `languageVerticals` runs the machine's own `clangd`.
+    pub(crate) const UNSAFE: [&str; 3] = ["downloadOrUpdateJawata", "javaStatus", "languageVerticals"];
     /// Fleet calls: run over a manager that holds no project, so no engine process is started.
     const EMPTIED: [&str; 3] = ["startAllRuntimes", "stopAllRuntimes", "reloadAllRuntimes"];
     /// Calls that would start a real JVM on the fixture's jar (not a jar): what such a JVM's death says depends on whether the OS
@@ -122,6 +123,10 @@ pub(crate) mod contract_tests {
         let app = tauri::test::mock_builder()
             .manage(crate::AppState { manager_service: service })
             .invoke_handler(tauri::generate_handler![
+                crate::wizard_commands::java_status,
+                crate::wizard_commands::language_verticals,
+                crate::wizard_commands::clangd_check,
+                crate::wizard_commands::license_status,
                 crate::commands::update_settings,
                 crate::commands::workflow_view,
                 crate::commands::get_dashboard,
@@ -329,15 +334,15 @@ pub(crate) mod contract_tests {
             }
         }
         assert!(differing.is_empty(), "{} call(s) answer differently: {}", differing.len(), differing.join("\n"));
-        assert_eq!(served, 40, "the table serves the 40 names");
-        assert_eq!(compared, 40 - UNSAFE.len(), "every call that is safe to run was compared");
+        assert_eq!(served, 44, "the table serves the 44 names");
+        assert_eq!(compared, 44 - UNSAFE.len(), "every call that is safe to run was compared");
     }
 
     #[test]
     fn door_contract_refuses_every_served_call_without_the_key() {
         let world = world("contract-nokey", false);
         let names = app_table(world.app.handle().clone()).names();
-        assert_eq!(names.len(), 40, "the table serves 40 names");
+        assert_eq!(names.len(), 44, "the table serves 44 names");
         let door = door_over(&world);
         let mut posted = 0;
         for name in &names {
@@ -347,7 +352,7 @@ pub(crate) mod contract_tests {
             assert_eq!(wrong.status().as_u16(), 401, "{name} with a wrong key");
             posted += 1;
         }
-        assert_eq!(posted, 40);
+        assert_eq!(posted, 44);
     }
 
     #[test]
@@ -357,7 +362,7 @@ pub(crate) mod contract_tests {
         served.sort();
         let mut expected: Vec<String> = DOOR_CALL_NAMES.iter().map(|(port, _)| port.to_string()).collect();
         expected.sort();
-        assert_eq!(served, expected, "exactly the 40 names of DOOR_CALL_NAMES");
+        assert_eq!(served, expected, "exactly the 44 names of DOOR_CALL_NAMES");
         let door = door_over(&world);
         for foreign in ["knowledgeStatus", "setAutostartOnBoot", "getQuitPromptContext"] {
             let answer = client().post(format!("{}/call/{foreign}", door.url)).bearer_auth(&door.key).body("{}").send().expect("an answer");

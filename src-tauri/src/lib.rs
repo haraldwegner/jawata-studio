@@ -23,6 +23,8 @@ mod door;
 mod routes_file;
 mod studio_door;
 mod door_calls;
+mod wizard_owners;
+mod wizard_commands;
 #[cfg(all(test, not(windows), feature = "offline-door"))]
 mod door_calls_offline;
 #[cfg(all(test, not(windows)))]
@@ -1194,6 +1196,10 @@ pub fn run() {
             commands::brain_probe,
             commands::brain_connect,
             commands::engine_versions,
+            wizard_commands::java_status,
+            wizard_commands::language_verticals,
+            wizard_commands::clangd_check,
+            wizard_commands::license_status,
             commands::conversation_models,
             commands::get_quit_prompt_context,
             commands::perform_quit_action,
@@ -2879,23 +2885,23 @@ mod ui_thread_tests {
         assert!(names.iter().any(|n| n == "reload_all_runtimes"), "{names:?}");
     }
 
-    /// 28l S4: the studio's command count is held (57, then 58 with 28l, 60 with main's start_workspaces and
-    /// fleet_start_running) while the commands' bodies move into the manager object. A
+    /// 28l S4: the studio's command count is held (57, then 58 with 28l, 62 with 28l's four wizard calls, 64 with main's start_workspaces
+    /// and fleet_start_running) while the commands' bodies move into the manager object. A
     /// command that loses its attribute is no longer registered; a name dropped from the handler list is not callable. The
     /// attributes are counted in the two files that hold commands (not in this file, so the test does not read itself),
     /// the handler list in the real builder, whose text is the first of the file.
     #[test]
-    fn the_studio_registers_60_commands() {
+    fn the_studio_registers_64_commands() {
         let attributes = |source: &str| source.lines().filter(|line| line.trim() == "#[tauri::command]").count();
-        let declared = attributes(include_str!("commands.rs")) + attributes(include_str!("startup_problem.rs")) + attributes(include_str!("door_calls.rs"));
-        assert_eq!(declared, 60, "the commands that carry the attribute");
+        let declared = attributes(include_str!("commands.rs")) + attributes(include_str!("startup_problem.rs")) + attributes(include_str!("door_calls.rs")) + attributes(include_str!("wizard_commands.rs"));
+        assert_eq!(declared, 64, "the commands that carry the attribute");
 
         let source = include_str!("lib.rs");
         let builder = &source[source.find("tauri::Builder::default()").expect("the real builder")..];
         let list_start = builder.find("tauri::generate_handler![").expect("the handler list") + "tauri::generate_handler![".len();
         let list = &builder[list_start..list_start + builder[list_start..].find(']').expect("the list is closed")];
         let registered = list.split(',').filter(|name| !name.trim().is_empty()).count();
-        assert_eq!(registered, 60, "the names in the handler list");
+        assert_eq!(registered, 64, "the names in the handler list");
     }
 }
 
