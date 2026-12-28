@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PORT_CALLS } from '@jawata/screens-port';
 
-const DOOR_SRC = readFileSync(new URL('../../src-tauri/src/door_calls.rs', import.meta.url), 'utf8');
+const DOOR_SRC = readFileSync(new URL('../../src-tauri/src/manager_service/call_table.rs', import.meta.url), 'utf8');
 const TAURI_SRC = readFileSync(new URL('./api/tauri.ts', import.meta.url), 'utf8');
 const EXPECTED = 38;
 
