@@ -653,15 +653,10 @@ pub async fn brains_status(app: tauri::AppHandle, ids: Vec<String>) -> Result<Ve
 }
 
 /// The version each workspace's engine REPORTS about itself (its own `health_check`), for the status bar: the installed version is a file on
-/// disk, the running one is what the process says. Off the main thread: one short HTTP call per workspace.
+/// disk, the running one is what the process says. Read from the latest reading the engine-reading thread kept: no engine is asked here.
 #[tauri::command]
 pub async fn engine_versions(app: tauri::AppHandle) -> Result<Vec<crate::manager_service::EngineVersionRow>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let servers = app.state::<AppState>().manager_service.knowledge_servers();
-        crate::manager_service::engine_versions_for(&servers)
-    })
-    .await
-    .map_err(|e| format!("engine version check failed: {e}"))
+    Ok(app.state::<AppState>().manager_service.version_rows_of_engines())
 }
 
 /// What the page is told when a brain's login, started from it, ended in failure.
