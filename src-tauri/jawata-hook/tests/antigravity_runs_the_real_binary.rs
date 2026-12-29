@@ -22,6 +22,9 @@ const HOOK: &str = env!("CARGO_BIN_EXE_jawata-hook");
 mod scratch_root;
 use scratch_root::scratch_root;
 
+#[path = "support/editing_rules.rs"]
+mod editing_rules;
+
 /// A home of the person's, NOT under the platform temp folder (which the containment rule allows as scratch).
 struct Machine {
     home: PathBuf,
@@ -50,6 +53,8 @@ impl Machine {
         for role in ["guard", "primer", "userprompt", "recall", "observer", "stop"] {
             std::fs::copy(HOOK, machine.binary(role)).expect("copy the built binary to its role name");
         }
+        // The studio writes editing-rules.json beside hook_config.json when it deploys the hooks (6fee061); the hook reads it from the folder of its own executable.
+        editing_rules::write_java_rules(&machine.home.join("bin"));
         machine.configure();
         machine
     }

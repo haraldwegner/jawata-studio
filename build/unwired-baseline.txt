@@ -81,3 +81,5 @@ src/runtime_manager.rs|function `parse_netstat_pid` is never used
 src/seat_file.rs|associated items `parse` and `matches` are never used
 src/seat_file.rs|enum `CronField` is never used
 src/seat_file.rs|struct `Schedule` is never constructed
+src/workspaces_file.rs|enum `WorkspaceState` is never used
+src/workspaces_file.rs|function `state_for` is never used
