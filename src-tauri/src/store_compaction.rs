@@ -128,11 +128,21 @@ pub fn cancel_running() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
+    /// Held by every test that writes a stand-in script and spawns a process, from the write until the spawn has returned:
+    /// a fork by a parallel test could otherwise inherit the script's open write handle, and exec then fails with
+    /// "Text file busy".
+    #[cfg(unix)]
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
     /// Writes a shell script as the stand-in for the java program and answers its path.
+    #[cfg(unix)]
     fn stand_in(name: &str, body: &str) -> String {
         let dir: PathBuf = std::env::temp_dir().join(format!("jawata-studio-compaction-{}-{name}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -152,6 +162,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn every_compact_line_reaches_the_callback_in_order_and_exit_zero() {
+        let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let java = stand_in(
             "three-lines",
             "echo 'COMPACT store /x 10 bytes'\necho 'COMPACT counted 3 entries'\necho 'COMPACT done: 10 -> 5 bytes in 1 s, 3 entries'\nexit 0",
@@ -172,7 +183,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exit_four_after_held_line_gives_code_four_and_last_line() {
-        let java = stand_in("held", "echo 'COMPACT held: x'\nexit 4");
+        let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let java = stand_in("held","echo 'COMPACT held: x'\nexit 4");
         let (_lines, on_line) = collector();
         let run = StoreCompaction::start(&java, "engine.jar", &[], on_line).expect("the stand-in starts");
         assert_eq!(run.outcome(), 4);
@@ -182,7 +194,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cancel_closes_stdin_so_the_child_ends_without_a_kill() {
-        let java = stand_in("stdin", "cat > /dev/null\necho 'COMPACT cancelled'\nexit 3");
+        let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let java = stand_in("stdin","cat > /dev/null\necho 'COMPACT cancelled'\nexit 3");
         let (_lines, on_line) = collector();
         let run = StoreCompaction::start_with_grace(&java, "engine.jar", &[], Duration::from_secs(30), on_line)
             .expect("the stand-in starts");
@@ -193,7 +206,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cancel_kills_a_child_that_ignores_stdin_after_grace() {
-        let java = stand_in("ignores", "exec sleep 30");
+        let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let java = stand_in("ignores","exec sleep 30");
         let (_lines, on_line) = collector();
         let run = StoreCompaction::start_with_grace(&java, "engine.jar", &[], Duration::from_millis(200), on_line)
             .expect("the stand-in starts");
@@ -203,6 +217,8 @@ mod tests {
 
     #[test]
     fn missing_program_answers_an_error_naming_it() {
+        #[cfg(unix)]
+        let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_lines, on_line) = collector();
         let err = StoreCompaction::start("/nonexistent/jawata-java", "engine.jar", &[], on_line)
             .err()

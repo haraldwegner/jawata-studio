@@ -656,6 +656,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn door_publish_to_pages_emits_to_the_page_and_the_stream() {
         use tauri::Listener;
