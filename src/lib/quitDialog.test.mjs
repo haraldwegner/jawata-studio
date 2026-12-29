@@ -48,19 +48,8 @@ test('FIX3: a quit from the tray with no service shows the three exits', () => {
   assert.equal(firstDialog('tray', 0, true, true), 'three-exits');
 });
 
-test('FIX3: a quit from the tray with services and a compactable store shows the three exits, as the window quit does', () => {
-  assert.equal(firstDialog('tray', 2, true, true), 'three-exits');
-  assert.equal(firstDialog('tray', 2, false, true), 'three-exits');
-  assert.equal(firstDialog('window', 2, false, true), 'three-exits');
-});
-
-test('FIX3: the exits of a quit from the tray with services are Cancel, Stop and quit, Stop, compact and quit, in that order', () => {
-  assert.deepEqual(quitExits(2, true), ['Cancel', 'Stop and quit', 'Stop, compact and quit']);
-});
-
-test('FIX3: a tray quit with services and a store that cannot be compacted has no compact exit and keeps the tray stop question', () => {
-  assert.equal(quitExits(2, false), null);
-  assert.equal(firstDialog('tray', 2, true, false), 'tray-stop');
+test('FIX3: a quit from the tray with services keeps the tray stop question', () => {
+  assert.equal(firstDialog('tray', 2, true, true), 'tray-stop');
 });
 
 test('FIX3: with storeCompactable false every case is the old path', () => {

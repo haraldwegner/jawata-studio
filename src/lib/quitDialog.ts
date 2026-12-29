@@ -26,13 +26,14 @@ export async function runInOrder(listen: () => Promise<void>, act: () => Promise
   await act();
 }
 
-/** Decides the first dialog of a quit: with a compactable store a window quit with services and the tray on keeps its hide question and every other quit, the tray's too, shows the three exits; without one, the old path. */
+/** Decides the first dialog of a quit: with a compactable store the tray window quit keeps its hide question, else the three exits; without one, the old path. */
 export function firstDialog(source: 'window' | 'tray', running: number, trayEnabled: boolean, storeCompactable: boolean): FirstDialog {
   if (!storeCompactable) {
     if (running <= 0) return 'quit-confirm';
     if (source === 'tray') return 'tray-stop';
     return trayEnabled ? 'hide-to-tray' : 'stop-confirm';
   }
+  if (source === 'tray' && running > 0) return 'tray-stop';
   if (source === 'window' && running > 0 && trayEnabled) return 'hide-to-tray';
   return 'three-exits';
 }
