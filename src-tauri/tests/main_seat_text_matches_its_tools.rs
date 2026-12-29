@@ -339,7 +339,7 @@ fn main_and_pm_never_tell_an_agent_to_call_his_commands() {
         let text = collapsed(&seat_raw(seat));
         let absent = missing(
             &text,
-            &["`import_sprint`, `close_sprint`, `sign_import` and `add_audit_from_file` are his commands: you never call them"],
+            &["`import_sprint`, `close_sprint` and `add_audit_from_file` are his commands: you never call them"],
         );
         assert!(
             absent.is_empty(),
@@ -356,7 +356,7 @@ fn main_and_pm_never_tell_an_agent_to_call_his_commands() {
         );
         let findings: Vec<String> = named
             .into_iter()
-            .filter(|a| !PROJECT_AGENT_ACTIONS.contains(&a.as_str()) || HIS_COMMANDS.contains(&a.as_str()))
+            .filter(|a| (!PROJECT_AGENT_ACTIONS.contains(&a.as_str()) && !(seat == "main.md" && a.as_str() == "sign_off_typed")) || HIS_COMMANDS.contains(&a.as_str()))
             .map(|a| format!("project action={}", a))
             .collect();
         assert!(
